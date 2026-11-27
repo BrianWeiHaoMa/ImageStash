@@ -29,9 +29,9 @@ public sealed class CaptionHandoffTests
 
         await listing.SetQuery("kylin ");
 
-        Assert.AreEqual(Scope.All, listing.LitChip);
-        CollectionAssert.AreEqual(new[] { other.Id, saved.Id }, listing.Items.Select(item => item.Id).ToArray());
-        Assert.AreEqual(other.Id, listing.Selection.Single(), "the latest use puts the other caption hit first");
+        Assert.AreEqual(Scope.Favorites, listing.LitChip, "the scope chosen stays lit (G5)");
+        CollectionAssert.AreEqual(new[] { saved.Id, other.Id }, listing.Items.Select(item => item.Id).ToArray(), "the stash's other caption hit is found, after the favorite (G4)");
+        Assert.AreEqual(saved.Id, listing.Selection.Single(), "the scope's first match is selected (G5)");
         CollectionAssert.AreEqual(new[] { ("team", 1) }, ListedStash.Chips(listing).ToArray());
 
         await listing.ChooseTag("team");

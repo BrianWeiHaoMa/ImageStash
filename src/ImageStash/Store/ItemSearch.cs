@@ -3,7 +3,7 @@ namespace ImageStash.Store;
 /// <summary>
 /// G5's search rule, in one place: the query is split on spaces, a leading <c>#</c> is ignored on each word, and every
 /// word must be a case-insensitive substring of the name, one tag or one layer's saved text. The G4 priority group
-/// requires every word to start a word in the name or a tag. The chip's operations on the query live here too (G4, G5).
+/// requires every word to start a word in the name, a tag or a layer's text. The chip's operations on the query live here too (G4, G5).
 /// </summary>
 public static class ItemSearch
 {
@@ -20,11 +20,18 @@ public static class ItemSearch
     /// <summary>
     /// Whether every one of <paramref name="words"/>, a query's <see cref="Words"/>, starts a word of the item's name or
     /// of one of its tags, ignoring case as <see cref="Matches"/> does: the matches G4 lists first. A word of a text
-    /// starts at the text's start and after a space, <c>-</c>, <c>_</c> or <c>.</c>, so in
+    /// starts at the text's start, at a line's, and after a space, <c>-</c>, <c>_</c> or <c>.</c>, so in
     /// <c>Screenshot 2026-11-22 10.30.00</c> <c>2026</c> and <c>30</c> start one and <c>re</c> does not.
     /// </summary>
-    public static bool MatchesAtWordStarts(StashItem item, IReadOnlyList<string> words) =>
-        words.All(word => InNameOrTag(item, word, StartsAWord));
+    public static bool MatchesAtWordStarts(StashItem item, IReadOnlyList<string> words) => MatchesAtWordStarts(item, words, []);
+
+    /// <summary>
+    /// As <see cref="MatchesAtWordStarts(StashItem, IReadOnlyList{string})"/>, a word also starting a word of one of
+    /// <paramref name="layerText"/>, the texts of the layers the finished picture was rendered from (G4): a query of two
+    /// words may start one in the name and the other in a caption.
+    /// </summary>
+    internal static bool MatchesAtWordStarts(StashItem item, IReadOnlyList<string> words, IReadOnlyList<string> layerText) =>
+        words.All(word => InNameOrTag(item, word, StartsAWord) || layerText.Any(text => StartsAWord(text, word)));
 
     /// <summary>
     /// The tags that are words of the query, the lit chips (G5): of <paramref name="tags"/>, as stored, those equal,
@@ -140,7 +147,7 @@ public static class ItemSearch
     {
         for (var at = text.IndexOf(word, StringComparison.OrdinalIgnoreCase); at >= 0; at = text.IndexOf(word, at + 1, StringComparison.OrdinalIgnoreCase))
         {
-            if (at == 0 || text[at - 1] is ' ' or '-' or '_' or '.')
+            if (at == 0 || text[at - 1] is ' ' or '-' or '_' or '.' or '\n' or '\r')
             {
                 return true;
             }

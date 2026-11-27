@@ -66,6 +66,8 @@ public sealed class ListingNewItemsTests
         Assert.AreEqual("cat", listed.Listing.Query, "“cat 3” matches the search, which stays");
         Assert.AreEqual(Scope.Favorites, listed.Listing.Scope, "and so does the scope it returns to");
         CollectionAssert.AreEqual(new[] { listed.Editing.Session!.Item.Id }, listed.Listing.Selection.ToArray());
+        Assert.IsGreaterThanOrEqualTo(listed.Listing.ElsewhereStart!.Value, listed.Listing.PlaceOf(listed.Editing.Session!.Item.Id)!.Value,
+            "listed among the matches from elsewhere, not a favorite (G4)");
     }
 
     [TestMethod]

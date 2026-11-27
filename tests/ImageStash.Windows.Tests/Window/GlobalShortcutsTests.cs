@@ -26,13 +26,13 @@ public sealed class GlobalShortcutsTests
     private static readonly Shortcut StashClipboardImage = Shortcut.Parse("Win+Alt+V").Value!;
 
     [TestMethod]
-    public async Task RegisteredCtrl2TakesThePressOverTheGridAndPauseLetsFavoritesTakeIt()
+    public async Task RegisteredCtrl3TakesThePressOverTheGridAndPauseLetsFavoritesTakeIt()
     {
         using var settings = new ShownSettings.SettingsFolder();
         using var shown = ShownWindow.Open();
         var favorite = (await shown.OpenStash(shown.Picture("favorite.png"))).Single();
         await shown.Listing.Store!.SetFavorite([favorite], true);
-        var combination = Shortcut.Parse("Ctrl+2").Value!;
+        var combination = Shortcut.Parse("Ctrl+3").Value!;
         var reachedGrid = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         TrayDesktop.Run(() =>
         {
@@ -54,7 +54,7 @@ public sealed class GlobalShortcutsTests
             using (settings.Shortcuts.Suspend())
             {
                 var refusal = settings.Shortcuts.Rebind(ShortcutAct.Screenshot, combination);
-                Assert.IsNull(refusal, "this check needs a layout on which Ctrl+2 types nothing and the combination free");
+                Assert.IsNull(refusal, "this check needs a layout on which Ctrl+3 types nothing and the combination free");
             }
 
             Assert.AreEqual(Scope.All, shown.Listing.LitChip);

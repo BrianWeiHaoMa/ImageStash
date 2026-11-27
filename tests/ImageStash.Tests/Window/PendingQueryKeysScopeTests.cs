@@ -14,6 +14,8 @@ public sealed partial class PendingQueryKeysTests
     public async Task DownCopyFavoritesDownCopyUsesBothListingsInOrder(KeyPlace place)
     {
         using var listed = await Listed();
+        // Looking in the whole stash, Favorites' key clears the search, so the keys after it walk Favorites alone (G4).
+        listed.Settings.Change(settings => settings with { SearchLooksIn = SearchLooksIn.WholeStash });
         var matches = await FourCats(listed);
         var store = listed.Listing.Store!;
         var olderFavorite = await listed.Stash.Import("older owl", MediaFixtures.DistinctPng(10));
@@ -116,6 +118,8 @@ public sealed partial class PendingQueryKeysTests
     public async Task ScopeKeyCancelsAnUnresolvedChipChoice()
     {
         using var listed = await Listed();
+        // Looking in the whole stash, Recent's key clears the search the chip would have narrowed (G4).
+        listed.Settings.Change(settings => settings with { SearchLooksIn = SearchLooksIn.WholeStash });
         var (_, older) = await DogAndTwoCats(listed);
         await listed.Stash.Store!.AddTag([older], "older");
         await listed.Listing.Refresh();
@@ -194,8 +198,9 @@ public sealed partial class PendingQueryKeysTests
             await Task.WhenAll(scope, paste);
             Assert.IsFalse(closingView);
         }));
-        Assert.AreEqual(Scope.Favorites, listed.Listing.LitChip);
-        Assert.AreEqual(favorite.Id, listed.Listing.Focused);
+        Assert.AreEqual((Scope.Favorites, "dog"), (listed.Listing.LitChip, listed.Listing.Query), "Favorites' key keeps the search (G4)");
+        Assert.AreEqual("dog", listed.Listing.Items.Single(item => item.Id == listed.Listing.Focused).Name, "no favorite matches: the match from elsewhere is selected (G5)");
+        Assert.AreNotEqual(favorite.Id, listed.Listing.Focused);
         Assert.AreEqual(ImportEnd.Show, listed.Notices.Shown.Single().Button?.Label);
     }
 

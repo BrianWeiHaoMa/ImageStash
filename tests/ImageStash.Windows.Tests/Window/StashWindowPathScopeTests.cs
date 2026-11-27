@@ -12,7 +12,7 @@ public sealed partial class StashWindowPathTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public async Task ScopeKeysClearTheActualSearchSelectTheFirstPictureAndKeepFocus(bool pinned)
+    public async Task ScopeKeysKeepTheSearchTheLitScopesKeyClearsItEachSelectsTheFirstPictureAndKeepsFocus(bool pinned)
     {
         using var shown = ShownWindow.Open();
         var items = await shown.OpenStash(shown.Picture("cat recent.png"), shown.Picture("cat favorite.png"), shown.Picture("cat all.png"));
@@ -22,11 +22,13 @@ public sealed partial class StashWindowPathTests
         await store.RecordUses([items[0]], DateTimeOffset.UtcNow.AddHours(-1));
         await store.SetFavorite([items[1]], true);
 
-        foreach (var (key, scope, index, hint) in new[]
+        // The first match a search lists in each scope, "cat" matching all three: All's by latest use, the used one first.
+        foreach (var (key, scope, index, searched, hint) in new[]
         {
-            (Key.D1, Scope.Hot, 0, "Ctrl+1"), (Key.D2, Scope.Recent, 0, "Ctrl+2"), (Key.D3, Scope.Favorites, 1, "Ctrl+3"), (Key.D4, Scope.All, 2, "Ctrl+4"),
+            (Key.D1, Scope.Hot, 0, 0, "Ctrl+1"), (Key.D2, Scope.Recent, 0, 0, "Ctrl+2"), (Key.D3, Scope.Favorites, 1, 1, "Ctrl+3"), (Key.D4, Scope.All, 2, 0, "Ctrl+4"),
         })
         {
+            // From the box, another scope's key keeps the search (G4); from the grid, that scope is lit and its key clears it.
             foreach (var fromGrid in new[] { false, true })
             {
                 Control origin = TrayDesktop.Get(() =>
@@ -63,11 +65,12 @@ public sealed partial class StashWindowPathTests
 
                     return focused;
                 });
-                await Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.LitChip == scope && shown.Search.Text == ""));
+                var text = fromGrid ? "" : "cat";
+                await Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.LitChip == scope && shown.Search.Text == text));
                 TrayDesktop.Run(() =>
                 {
                     Assert.AreSame(origin, shown.Focused);
-                    Assert.AreEqual(items[index].Id, shown.Listing.Focused);
+                    Assert.AreEqual(items[fromGrid ? index : searched].Id, shown.Listing.Focused);
                     var chip = shown.Chip(scope.ToString());
                     Assert.IsTrue(shown.Lit(scope.ToString()));
                     Assert.AreEqual($"{scope} ({hint})", ToolTip.GetTip(chip));
@@ -153,12 +156,14 @@ public sealed partial class StashWindowPathTests
             var settingsAsked = 0;
             shown.Window.SettingsRequested += () => settingsAsked++;
             var focused = shown.Listing.Focused;
+            // A scope key that got through would keep the search (G4), so the scope tells it apart.
+            var scope = shown.Listing.Scope;
             var menu = shown.AddButton.Flyout!;
             menu.ShowAt(shown.AddButton);
             Assert.IsTrue(shown.Window.OpenedPopups.Any());
             Tap(shown.Search, Key.D3, KeyModifiers.Control);
             Tap(shown.Search, Key.OemComma, KeyModifiers.Control);
-            Assert.AreEqual(("cat", focused, 0), (shown.Search.Text, shown.Listing.Focused, settingsAsked));
+            Assert.AreEqual(("cat", scope, focused, 0), (shown.Search.Text, shown.Listing.Scope, shown.Listing.Focused, settingsAsked));
             menu.Hide();
 
             shown.Search.Focus();
@@ -167,7 +172,7 @@ public sealed partial class StashWindowPathTests
             Tap(shown.TagBox, Key.D3, KeyModifiers.Control);
             Tap(shown.TagBox, Key.OemComma, KeyModifiers.Control);
             Assert.IsTrue(shown.TagBox.IsFocused);
-            Assert.AreEqual(("cat", focused, 0), (shown.Search.Text, shown.Listing.Focused, settingsAsked));
+            Assert.AreEqual(("cat", scope, focused, 0), (shown.Search.Text, shown.Listing.Scope, shown.Listing.Focused, settingsAsked));
         });
     }
 
@@ -205,7 +210,7 @@ public sealed partial class StashWindowPathTests
     [DataRow(Key.V, false)]
     [DataRow(Key.O, true)]
     [DataRow(Key.V, true)]
-    public async Task KeyboardImportAfterAWaitingScopeDoesNotGiveItsOldLitTag(Key importKey, bool editSearch)
+    public async Task KeyboardImportAfterAWaitingScopeGivesTheTagLitWhenItRunsOnly(Key importKey, bool editSearch)
     {
         var dialogs = new PresetDialogs();
         using var shown = ShownWindow.Open(dialogs: dialogs);
@@ -242,7 +247,9 @@ public sealed partial class StashWindowPathTests
         }
 
         await Eventually(() => TrayDesktop.Get(() => shown.Listing.Items.Any(item => item.Name == "fresh")));
-        TrayDesktop.Run(() => Assert.IsEmpty(shown.Listing.Items.Single(item => item.Name == "fresh").Tags));
+        // Favorites' key keeps the search, so "cat" is still lit when the import runs, unless the search was edited before (G4, G11).
+        TrayDesktop.Run(() => CollectionAssert.AreEqual(editSearch ? Array.Empty<string>() : new[] { "cat" },
+            shown.Listing.Items.Single(item => item.Name == "fresh").Tags.ToArray()));
     }
 
     [TestMethod]

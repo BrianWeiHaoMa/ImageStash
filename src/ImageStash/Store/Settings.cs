@@ -45,6 +45,9 @@ public sealed record Settings
     /// <summary>The step of the grid's thumbnail size (G6).</summary>
     public ThumbnailSize ThumbnailSize { get; init; } = ThumbnailSize.Medium;
 
+    /// <summary>Where a search looks (G4, G32): the chosen scope's matches first, which a file without the value takes, or the whole stash as one list.</summary>
+    public SearchLooksIn SearchLooksIn { get; init; } = SearchLooksIn.ChosenScopeFirst;
+
     /// <summary>The flyout's size in device-independent units, remembered apart from the pinned window's (G2).</summary>
     public WindowSize FlyoutSize { get; init; } = WindowSize.FlyoutDefault;
 
@@ -171,6 +174,16 @@ public sealed record Shortcuts
     public string Screenshot { get; init; } = "Ctrl+PrtScn";
     public string Record { get; init; } = "Ctrl+Shift+PrtScn";
     public string StashClipboardImage { get; init; } = "Win+Alt+V";
+}
+
+/// <summary>
+/// Where a search looks (G4): the matches the chosen scope lists first, then the rest of the stash's; or the whole stash
+/// as one list, All lit and a scope's choice clearing the search. Written <c>chosenScopeFirst</c> or <c>wholeStash</c>.
+/// </summary>
+public enum SearchLooksIn
+{
+    ChosenScopeFirst,
+    WholeStash,
 }
 
 public enum Theme

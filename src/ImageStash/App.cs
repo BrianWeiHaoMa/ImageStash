@@ -140,7 +140,7 @@ public sealed class App : Application
     /// </summary>
     private Listing CreateWindow(Notices notices, Notices notifications, SettingsKeeper keeper, TrayMenu trayMenu)
     {
-        var listing = new Listing(failure => notices.Raise(failure));
+        var listing = new Listing(failure => notices.Raise(failure), () => keeper.Current.SearchLooksIn);
         // Where every notifications window stands, clear of the stash window while it shows over their place (G16).
         var places = new NotificationPlaces();
         var notification = new Notification(notifications, seams.QuietWindows, seams.Screen, trayMenu.Name, places: places);

@@ -713,7 +713,7 @@ public sealed class TagFieldTests
         TrayDesktop.Run(() =>
         {
             CollectionAssert.AreEqual(new[] { c.Id, b.Id, a.Id }, shown.Listing.Items.Select(item => item.Id).ToList(), "the query's matches, each starting a word and never used, newest-added first (G4, G5)");
-            Assert.IsTrue(shown.Lit("#reaction") && shown.Lit("All"));
+            Assert.IsTrue(shown.Lit("#reaction") && shown.Lit("Favorites") && !shown.Lit("All"), "the scope chosen stays lit under the search (G5)");
             ShownWindow.RaiseClick(shown.Chip("#reaction"));
         });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == ""));
@@ -735,6 +735,9 @@ public sealed class TagFieldTests
             await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == exactly && shown.Lit("#reaction")));
         }
 
+        // From Favorites, All's chip keeps the search; clicked again, as the lit scope, it clears it (G4).
+        TrayDesktop.Run(() => ShownWindow.RaiseClick(shown.Chip("All")));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "Reaction" && shown.Listing.Scope == Scope.All));
         TrayDesktop.Run(() => ShownWindow.RaiseClick(shown.Chip("All")));
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "" && shown.Listing.Scope == Scope.All));
         TrayDesktop.Run(() =>

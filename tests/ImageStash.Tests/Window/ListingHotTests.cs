@@ -120,8 +120,12 @@ public sealed class ListingHotTests
             await listed.Press(key, KeyModifiers.Control, place);
             Assert.AreEqual(scope, listed.Listing.Scope, key.ToString());
             Assert.AreEqual(scope, listed.Listing.LitChip, key.ToString());
-            Assert.AreEqual("", listed.Listing.Query, $"{key} clears the search, as a scope's key does today");
+            Assert.AreEqual("pic", listed.Listing.Query, $"{key} keeps the search, as that scope's chip does (G4)");
         }
+
+        await listed.Press(Key.D4, KeyModifiers.Control, place);
+
+        Assert.AreEqual((Scope.All, ""), (listed.Listing.Scope, listed.Listing.Query), "the lit scope's key clears it");
     }
 
     private static async Task UsedHoursAgo(TestStash stash, StashItem item, params int[] hours)

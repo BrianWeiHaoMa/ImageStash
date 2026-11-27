@@ -37,6 +37,7 @@ public sealed class SettingsTests
         Assert.AreEqual("system", root.GetProperty("theme").GetString());
         Assert.IsFalse(root.TryGetProperty("look", out _), "one look, so no take of it is kept (G32)");
         Assert.AreEqual("medium", root.GetProperty("thumbnailSize").GetString());
+        Assert.AreEqual("chosenScopeFirst", root.GetProperty("searchLooksIn").GetString());
         Assert.AreEqual(460, root.GetProperty("flyoutSize").GetProperty("width").GetDouble());
         Assert.AreEqual(640, root.GetProperty("flyoutSize").GetProperty("height").GetDouble());
         Assert.AreEqual(880, root.GetProperty("pinnedSize").GetProperty("width").GetDouble());
@@ -90,6 +91,24 @@ public sealed class SettingsTests
         Assert.IsNull(load.Failure);
         Assert.AreEqual((size, rowHeight), (load.Settings.ThumbnailSize, ImageStash.Window.JustifiedRows.RowHeight(load.Settings.ThumbnailSize)), "the size it named, its rows as tall as before (G31)");
         Assert.AreEqual((Theme.Dark, 60, @"D:\Stash"), (load.Settings.Theme, load.Settings.RecordingMaxSeconds, load.Settings.StashFolder), "its other values kept");
+    }
+
+    [TestMethod]
+    public void AnEarlierFileWithoutWhereASearchLooksStartsInTheScopeWithItsOtherValuesAndTheWholeStashIsWrittenByNameAndReadBack()
+    {
+        using var scratch = new ScratchFolder();
+        File.WriteAllText(scratch.File(Settings.FileName), """{"version":1,"theme":"dark","thumbnailSize":"large","stashFolder":"D:\\Stash"}""");
+
+        var load = Settings.Load(scratch.Path, ShortRetry);
+
+        Assert.IsNull(load.Failure, $"an earlier build's file is not refused (G31): {load.Failure}");
+        Assert.AreEqual((SearchLooksIn.ChosenScopeFirst, Theme.Dark, ThumbnailSize.Large, @"D:\Stash"),
+            (load.Settings.SearchLooksIn, load.Settings.Theme, load.Settings.ThumbnailSize, load.Settings.StashFolder), "the chosen scope first, every other value kept");
+
+        Settings.Write(scratch.Path, load.Settings with { SearchLooksIn = SearchLooksIn.WholeStash }, ShortRetry);
+
+        StringAssert.Contains(File.ReadAllText(scratch.File(Settings.FileName)), "\"searchLooksIn\": \"wholeStash\"");
+        Assert.AreEqual(SearchLooksIn.WholeStash, Settings.Load(scratch.Path, ShortRetry).Settings.SearchLooksIn);
     }
 
     [TestMethod]
@@ -275,6 +294,7 @@ public sealed class SettingsTests
         {
             StashFolder = @"D:\Stash",
             ThumbnailSize = ThumbnailSize.Large,
+            SearchLooksIn = SearchLooksIn.WholeStash,
             FlyoutSize = new WindowSize(500, 700),
             PinnedSize = new WindowSize(900, 650),
             PinnedPosition = new WindowPosition(4, 5),

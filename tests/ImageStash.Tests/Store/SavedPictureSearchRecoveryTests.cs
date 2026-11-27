@@ -54,6 +54,22 @@ public sealed class SavedPictureSearchRecoveryTests
     }
 
     [TestMethod]
+    public async Task UntilItsReplacementLandsAPictureRanksByTheWordsOfThePictureOnDisk()
+    {
+        using var stash = new TestStash();
+        var store = await stash.OpenCleanly();
+        var item = await Save(stash, await stash.ImportFixture("picture", "still.png"), Caption(Earlier));
+        var nextLayers = Caption("speck of " + Later);
+        var next = await stash.Render(item, nextLayers);
+        using var hold = TestStash.Hold(item.FilePath);
+        Assert.IsFalse((await store.Save(item, nextLayers, next)).Succeeded);
+        var midWord = await stash.Import("pecan");
+
+        // "echidna" on disk starts a word with "ec"; the saved "speck" holds it mid-word, as "pecan", added later, does.
+        await Finds(store, "ec", item.Id, midWord.Id);
+    }
+
+    [TestMethod]
     public async Task ThePlacedReplacementMatchesWhileItsFinalTransactionIsRefused()
     {
         using var stash = new TestStash();

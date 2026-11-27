@@ -79,7 +79,12 @@ public sealed partial class Listing
     private TaskCompletionSource? settling;
 
     /// <param name="failed">Told of a query the store could not answer; the previous items stay showing (G35).</param>
-    public Listing(Action<Failure> failed) => this.failed = failed;
+    /// <param name="searchLooksIn">Where a search looks, as Settings holds it (G4, G32); the chosen scope first without it.</param>
+    public Listing(Action<Failure> failed, Func<SearchLooksIn>? searchLooksIn = null)
+    {
+        this.failed = failed;
+        this.searchLooksIn = searchLooksIn ?? (() => SearchLooksIn.ChosenScopeFirst);
+    }
 
     /// <summary>Raised after every change of what the window shows.</summary>
     public event Action? Changed;
@@ -171,7 +176,7 @@ public sealed partial class Listing
     /// </summary>
     public int PersonsChanges => personsChanges;
 
-    /// <summary>The scope the user is in; while a query has words the grid shows its matches instead (G5).</summary>
+    /// <summary>The scope the user is in; while a query has words the grid shows its matches, this scope's first (G4, G5).</summary>
     public Scope Scope { get; private set; } = Scope.Recent;
 
     /// <summary>The search box's text as typed, never trimmed or rewritten.</summary>
@@ -208,8 +213,6 @@ public sealed partial class Listing
 
     public bool IsSearch => ItemSearch.IsSearch(Query);
 
-    /// <summary>The chip that is lit: All while a query has words, else the scope (G5).</summary>
-    public Scope LitChip => IsSearch ? Scope.All : Scope;
 
     /// <summary>Whether the last load started has been applied, or has failed.</summary>
     public bool Settled => applied == started;
@@ -253,6 +256,7 @@ public sealed partial class Listing
             {
                 // A Move has changed the file paths. Clear the old listing before any caller can use them.
                 Items = [];
+                ElsewhereStart = null;
                 displayedView = null;
                 indexOf = [];
                 selection = [];
@@ -326,6 +330,7 @@ public sealed partial class Listing
             displayedView = null;
             SupersedeSelectionKeys();
             Items = [];
+            ElsewhereStart = null;
             indexOf = [];
             selection = [];
             selectionByImport = false;
@@ -346,7 +351,8 @@ public sealed partial class Listing
 
     /// <summary>
     /// Hot, Recent, Favorites or All: clears the search and shows that scope (G4); <paramref name="byPerson"/> false for the
-    /// window's own, as an import's end and a paste's return to Recent, which are not the person's change (G12).
+    /// window's own, as an import's end and a paste's return to Recent, which are not the person's change (G12). A scope's
+    /// chip and its key go through <see cref="ChooseScope(Scope, long?)"/>, which may keep the search instead.
     /// </summary>
     public Task ShowScope(Scope scope, bool byPerson = true) => ShowScope(scope, byPerson, input: null);
 
@@ -363,10 +369,10 @@ public sealed partial class Listing
         return Load(keepSelection: false, selectionAt: input);
     }
 
-    private void SetScope(Scope scope, bool byPerson)
+    private void SetScope(Scope scope, bool byPerson, bool keepSearch = false)
     {
         var changesView = Query.Length > 0 || Scope != scope;
-        Query = "";
+        Query = keepSearch ? Query : "";
         Scope = scope;
         resetPending = false;
         if (ListingOrder.Holds(scope))
@@ -702,6 +708,7 @@ public sealed partial class Listing
         bool reset;
         bool searching;
         bool readCoveredHeld;
+        SearchFirst first;
         lock (gate)
         {
             load = ++started;
@@ -713,6 +720,7 @@ public sealed partial class Listing
             }
             (query, scope, reset) = (Query, Scope, resetPending);
             searching = ItemSearch.IsSearch(query);
+            first = SearchFirstIn(scope);
             // Search can cover Hot or Recent. Read its membership on refresh so successive arrivals still join in order.
             readCoveredHeld = ListingOrder.Holds(scope) && searching && order.HeldReadPending;
         }
@@ -731,7 +739,7 @@ public sealed partial class Listing
         }
 
         // Keep the search read available to a click that follows it, even if toggling a lit chip supersedes the display.
-        var reading = Run(opened, query, scope, reset, () => ReferenceEquals(store, opened));
+        var reading = Run(opened, query, scope, first, reset, () => ReferenceEquals(store, opened));
         searchRead = searching ? (query, reading) : null;
         if (showPendingQuery)
         {
@@ -847,6 +855,7 @@ public sealed partial class Listing
         // A refresh that supersedes a search or first-show reset keeps its move to the first item.
         var sameView = displayedView == ListingView(Scope, Query);
         displayedView = ListingView(Scope, Query);
+        ElsewhereStart = searching ? loaded.Read.ElsewhereStart : null;
         // A newer personal selection on a displayed tile survives a pending reset if that tile is still listed.
         var choseSinceReset = selectionResetWaiting && Math.Max(LastPersonChange, LastSelectionInput) > LastSelectionReset;
         var refreshed = !reset && keepSelection && !selectionResetWaiting;
@@ -855,8 +864,6 @@ public sealed partial class Listing
         selectionResetWaiting = false;
     }
 
-    private static (Scope Scope, string Query) ListingView(Scope scope, string query) =>
-        ItemSearch.IsSearch(query) ? (Scope.All, query) : (scope, "");
 
     /// <summary>Lets every <see cref="Settle"/> go once the latest load has been applied and shown.</summary>
     private void EndSettling()
@@ -920,11 +927,11 @@ public sealed partial class Listing
     /// twice; null once <paramref name="current"/> says that store is no longer the listing's, so no second call reaches
     /// a store a Move has closed (G30).
     /// </summary>
-    private static async Task<Loaded?> Run(StashStore store, string query, Scope scope, bool reset, Func<bool> current)
+    private static async Task<Loaded?> Run(StashStore store, string query, Scope scope, SearchFirst first, bool reset, Func<bool> current)
     {
         if (ItemSearch.IsSearch(query))
         {
-            var matches = await store.ListSearch(query);
+            var matches = await store.ListSearch(query, first);
             return new Loaded(matches, scope, matches.Items.Value is { Count: > 0 } ? false : null);
         }
 

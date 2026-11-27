@@ -59,11 +59,11 @@ public sealed class ChipRowTests
     }
 
     [TestMethod]
-    public void AScopeChipsClickClearsTheSearchAndShowsItsScopeWhichIsThenTheLitChip()
+    public void LookingInTheWholeStashAScopeChipsClickClearsTheSearchAndShowsItsScopeWhichIsThenTheLitChip()
     {
         ControlThread.Run(() =>
         {
-            var listing = new Listing(_ => { });
+            var listing = new Listing(_ => { }, () => SearchLooksIn.WholeStash);
             var row = Row(listing);
             var chips = row.Children.OfType<Button>().Take(4).ToList();
             foreach (var (name, scope) in new[] { ("Favorites", Scope.Favorites), ("All", Scope.All), ("Hot", Scope.Hot), ("Recent", Scope.Recent) })
@@ -76,6 +76,34 @@ public sealed class ChipRowTests
                 Assert.AreEqual(("", scope), (listing.Query, listing.Scope), $"{name}: the search cleared and that scope shown (G4)");
                 CollectionAssert.AreEqual(chips.Select(chip => AutomationProperties.GetName(chip) == name).ToList(), Lit(chips), $"{name} alone is lit");
             }
+        });
+    }
+
+    [TestMethod]
+    public void AScopeChipsClickWhileASearchHasWordsKeepsTheWordsAndLightsThatScopeAndAgainClearsTheSearch()
+    {
+        ControlThread.Run(() =>
+        {
+            var listing = new Listing(_ => { });
+            var row = Row(listing);
+            var chips = row.Children.OfType<Button>().Take(4).ToList();
+            var queryChanges = 0;
+            listing.QueryChangedByWindow += () => queryChanges++;
+            _ = listing.SetQuery("cat food");
+            CollectionAssert.AreEqual(new[] { false, true, false, false }, Lit(chips), "Recent, the scope chosen, stays lit while a query is typed (G5)");
+            foreach (var (name, scope) in new[] { ("Favorites", Scope.Favorites), ("All", Scope.All), ("Hot", Scope.Hot), ("Recent", Scope.Recent) })
+            {
+                var chip = chips.Single(chip => AutomationProperties.GetName(chip) == name);
+                chip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+                Assert.AreEqual(("cat food", scope, 0), (listing.Query, listing.Scope, queryChanges), $"{name}: the words kept, the box not told to change (G4)");
+                CollectionAssert.AreEqual(chips.Select(each => each == chip).ToList(), Lit(chips), $"{name} alone is lit");
+            }
+
+            chips.Single(chip => AutomationProperties.GetName(chip) == "Recent").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+            Assert.AreEqual(("", Scope.Recent, 1), (listing.Query, listing.Scope, queryChanges), "the scope already lit clears the search (G4)");
+            CollectionAssert.AreEqual(new[] { false, true, false, false }, Lit(chips));
         });
     }
 

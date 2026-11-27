@@ -237,7 +237,13 @@ public sealed class StashStore : IDisposable
 
     internal Task<StoreListing> ListFavorites() => ListWithTags(() => ItemQueries.Favorites(store));
 
-    internal Task<StoreListing> ListSearch(string query) => ListWithTags(() => ItemQueries.Search(store, query));
+    /// <summary>A search's matches, those of the scope <paramref name="first"/> first, with the tag counts of the same read (G4).</summary>
+    internal Task<StoreListing> ListSearch(string query, SearchFirst first) => thread.Read(() =>
+    {
+        var found = ItemQueries.Search(store, query, first);
+        var items = found.Succeeded ? Outcome<IReadOnlyList<StashItem>>.Of(found.Value!.Items) : found.Failure!;
+        return ReadWithTags(items) with { ElsewhereStart = found.Value?.ElsewhereStart };
+    });
 
     internal Task<(StoreListing Read, bool ShowRecent)> ListInitial() => thread.Read(() =>
     {

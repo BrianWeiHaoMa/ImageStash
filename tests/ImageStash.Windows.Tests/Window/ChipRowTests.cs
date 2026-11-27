@@ -46,9 +46,9 @@ public sealed class ChipRowTests
         {
             Assert.AreEqual("Dog", shown.Search.Text, "the tag as stored, in the box (G4)");
             CollectionAssert.AreEquivalent(items.Take(3).Select(item => item.Id).ToList(), shown.Listing.Items.Select(item => item.Id).ToList(), "the query's matches, the item named dog among them (G5)");
-            Assert.IsTrue(shown.Lit("All"), "All lit while a query is typed (G5)");
+            Assert.IsTrue(shown.Lit("Favorites"), "the scope chosen stays lit while a query is typed (G5)");
             Assert.IsTrue(shown.Lit("#Dog"), "and the chip whose tag is a word of the query (G5)");
-            Assert.IsFalse(shown.Lit("Favorites"));
+            Assert.IsFalse(shown.Lit("All"));
             CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#Dog", "#cat", "Every tag" }, shown.ShownChips(), "cat stays in place and the picker offers it (G5)");
             ShownWindow.RaiseClick(shown.Chip("#Dog"));
         });
@@ -138,7 +138,7 @@ public sealed class ChipRowTests
             ShownWindow.RaiseClick(shown.Chip("All"));
         });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == ""));
-        TrayDesktop.Run(() => Assert.AreEqual("", shown.Search.Text ?? "", "a scope clears the search (G4)"));
+        TrayDesktop.Run(() => Assert.AreEqual("", shown.Search.Text ?? "", "the scope already lit clears the search (G4)"));
     }
 
     [TestMethod]

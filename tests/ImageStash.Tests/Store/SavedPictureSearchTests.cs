@@ -53,7 +53,7 @@ public sealed class SavedPictureSearchTests
     }
 
     [TestMethod]
-    public async Task OnlyNameAndTagWordStartsGetPriorityAndBothGroupsKeepTheirUseAndAddedOrder()
+    public async Task NameTagAndCaptionWordStartsGetPriorityAndBothGroupsKeepTheirUseAndAddedOrder()
     {
         using var stash = new TestStash();
         var store = await stash.OpenCleanly();
@@ -65,20 +65,40 @@ public sealed class SavedPictureSearchTests
         var unusedPrefixNew = await stash.Import("cat nap second");
         Assert.IsTrue((await store.AddTag([tagPrefix], "nap")).Single().Succeeded);
 
-        var captionOnly = await Save(stash, await stash.ImportFixture("print", "still.png"), Caption("cat nap"));
+        // A caption holding the words only mid-word stays in the second group; one starting them joins the first.
+        var captionOnly = await Save(stash, await stash.ImportFixture("print", "still.png"), Caption("concat snap"));
         var mixedPrefix = await Save(stash, await stash.ImportFixture("cat", "transparent.png"), Caption("nap"));
-        var unusedCaptionOld = await Save(stash, await stash.ImportFixture("before", "still.webp"), Caption("cat nap"));
+        var unusedCaptionOld = await Save(stash, await stash.ImportFixture("before", "still.webp"), Caption("concat snap"));
         stash.Clock.Now = now.AddSeconds(2);
-        var unusedCaptionNew = await Save(stash, await stash.ImportFixture("after", "photo.jpg"), Caption("cat nap"));
+        var unusedCaptionNew = await Save(stash, await stash.ImportFixture("after", "photo.jpg"), Caption("concat snap"));
         Assert.IsTrue((await store.RecordUses([captionOnly], now.AddMinutes(3))).Succeeded);
         Assert.IsTrue((await store.RecordUses([mixedPrefix], now.AddMinutes(2))).Succeeded);
         Assert.IsTrue((await store.RecordUses([tagPrefix], now.AddMinutes(1))).Succeeded);
         Assert.IsTrue((await store.RecordUses([namePrefix], now)).Succeeded);
 
-        await Finds(store, "cat nap", tagPrefix.Id, namePrefix.Id, unusedPrefixNew.Id, unusedPrefixOld.Id,
-            captionOnly.Id, mixedPrefix.Id, unusedCaptionNew.Id, unusedCaptionOld.Id);
+        await Finds(store, "cat nap", mixedPrefix.Id, tagPrefix.Id, namePrefix.Id, unusedPrefixNew.Id, unusedPrefixOld.Id,
+            captionOnly.Id, unusedCaptionNew.Id, unusedCaptionOld.Id);
         await Finds(store, "  #  ", unusedCaptionNew.Id, unusedCaptionOld.Id, mixedPrefix.Id, captionOnly.Id,
             unusedPrefixNew.Id, unusedPrefixOld.Id, tagPrefix.Id, namePrefix.Id);
+    }
+
+    [TestMethod]
+    public async Task AWordStartingAWordOfACaptionOrOfItsSecondLineCountsTowardTheFirstGroupAndOneMidWordDoesNot()
+    {
+        using var stash = new TestStash();
+        var store = await stash.OpenCleanly();
+        var screenshot = await Save(stash, await stash.ImportFixture("Screenshot 2026-11-27 10.30.00", "still.png"), Caption("deal with it"));
+        var garden = await Save(stash, await stash.ImportFixture("Garden", "transparent.png"), Caption("deal with it"));
+        var lines = await Save(stash, await stash.ImportFixture("print", "still.webp"), Caption("when the build\npasses"));
+        // Holds every query's letters mid-word, and "gar" at a word's start; added last, it leads any group it shares.
+        var midWords = await stash.Import("ideal wealth swim bypass garish");
+
+        await Finds(store, "de", garden.Id, screenshot.Id, midWords.Id);
+        await Finds(store, "wi", garden.Id, screenshot.Id, midWords.Id);
+        await Finds(store, "ea", midWords.Id, garden.Id, screenshot.Id);
+        await Finds(store, "pas", lines.Id, midWords.Id);
+        await Finds(store, "gar wi", garden.Id, midWords.Id);
+        await Finds(store, "print pas", lines.Id);
     }
 
     [TestMethod]

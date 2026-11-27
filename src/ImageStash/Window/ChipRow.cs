@@ -392,7 +392,7 @@ public sealed class ChipRow : Panel
 
     /// <summary>
     /// A scope chip, its glyph alone on its face and its name in its tooltip and to a screen reader, which is how a check
-    /// or a script finds it; its click clears the search and shows the scope (G4). The glyph takes the chip's words
+    /// or a script finds it; its click is the person's choice of the scope (G4, <see cref="Listing.ChooseScope(Scope)"/>). The glyph takes the chip's words
     /// colour, so a lit chip reads as lit in either look as a chip of words does (G5, F10).
     /// </summary>
     private Button ScopeChip(string name, string glyph, Scope scope)
@@ -402,7 +402,7 @@ public sealed class ChipRow : Panel
         chip.HorizontalContentAlignment = HorizontalAlignment.Center;
         AutomationProperties.SetName(chip, name);
         ToolTipRule.Set(chip, $"{name} ({StashKeys.ScopeHint(scope)})");
-        chip.Click += (_, _) => _ = listing.ShowScope(scope);
+        chip.Click += (_, _) => _ = listing.ChooseScope(scope);
         return chip;
     }
 

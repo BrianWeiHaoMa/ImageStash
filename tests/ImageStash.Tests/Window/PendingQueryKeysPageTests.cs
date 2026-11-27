@@ -11,6 +11,8 @@ public sealed partial class PendingQueryKeysTests
     public async Task PagesUseTheArrivingRowsAndCurrentViewportOnEachSideOfAnOrderedScopeKey()
     {
         using var listed = await Listed();
+        // Looking in the whole stash, Favorites' key clears the search, so the pages after it walk Favorites alone (G4).
+        listed.Settings.Change(settings => settings with { SearchLooksIn = SearchLooksIn.WholeStash });
         var cats = await AddPicturesInDisplayOrder(listed, "cat", 1, [62, 100, 200, 150, 100, 75, 150, 200, 62, 100, 200]);
         var owls = await AddPicturesInDisplayOrder(listed, "owl", 21, [200, 150, 62, 100, 200, 62, 150, 75, 75]);
         var store = listed.Listing.Store!;

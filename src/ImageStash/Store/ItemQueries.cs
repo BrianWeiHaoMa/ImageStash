@@ -6,9 +6,30 @@ namespace ImageStash.Store;
 /// <summary>How many uses an item has recorded and when the latest was, in UTC; 0 and null while it has none (G19, G10).</summary>
 public sealed record UseHistory(int Count, DateTimeOffset? Latest);
 
-/// <summary>The visible rows and the stash-wide tag catalogue as of the same store read.</summary>
+/// <summary>The scope whose matches a search lists first (G4); the whole stash for one list, as in All.</summary>
+public enum SearchFirst
+{
+    WholeStash,
+    Hot,
+    Recent,
+    Favorites,
+}
+
+/// <summary>
+/// A search's matches as one list: those the scope it started in lists, then, from <paramref name="ElsewhereStart"/>,
+/// the matches from elsewhere in the stash; null while they are one list, the whole stash's (G4).
+/// </summary>
+public sealed record SearchMatches(IReadOnlyList<StashItem> Items, int? ElsewhereStart);
+
+/// <summary>
+/// The visible rows and the stash-wide tag catalogue as of the same store read; a search's rows carry where its matches
+/// from elsewhere begin (<see cref="SearchMatches"/>), every other read's null.
+/// </summary>
 internal sealed record StoreListing(Outcome<IReadOnlyList<StashItem>> Items, Outcome<IReadOnlyList<TagCount>> Tags,
-    (long Commits, long FileSteps) Version);
+    (long Commits, long FileSteps) Version)
+{
+    public int? ElsewhereStart { get; init; }
+}
 
 /// <summary>
 /// What Edit opens on: the item as the stash lists it; its original, where it is now, to be opened read-only (R3), with
@@ -44,9 +65,16 @@ internal static class ItemQueries
         Listed(store, "List recent items", $"""
             SELECT {StashItem.Columns} FROM items i LEFT JOIN uses u ON u.item_id = i.id
             WHERE {StashItem.NotDeleted} GROUP BY i.id
-            HAVING MAX(u.used_at) IS NOT NULL OR i.added_by_capture = 1
-            ORDER BY COALESCE(MAX(u.used_at), i.added_at) DESC, i.id DESC
+            HAVING {RecentAt("MAX(u.used_at)")} IS NOT NULL
+            ORDER BY {RecentAt("MAX(u.used_at)")} DESC, i.id DESC
             """);
+
+    /// <summary>
+    /// The one home of Recent's membership and order (G4), for its list and for a search's matches in it: an item's time
+    /// there, given <paramref name="latestUse"/>, the SQL of its latest use, is that use, or, while it has none and a capture
+    /// added it, when it was added; null while Recent does not list it.
+    /// </summary>
+    private static string RecentAt(string latestUse) => $"COALESCE({latestUse}, CASE WHEN i.added_by_capture = 1 THEN i.added_at END)";
 
     /// <summary>
     /// Every item hot at the store clock's moment (<see cref="HotScore"/>), the highest score first; equal scores by the
@@ -65,25 +93,44 @@ internal static class ItemQueries
         });
 
     /// <summary>
-    /// The items matching every word of <paramref name="query"/> (G5), in G4's order for search results: first those where
-    /// every word starts a word of the name or of one tag, then the others; in each, the items with a use by their latest,
-    /// newest first, then the never-used ones newest-added first, equal times putting the later identity first. With no
-    /// words, every item as <see cref="All"/> lists them.
+    /// The items matching every word of <paramref name="query"/> (G5) as one list over the whole stash, in G4's order for
+    /// search results: first those where every word starts a word of the name, of one tag or of one layer's text, then the
+    /// others; in each, the items with a use by their latest, newest first, then the never-used ones newest-added first,
+    /// equal times putting the later identity first. With no words, every item as <see cref="All"/> lists them.
     /// </summary>
     public static Outcome<IReadOnlyList<StashItem>> Search(StoreContext store, string query)
     {
-        var words = ItemSearch.Words(query);
-        return words.Count == 0 ? All(store) : store.Read("List the stash", () => SearchListed(store, words));
+        var found = Search(store, query, SearchFirst.WholeStash);
+        return found.Succeeded ? Outcome<IReadOnlyList<StashItem>>.Of(found.Value!.Items) : found.Failure!;
     }
 
-    private static IReadOnlyList<StashItem> SearchListed(StoreContext store, IReadOnlyList<string> words)
+    /// <summary>
+    /// The items matching every word of <paramref name="query"/> (G5), found across the whole stash: those the scope
+    /// <paramref name="first"/> lists, then the others, each list ordered as G4 says (<see cref="SearchMatches"/>). With no
+    /// words, every item as <see cref="All"/> lists them, as one list.
+    /// </summary>
+    public static Outcome<SearchMatches> Search(StoreContext store, string query, SearchFirst first)
+    {
+        var words = ItemSearch.Words(query);
+        if (words.Count > 0)
+        {
+            return store.Read("List the stash", () => SearchListed(store, words, first));
+        }
+
+        var all = All(store);
+        return all.Succeeded ? Outcome<SearchMatches>.Of(new SearchMatches(all.Value!, null)) : all.Failure!;
+    }
+
+    private static SearchMatches SearchListed(StoreContext store, IReadOnlyList<string> words, SearchFirst first)
     {
         var tags = StashItem.AllTags(store);
         const int latestUseColumn = StashItem.ColumnCount;
-        const int currentTextColumn = latestUseColumn + 1;
+        const int recentAtColumn = latestUseColumn + 1;
+        const int currentTextColumn = recentAtColumn + 1;
+        const string latestUse = "(SELECT MAX(used_at) FROM uses WHERE item_id = i.id)";
         // Match each row as it is read and sort only the resulting metadata. Look up use history by item after the deletion filter.
-        return store.Query($"""
-            SELECT {StashItem.Columns}, (SELECT MAX(used_at) FROM uses WHERE item_id = i.id), {SavedLayerText.Columns}
+        var matches = store.Query($"""
+            SELECT {StashItem.Columns}, {latestUse}, {RecentAt(latestUse)}, {SavedLayerText.Columns}
             FROM items i
             {SavedLayerText.PictureListJoins}
             WHERE {StashItem.NotDeleted}
@@ -95,26 +142,59 @@ internal static class ItemQueries
                 }
 
                 var atWordStarts = ItemSearch.MatchesAtWordStarts(item, words);
-                if (!atWordStarts && !ItemSearch.Matches(item, words))
+                if (!atWordStarts)
                 {
-                    // The displayed revision can advance as soon as a file lands, before its final transaction.
+                    // The text of the picture on disk, which differs from the committed layers while a Save has not caught up:
+                    // the displayed revision can advance as soon as a file lands, before its final transaction.
                     var previous = StashItem.RenderedFromPreviousList(item.RenderedRevision, StashItem.RecordedLayerRevision(row));
                     var text = SavedLayerText.Strings(row, previous ? currentTextColumn + 1 : currentTextColumn);
                     if (!ItemSearch.Matches(item, words, text))
                     {
                         return null;
                     }
+
+                    atWordStarts = ItemSearch.MatchesAtWordStarts(item, words, text);
                 }
 
-                return new SearchMatch(item, atWordStarts, row.IsDBNull(latestUseColumn) ? null : row.GetInt64(latestUseColumn));
+                return new SearchMatch(item, atWordStarts,
+                    row.IsDBNull(latestUseColumn) ? null : row.GetInt64(latestUseColumn), row.IsDBNull(recentAtColumn) ? null : row.GetInt64(recentAtColumn));
             })
             .OfType<SearchMatch>()
             .OrderByDescending(match => match.AtWordStarts)
             .ThenByDescending(match => match.LatestUse.HasValue)
             .ThenByDescending(match => match.LatestUse ?? match.Item.AddedAt.ToUnixTimeMilliseconds())
             .ThenByDescending(match => match.Item.Id)
-            .Select(match => match.Item)
             .ToList();
+        if (first == SearchFirst.WholeStash)
+        {
+            return new SearchMatches(matches.Select(match => match.Item).ToList(), null);
+        }
+
+        var listed = first switch
+        {
+            SearchFirst.Hot => HotMatches(store, matches),
+            SearchFirst.Recent => matches.Where(match => match.RecentAt.HasValue)
+                .OrderByDescending(match => match.AtWordStarts)
+                .ThenByDescending(match => match.RecentAt)
+                .ThenByDescending(match => match.Item.Id)
+                .Select(match => match.Item)
+                .ToList(),
+            SearchFirst.Favorites => matches.Where(match => match.Item.Favorite).Select(match => match.Item).ToList(),
+            _ => throw new ArgumentOutOfRangeException(nameof(first)),
+        };
+        var inScope = listed.Select(item => item.Id).ToHashSet();
+        return new SearchMatches([.. listed, .. matches.Where(match => !inScope.Contains(match.Item.Id)).Select(match => match.Item)], listed.Count);
+    }
+
+    /// <summary>
+    /// The hot ones of <paramref name="matches"/>, given in the search's order, at the store clock's moment: those where
+    /// every word starts a word first, each group the hottest first, equal scores by the latest use (G4).
+    /// </summary>
+    private static List<StashItem> HotMatches(StoreContext store, IReadOnlyList<SearchMatch> matches)
+    {
+        var scores = HotScore.Read(store, store.Clock.GetUtcNow());
+        return [.. HotScore.Hottest(matches.Where(match => match.AtWordStarts).Select(match => match.Item), scores),
+            .. HotScore.Hottest(matches.Where(match => !match.AtWordStarts).Select(match => match.Item), scores)];
     }
 
     /// <summary>
@@ -304,7 +384,7 @@ internal static class ItemQueries
     /// <summary>The name a failure gives an item: its name, or its file's when it has none (G35, G17).</summary>
     public static string Named(string name, string fileName) => name.Length > 0 ? name : fileName;
 
-    private sealed record SearchMatch(StashItem Item, bool AtWordStarts, long? LatestUse);
+    private sealed record SearchMatch(StashItem Item, bool AtWordStarts, long? LatestUse, long? RecentAt);
 
     /// <summary>A row <see cref="ForEdit"/> read, its layer lists still as the store holds them.</summary>
     private sealed record EditRow(StashItem Item, string OriginalPath, MediaFacts OriginalFacts, string Layers, string? PreviousLayers, long LayerRevision, byte[] OriginalSha256)

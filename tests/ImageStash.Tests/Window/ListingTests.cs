@@ -122,7 +122,7 @@ public sealed class ListingTests
         await listing.Summoned(flyout: true);
 
         Assert.AreEqual("ca", listing.Query, "the search it was left with");
-        Assert.AreEqual(Scope.All, listing.LitChip);
+        Assert.AreEqual(Scope.Favorites, listing.LitChip, "the scope chosen stays lit under its search (G5)");
         CollectionAssert.AreEqual(new[] { cat.Id }, listing.Selection.ToList());
 
         listing.SelectAll();
@@ -347,7 +347,7 @@ public sealed class ListingTests
         await listing.ShowScope(Scope.Recent);
 
         await listing.SetQuery("d");
-        Assert.AreEqual(Scope.All, listing.LitChip);
+        Assert.AreEqual(Scope.Recent, listing.LitChip, "the scope chosen stays lit under its search (G5)");
         await listing.SetQuery("");
 
         Assert.AreEqual(Scope.Recent, listing.LitChip);
@@ -400,7 +400,7 @@ public sealed class ListingTests
         Assert.AreEqual(b.Id, listing.Focused);
 
         await listing.SetQuery("x");
-        Assert.AreEqual(Scope.All, listing.LitChip, "All is lit while a query is typed (G5)");
+        Assert.AreEqual(Scope.Favorites, listing.LitChip, "the scope chosen stays lit while a query is typed (G5)");
         await listing.SetQuery("");
 
         Assert.AreEqual(Scope.Favorites, listing.LitChip, "the search cleared returns to Favorites, where the user was (G5)");

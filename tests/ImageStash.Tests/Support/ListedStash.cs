@@ -40,7 +40,8 @@ public sealed class ListedStash : IDisposable
         // The window's rule telling its notices whether it shows; these checks stand for a window that shows, until told otherwise.
         WindowShowing = new WindowShowing(Notices);
         WindowShowing.Seen(visible: true, minimised: false);
-        Listing = new Listing(Failures.Add);
+        // Where a search looks is read from the settings the checks keep, as the app reads it (G32); they are made below, before any load.
+        Listing = new Listing(Failures.Add, () => Settings!.Current.SearchLooksIn);
         Import = new Import(Listing, Notices, TestStash.ShortRetry);
         Clipboard = new RecordingClipboard(stash.Clock);
         Paste = new ClipboardPaste(Listing, Notices, Import, Clipboard, stash.Clock, TestStash.ShortRetry);

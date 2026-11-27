@@ -53,14 +53,15 @@ Start Menu or its `ImageStash.Windows.exe`, opens the stash window, as a click o
 | `Shift`+arrows | Extend or shrink a range of pictures in the grid. From the search box, use `Shift+Up` or `Shift+Down`. |
 | `Home` / `End` | With the grid focused, select the first or last picture in the current list. |
 | `Page Up` / `Page Down` | With the grid focused, move the selection by one screenful of rows and keep its column. |
-| `Ctrl+1` to `Ctrl+4` | Clear the search and show Hot, Recent, Favorites or All from the search box or grid. |
+| `Ctrl+1` to `Ctrl+4` | Show Hot, Recent, Favorites or All from the search box or grid. By default the search stays; the lit scope's key clears it. |
 | `Ctrl+,` | Open Settings from the search box or grid. |
 
 A registered global shortcut takes precedence if you assign it one of these scope or Settings combinations.
 
 Search matches names, tags and words you saved in the Text tool's Meme, Label or Caption bar, including edits from
 earlier versions. Type part of the caption, click a tag chip to narrow the results, and press Enter to hand off the
-selected picture with its edits.
+selected picture with its edits. A search finds pictures across the whole stash and lists first the matches of the
+scope you are in, whose chip stays lit; choosing another scope keeps the search, and choosing the lit one clears it.
 
 A new screenshot, recording or stashed clipboard image appears in Recent before you use it. Hot, left of Recent, lists
 the pictures you have pasted, copied or dragged out again and again over the last few days, the hottest first; one used

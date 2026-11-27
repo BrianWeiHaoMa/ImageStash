@@ -49,7 +49,7 @@ public sealed class PendingQueryKeys(Listing listing, Func<(IReadOnlyList<GridRo
         {
             if (browsing())
             {
-                reading = listing.ShowScope(scope, byPerson: true, input);
+                reading = listing.ChooseScope(scope, input);
             }
         }, WaitFor.ScopeChoice, decided);
         await reading;
