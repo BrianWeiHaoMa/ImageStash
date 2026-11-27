@@ -231,6 +231,71 @@ public sealed class ThumbnailGridDividerTests
         });
     }
 
+    [TestMethod]
+    public async Task ASearchTheScopeListsNoneOfRevealsItsFirstMatchWithTheDividerHeadingTheGridAndAClickTheTileAlone()
+    {
+        using var listed = await ListedStash.Open();
+        for (var index = 0; index < 12; index++)
+        {
+            await listed.Stash.Import($"cat plain {index}");
+        }
+
+        var favorites = new List<StashItem>();
+        for (var index = 0; index < 12; index++)
+        {
+            favorites.Add(await listed.Stash.Import($"fav {index}"));
+        }
+
+        await listed.Stash.Store!.SetFavorite(favorites, true);
+        await listed.Listing.ShowScope(Scope.Favorites);
+        ControlThread.Run(() => ControlThread.FinishOnDispatcher(async () =>
+        {
+            var grid = Grid(listed.Listing);
+            grid.Arrange(new Rect(0, 0, Width, 300));
+            Rect? requested = null;
+            grid.AddHandler(Control.RequestBringIntoViewEvent, (_, args) => requested = args.TargetRect);
+
+            // A word only pictures outside Favorites carry. A scroller asked for the tile alone scrolls to the tile's top
+            // when the grid was scrolled down, leaving the divider above the view. The grid's own posted reveal is what
+            // answers, once the new rows are laid out.
+            async Task Typed(string query)
+            {
+                requested = null;
+                await listed.Listing.SetQuery(query);
+                await listed.Listing.Settle();
+                grid.Measure(new Size(Width, double.PositiveInfinity));
+                grid.Arrange(new Rect(0, 0, Width, 300));
+                Dispatcher.UIThread.RunJobs();
+            }
+
+            await Typed("cat");
+            var line = grid.Divider!;
+            Assert.AreEqual(0.0, line.Y, "the divider heads the grid");
+            Assert.AreEqual(listed.Listing.Items[0].Id, listed.Listing.Focused, "the first match is selected");
+            var first = grid.Rows[0].Tiles[0].Bounds.Inflate(JustifiedRows.Gap);
+            var headed = new Rect(first.X, line.Y, first.Width, first.Bottom - line.Y);
+            Assert.AreEqual(headed, requested, "the search's own reveal brings the divider heading the grid with its first match");
+
+            var firstMatch = listed.Listing.Focused;
+            await Typed("cat plain");
+            Assert.AreEqual(firstMatch, listed.Listing.Focused, "the narrowed search keeps its first match");
+            Assert.AreEqual(headed, requested, "a narrowed search that keeps its first match reveals it with the divider too");
+
+            requested = null;
+            var clicked = grid.Rows[0].Tiles[1];
+            listed.Listing.Focus(clicked.Id);
+            Dispatcher.UIThread.RunJobs();
+            Assert.AreEqual(clicked.Bounds.Inflate(JustifiedRows.Gap), requested, "a click's reveal in the same row is the tile alone");
+
+            requested = null;
+            await listed.Listing.Refresh();
+            await listed.Listing.Settle();
+            Dispatcher.UIThread.RunJobs();
+            Assert.AreEqual(clicked.Id, listed.Listing.Focused, "a refresh keeps the selection");
+            Assert.IsNull(requested, "a refresh keeping the selection leaves the grid where it was");
+        }));
+    }
+
     /// <summary>Favorites chosen and "cat" typed: <paramref name="favorites"/> favorites match, and <paramref name="others"/> pictures elsewhere.</summary>
     private static async Task<(List<StashItem> Favorites, List<StashItem> Others)> Searched(ListedStash listed, int favorites, int others)
     {

@@ -188,6 +188,12 @@ public sealed partial class Listing
     internal int HeldReorders { get; private set; }
 
     /// <summary>
+    /// How many times an applied listing moved the selection to its first item, as a new search or scope does (G5), even
+    /// when that item was already the one selected; a refresh keeping the selection or its place counts for nothing.
+    /// </summary>
+    internal int FirstItemSelections { get; private set; }
+
+    /// <summary>
     /// The tag chips in display order (G4, G5). A zero count marks an inactive place. The row fits as many
     /// whole chips as it can. <see cref="Tags"/> is the live list for pickers and import.
     /// </summary>
@@ -911,6 +917,7 @@ public sealed partial class Listing
             selection = items.Count > 0 ? [items[0].Id] : [];
             selectionByImport = false;
             Focused = items.Count > 0 ? items[0].Id : null;
+            FirstItemSelections++;
         }
 
         KeepRangeAfterRefresh(keepSelection, previousFocus);

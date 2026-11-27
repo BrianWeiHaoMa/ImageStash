@@ -11,6 +11,8 @@ public sealed partial class ThumbnailGrid
     private double roomBelow;
     private int keyMovesSeen;
     private bool revealClearOfRoom;
+    private bool revealWithDivider;
+    private int firstItemSelectionsSeen;
 
     /// <summary>
     /// The room the grid leaves below its last row for what is drawn over its bottom (the window's notices,
@@ -89,9 +91,10 @@ public sealed partial class ThumbnailGrid
         {
             if (row.Tiles.FirstOrDefault(tile => tile.Id == focused) is { } tile)
             {
-                // A key reaching the first row under the divider brings the divider with it, so the person sees where elsewhere
-                // begins (G4); a click's reveal never does, which would scroll the second press of a double-click off the tile.
-                var from = revealClearOfRoom && divider is { } line && row.Y == line.Bottom ? line.Y : (double?)null;
+                // A key reaching the first row under the divider, or a search selecting its first match there, brings the
+                // divider with it, so the person sees where elsewhere begins (G4); a click's reveal never does, which would
+                // scroll the second press of a double-click off the tile.
+                var from = revealWithDivider && divider is { } line && row.Y == line.Bottom ? line.Y : (double?)null;
                 this.BringIntoView(FocusRevealBounds(tile, View().Height, revealClearOfRoom ? roomBelow : 0, from));
                 return;
             }
@@ -99,21 +102,28 @@ public sealed partial class ThumbnailGrid
     }
 
     /// <summary>
-    /// The listing changed, its focus moved when <paramref name="focusMoved"/>; whether to reveal it: when it moved, or when
+    /// The listing changed, its focus moved when <paramref name="focusMoved"/>; whether to reveal it: when it moved, when
     /// a key asked to move it since the last change, even one that left it where it was (Down on the last row), so the tile
-    /// the keys are on is never left under the notices (G7). What a key asked for is revealed clear of the room below, any
-    /// other move against the viewport alone.
+    /// the keys are on is never left under the notices (G7), or when a search under a divider selected its first match
+    /// again, as a narrowed search that keeps it does. What a key asked for is revealed clear of the room below, any other
+    /// move against the viewport alone. A key's move, or a search's selection of its first match, is revealed with the
+    /// divider heading its row, so a grid scrolled before the words were typed shows it (G4); a click, without it.
     /// </summary>
     private bool NoteKeyMoves(bool focusMoved)
     {
         var byKeys = listing.KeyMoves != keyMovesSeen;
         keyMovesSeen = listing.KeyMoves;
-        if (focusMoved || byKeys)
+        var toFirst = listing.FirstItemSelections != firstItemSelectionsSeen;
+        firstItemSelectionsSeen = listing.FirstItemSelections;
+        // Only under a divider does a selection left on the first item need showing again; elsewhere the grid stays put.
+        var toFirstMatchUnderDivider = toFirst && listing.ElsewhereCount > 0;
+        if (focusMoved || byKeys || toFirstMatchUnderDivider)
         {
             revealClearOfRoom = byKeys;
+            revealWithDivider = byKeys || toFirst;
         }
 
-        return focusMoved || byKeys;
+        return focusMoved || byKeys || toFirstMatchUnderDivider;
     }
 
     private void RetryFocusReveal()
