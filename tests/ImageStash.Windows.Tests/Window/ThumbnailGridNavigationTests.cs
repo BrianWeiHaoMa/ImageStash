@@ -84,6 +84,41 @@ public sealed partial class ThumbnailGridTests
     }
 
     [TestMethod]
+    public async Task EndHomeAndDownAcrossTheDividerEachRevealTheFocusedTileWithItsRing()
+    {
+        using var pointer = TestMouse.PutBackAfterwards();
+        TestMouse.MoveTo(TestMouse.Away);
+        using var shown = await DividedPile(favorites: 3);
+        TrayDesktop.Run(shown.Window.SummonPinned);
+        await Eventually(() => TrayDesktop.Get(() => shown.Window.IsActive && shown.Search.IsFocused && shown.Listing.Settled && shown.Grid.Divider is not null));
+        var scroller = TrayDesktop.Get(() => Scroller(shown));
+
+        TrayDesktop.Run(() =>
+        {
+            Tap(shown.Search, Key.Tab);
+            Tap(shown.Grid, Key.End);
+            Assert.AreEqual(shown.Listing.Items[^1].Id, shown.Listing.Focused);
+        });
+        await TheFocusedTileShowsInViewWithItsRing(shown, "End, below the divider");
+
+        TrayDesktop.Run(() => Tap(shown.Grid, Key.Home));
+        await TheFocusedTileShowsInViewWithItsRing(shown, "Home, above the divider");
+
+        TrayDesktop.Run(() =>
+        {
+            shown.Listing.Focus(shown.Grid.Rows[0].Tiles[^1].Id);
+            Tap(shown.Grid, Key.Down);
+            Assert.IsGreaterThanOrEqualTo(shown.Listing.ElsewhereStart!.Value, shown.Listing.PlaceOf(shown.Listing.Focused!.Value)!.Value, "Down crosses the divider");
+        });
+        await TheFocusedTileShowsInViewWithItsRing(shown, "Down onto the first row under the divider");
+        TrayDesktop.Run(() =>
+        {
+            var line = shown.Grid.Divider!;
+            Assert.IsLessThanOrEqualTo(line.Y, scroller.Offset.Y + 0.5, "the divider heading that row is in view with it (G4)");
+        });
+    }
+
+    [TestMethod]
     public async Task HomeAndEndStillMoveTheCaretAndExtendTheSearchBoxsOwnSelection()
     {
         using var shown = ShownWindow.Open();

@@ -89,7 +89,10 @@ public sealed partial class ThumbnailGrid
         {
             if (row.Tiles.FirstOrDefault(tile => tile.Id == focused) is { } tile)
             {
-                this.BringIntoView(FocusRevealBounds(tile, View().Height, revealClearOfRoom ? roomBelow : 0));
+                // A key reaching the first row under the divider brings the divider with it, so the person sees where elsewhere
+                // begins (G4); a click's reveal never does, which would scroll the second press of a double-click off the tile.
+                var from = revealClearOfRoom && divider is { } line && row.Y == line.Bottom ? line.Y : (double?)null;
+                this.BringIntoView(FocusRevealBounds(tile, View().Height, revealClearOfRoom ? roomBelow : 0, from));
                 return;
             }
         }
@@ -124,12 +127,21 @@ public sealed partial class ThumbnailGrid
     /// <summary>
     /// What the scroller is asked to bring into view for <paramref name="tile"/>: the tile with its ring and the room below
     /// it, so it stands clear of what is drawn over the grid's bottom; with the ring alone, or the tile alone, when the
-    /// viewport cannot hold more.
+    /// viewport cannot hold more; from <paramref name="from"/> above it, the divider heading its row, while that fits too.
     /// </summary>
-    internal static Rect FocusRevealBounds(GridTile tile, double viewportHeight, double roomBelow = 0)
+    internal static Rect FocusRevealBounds(GridTile tile, double viewportHeight, double roomBelow = 0, double? from = null)
     {
         var withRing = tile.Bounds.Inflate(JustifiedRows.Gap);
         var clear = withRing.WithHeight(withRing.Height + roomBelow);
+        if (from is { } above && above < clear.Y)
+        {
+            var headed = new Rect(clear.X, above, clear.Width, clear.Bottom - above);
+            if (headed.Height <= viewportHeight)
+            {
+                return headed;
+            }
+        }
+
         return clear.Height <= viewportHeight ? clear : withRing.Height <= viewportHeight ? withRing : tile.Bounds;
     }
 }

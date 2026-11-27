@@ -26,6 +26,18 @@ public sealed partial class Listing
     /// <summary>How many of <see cref="Items"/> are matches from elsewhere in the stash (G4); 0 while they are one list.</summary>
     public int ElsewhereCount => ElsewhereStart is { } start ? Items.Count - start : 0;
 
+    /// <summary>The items and where the matches from elsewhere begin among them, as one load left them, read together.</summary>
+    internal (IReadOnlyList<StashItem> Items, int? ElsewhereStart) ItemsAndElsewhere
+    {
+        get
+        {
+            lock (gate)
+            {
+                return (Items, ElsewhereStart);
+            }
+        }
+    }
+
     /// <summary>
     /// A scope's chip or its key, the person's choice (G4): while a search has words and starts in the scope, another
     /// scope keeps the words and lists that scope's matches first; the scope already lit, or a search looking in the

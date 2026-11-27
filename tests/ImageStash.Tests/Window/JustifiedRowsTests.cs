@@ -101,6 +101,48 @@ public sealed class JustifiedRowsTests
     }
 
     [TestMethod]
+    public void TheScopesLastRowKeepsItsTilesSizeAndTheFirstMatchFromElsewhereBeginsARowUnderTheDividerAtEverySize()
+    {
+        // Two matches in the scope, which do not fill a row, then five from elsewhere.
+        var items = Enumerable.Range(1, 7).Select(i => TestItems.Sized(i, 300, 200)).ToList();
+        foreach (var size in Enum.GetValues<ThumbnailSize>())
+        {
+            var rowHeight = JustifiedRows.RowHeight(size);
+            var width = rowHeight * 1.5 * 3 + 2 * JustifiedRows.Gap + 1;
+
+            var laid = JustifiedRows.LayoutWithDivider(items, 2, width, rowHeight);
+
+            var divider = laid.Divider!;
+            var scopes = laid.Rows[0];
+            CollectionAssert.AreEqual(new[] { 0, 1 }, scopes.Tiles.Select(tile => tile.Index).ToList(), $"{size}: the scope's two matches alone in their row");
+            Assert.IsTrue(scopes.Tiles.All(tile => tile.Height == rowHeight && Math.Abs(tile.Width - rowHeight * 1.5) < 1e-9),
+                $"{size}: the scope's last row keeps the target height and its tiles' own widths, as a list's last row does (G6)");
+            Assert.AreEqual(GridDivider.BandHeight, divider.Height, $"{size}: the divider's band is one height at every size");
+            Assert.AreEqual(scopes.Y + scopes.Height + JustifiedRows.Gap, divider.Y, 1e-9, $"{size}: the divider lies under the scope's last row");
+            var below = laid.Rows[1];
+            Assert.AreEqual((2, 0.0, divider.Bottom), (below.Tiles[0].Index, below.Tiles[0].X, below.Y), $"{size}: the first match from elsewhere begins a row under the divider");
+            Assert.AreEqual(width, below.Tiles.Sum(tile => tile.Width) + JustifiedRows.Gap * (below.Tiles.Count - 1), 1e-9, $"{size}: a full row below still fills the width");
+            CollectionAssert.AreEqual(Enumerable.Range(0, 7).ToList(), laid.Rows.SelectMany(row => row.Tiles).Select(tile => tile.Index).ToList(), $"{size}: every item once, in the list's order");
+            Assert.AreEqual(5, divider.Count);
+        }
+    }
+
+    [TestMethod]
+    public void TheDividerReadsTheNumberOfMatchesBelowItHeadsTheGridWhenTheScopeListsNoneAndIsAbsentWhenNoneLiesElsewhere()
+    {
+        var items = Enumerable.Range(1, 5).Select(i => TestItems.Sized(i, 300, 200)).ToList();
+
+        Assert.AreEqual("Elsewhere in your stash · 3", JustifiedRows.LayoutWithDivider(items, 2, 440, 96).Divider!.Words);
+        var headed = JustifiedRows.LayoutWithDivider(items, 0, 440, 96);
+        Assert.AreEqual((0.0, 5), (headed.Divider!.Y, headed.Divider.Count), "the scope lists none: the divider heads the grid");
+        Assert.AreEqual(headed.Divider.Bottom, headed.Rows[0].Y, "and every row lies under it");
+        Assert.IsNull(JustifiedRows.LayoutWithDivider(items, 5, 440, 96).Divider, "every match is the scope's");
+        Assert.IsNull(JustifiedRows.LayoutWithDivider(items, null, 440, 96).Divider, "one list");
+        CollectionAssert.AreEqual(JustifiedRows.Layout(items, 440, 96).SelectMany(row => row.Tiles).ToList(),
+            JustifiedRows.LayoutWithDivider(items, null, 440, 96).Rows.SelectMany(row => row.Tiles).ToList(), "one list is laid as before");
+    }
+
+    [TestMethod]
     public void FiveThousandItemsAreLaidOutWellWithinTheSecond()
     {
         var items = TestItems.Many(5000);

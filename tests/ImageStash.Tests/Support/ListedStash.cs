@@ -54,7 +54,7 @@ public sealed class ListedStash : IDisposable
         Renaming = new Renaming(Listing, Notices, Handoff);
         Editing = new Editing(Listing, Notices, Handoff, (original, name, layers, format, work, retry) => Renderer(original, name, layers, format, work, retry), new ColorChoices(), editRetry ?? TestStash.ShortRetry);
         SelectionKeys = new PendingQueryKeys(Listing,
-            () => (JustifiedRows.Layout(Listing.Items, GridViewport.Width, 96), GridViewport.Height), Editing,
+            () => (JustifiedRows.Of(Listing, GridViewport.Width, 96).Rows, GridViewport.Height), Editing,
             fieldOwnsSelection: () => TagFieldItems.Count > 0, importRunning: () => Import.Busy is not null);
         Import.FollowScopeChoices(SelectionKeys);
         // As the window: an import's result, at its end or its Show, closes the preview unless an edit covers it (G12, G26).

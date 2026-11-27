@@ -54,6 +54,36 @@ public sealed partial class ThumbnailGridTests
     }
 
     [TestMethod]
+    public async Task UnderTheDividerEndRevealsTheLastRowClearOfAStayingNotice()
+    {
+        using var shown = await DividedPile(favorites: 3);
+        TrayDesktop.Run(shown.Window.SummonPinned);
+        await Eventually(() => TrayDesktop.Get(() => shown.Window.IsActive && shown.Search.IsFocused && shown.Listing.Settled && shown.Grid.Divider is not null));
+        var scroller = TrayDesktop.Get(() => Scroller(shown));
+        await Dispatcher.UIThread.InvokeAsync(shown.Window.UpdateLayout, DispatcherPriority.Background);
+        var extentWithout = TrayDesktop.Get(() => scroller.Extent.Height);
+        TrayDesktop.Get(() => shown.Notices.Raise(new Failure("Add to the stash", "dog.png", "it is unreadable")));
+        await Eventually(() => TrayDesktop.Get(() => scroller.Extent.Height > extentWithout));
+
+        TrayDesktop.Run(() =>
+        {
+            Tap(shown.Search, Key.Tab);
+            Tap(shown.Grid, Key.End);
+        });
+        await Eventually(() => TrayDesktop.Get(() => scroller.Offset.Y > 0));
+        await Dispatcher.UIThread.InvokeAsync(shown.Window.UpdateLayout, DispatcherPriority.Background);
+        TrayDesktop.Run(() =>
+        {
+            var root = (Control)shown.Window.Content!;
+            var area = NoticeMotion.StashStack(shown.Window).View.FindAncestorOfType<ScrollViewer>()!;
+            var last = shown.Grid.Rows[^1];
+            var lastBottom = shown.Grid.TranslatePoint(new Point(0, last.Y + last.Height), root)!.Value.Y;
+            var noticesTop = area.TranslatePoint(default, root)!.Value.Y;
+            Assert.IsLessThanOrEqualTo(noticesTop, lastBottom, "End under the divider: the last row stands above the notices (G7, G16)");
+        });
+    }
+
+    [TestMethod]
     public async Task DelOnATileDeepInThePileKeepsTheScrollerWhereItWasAndSelectsTheItemInItsPlace()
     {
         using var shown = await Pile();

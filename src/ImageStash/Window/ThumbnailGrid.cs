@@ -60,6 +60,7 @@ public sealed partial class ThumbnailGrid : Control
     private readonly Playback<Bitmap> playback;
     private readonly Func<ThumbnailSize> size;
     private IReadOnlyList<StashItem> laidOutItems = [];
+    private int? laidOutElsewhere;
     private double laidOutWidth = double.NaN;
     private double laidOutRowHeight = double.NaN;
     private IReadOnlyList<GridRow> rows = [];
@@ -242,6 +243,7 @@ public sealed partial class ThumbnailGrid : Control
         // The ground, before the tiles: Avalonia hit-tests a control by what it drew, so a click between or beyond the
         // tiles reaches the grid only where something, if only the transparent brush, was drawn (G7).
         context.DrawRectangle(Brushes.Transparent, null, new Rect(Bounds.Size));
+        DrawDivider(context, top, height);
         var selected = new List<Rect>();
         Rect? focused = null;
         for (var r = first; r <= last; r++)
@@ -530,15 +532,17 @@ public sealed partial class ThumbnailGrid : Control
     private void LayOut(double width)
     {
         var rowHeight = JustifiedRows.RowHeight(size());
-        if (ReferenceEquals(laidOutItems, listing.Items) && width == laidOutWidth && rowHeight == laidOutRowHeight)
+        var (items, elsewhere) = listing.ItemsAndElsewhere;
+        if (ReferenceEquals(laidOutItems, items) && elsewhere == laidOutElsewhere && width == laidOutWidth && rowHeight == laidOutRowHeight)
         {
             return;
         }
 
-        laidOutItems = listing.Items;
+        laidOutItems = items;
+        laidOutElsewhere = elsewhere;
         laidOutWidth = width;
         laidOutRowHeight = rowHeight;
-        rows = JustifiedRows.Layout(laidOutItems, Math.Max(1, width), rowHeight);
+        (rows, divider) = JustifiedRows.LayoutWithDivider(items, elsewhere, Math.Max(1, width), rowHeight);
     }
 
     /// <summary>
@@ -573,7 +577,8 @@ public sealed partial class ThumbnailGrid : Control
         new(ThumbnailKey.Of(item, step), item.FilePath, item.Name,
             Thumbnails<Bitmap>.Bound(item.Facts, JustifiedRows.RowHeight(step), TopLevel.GetTopLevel(this)?.RenderScaling ?? 1));
 
-    private GridTile? TileAt(Point point)
+    /// <summary>The tile under <paramref name="point"/>, which every pointer path asks: none on the space between rows or on the divider (G7).</summary>
+    internal GridTile? TileAt(Point point)
     {
         var (first, last) = JustifiedRows.InView(rows, point.Y, 0, 0);
         for (var r = first; r <= last; r++)
