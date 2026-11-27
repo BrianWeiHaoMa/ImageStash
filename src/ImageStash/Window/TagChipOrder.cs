@@ -13,6 +13,7 @@ internal sealed class TagChipOrder
     private bool takeUnfilteredOrder = true;
     private Dictionary<string, TagCount> live = new(SameTag);
     private Dictionary<string, int> carried = new(SameTag);
+    private readonly HashSet<string> carriedAnywhere = new(SameTag);
     private string? matchedQuery;
     private int matchCount;
 
@@ -41,6 +42,7 @@ internal sealed class TagChipOrder
         live.Clear();
         matchedQuery = null;
         carried.Clear();
+        carriedAnywhere.Clear();
         matchCount = 0;
         ClearPendingChoices();
     }
@@ -89,7 +91,7 @@ internal sealed class TagChipOrder
             return true;
         }
 
-        return matchedQuery == query ? carried.ContainsKey(tag) : null;
+        return matchedQuery == query ? carriedAnywhere.Contains(tag) : null;
     }
 
     public void Counted(IReadOnlyList<TagCount> counts)
@@ -112,16 +114,28 @@ internal sealed class TagChipOrder
         }
     }
 
-    public void Matched(string query, IReadOnlyList<StashItem> matches)
+    /// <summary>
+    /// A search's matches, read (G5): the narrowing tags are counted over the matches listed first, the chosen scope's
+    /// before <paramref name="elsewhereStart"/>, or every match where that scope lists none or the matches are one list;
+    /// a chip is grey only for a tag no match anywhere carries.
+    /// </summary>
+    public void Matched(string query, IReadOnlyList<StashItem> matches, int? elsewhereStart)
     {
+        var first = elsewhereStart is > 0 and var start ? matches.Take(start).ToList() : matches;
         matchedQuery = query;
-        matchCount = matches.Count;
+        matchCount = first.Count;
         carried.Clear();
-        foreach (var tag in matches.SelectMany(item => item.Tags))
+        foreach (var tag in first.SelectMany(item => item.Tags))
         {
             carried[tag] = carried.GetValueOrDefault(tag) + 1;
         }
+
+        carriedAnywhere.Clear();
+        carriedAnywhere.UnionWith(matches.SelectMany(item => item.Tags));
     }
+
+    /// <summary>The typed row is ranked again at its next showing; a row a chip's use holds keeps its places (G5).</summary>
+    public void Rerank() => typed = null;
 
     public IReadOnlyList<TagCount> Shown(string query, bool searching, bool rank = true)
     {

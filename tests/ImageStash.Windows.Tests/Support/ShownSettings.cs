@@ -20,7 +20,7 @@ public static class ShownSettings
     public static readonly string[] Titles =
     [
         SettingsPage.OpenTitle, SettingsPage.TakeScreenshotTitle, SettingsPage.RecordClipTitle, SettingsPage.StashClipboardImageTitle,
-        SettingsPage.AlsoCopyTitle, SettingsPage.MaximumLengthTitle, SettingsPage.RecordPointerTitle, SettingsPage.ThemeTitle, SettingsPage.ThumbnailSizeTitle,
+        SettingsPage.SearchLooksInTitle, SettingsPage.AlsoCopyTitle, SettingsPage.MaximumLengthTitle, SettingsPage.RecordPointerTitle, SettingsPage.ThemeTitle, SettingsPage.ThumbnailSizeTitle,
         SettingsPage.StartWithWindowsTitle, SettingsPage.StashFolderTitle, "Open folder", SettingsPage.MoveWords, SettingsPage.ExportWords, SettingsPage.ImportWords,
     ];
 
@@ -106,11 +106,12 @@ public static class ShownSettings
         /// <param name="moving">Move… as a check's own stash window asks it; by default, over a stash that never opens.</param>
         /// <param name="transferring">Export stash… and Import stash… as a check's own stash window asks them; by default, over a stash that never opens.</param>
         /// <param name="thumbnails">The thumbnail size as a check's own stash window holds it; by default, one over this folder's settings.</param>
-        public SettingsPage Page(Action<Store.Theme>? applyTheme = null, Moving? moving = null, Transferring? transferring = null, ThumbnailSizing? thumbnails = null)
+        /// <param name="listing">The listing a check's own stash window shows; by default, one over this folder's settings that never opens a stash.</param>
+        public SettingsPage Page(Action<Store.Theme>? applyTheme = null, Moving? moving = null, Transferring? transferring = null, ThumbnailSizing? thumbnails = null, Listing? listing = null)
         {
             moving ??= NeverOpened();
             return new(Keeper, load, Shortcuts, new WindowsLocationsAt(DefaultStash, folder), Run, Dialogs, moving, transferring ?? NeverOpenedTransfers(moving),
-                thumbnails ?? new ThumbnailSizing(Keeper), applyTheme ?? (_ => { }), Executable);
+                thumbnails ?? new ThumbnailSizing(Keeper), listing ?? new Listing(_ => { }, () => Keeper.Current.SearchLooksIn), applyTheme ?? (_ => { }), Executable);
         }
 
         /// <summary>Move… over a stash still opening, as the page's other rows are checked: it refuses before anything else.</summary>

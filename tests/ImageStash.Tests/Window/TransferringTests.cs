@@ -222,6 +222,7 @@ public sealed partial class TransferringTests
         listed.Dialogs.OpenFileAnswer = () => Task.FromResult<string?>(archive);
         listed.ThumbnailSizing.Choose(ThumbnailSize.ExtraLarge);
         var page = listed.Page();
+        await page.SetSearchLooksIn(SearchLooksIn.WholeStash);
         var sizesTold = 0;
         listed.ThumbnailSizing.Changed += () => sizesTold++;
         Assert.IsTrue((await page.Import(null!)).Succeeded);
@@ -255,6 +256,7 @@ public sealed partial class TransferringTests
         Assert.AreEqual("clear", listed.StartWithWindows.Calls.Last(), "the Run entry cleared per the archive (F1)");
         Assert.AreEqual((Theme.Dark, false, false), (page.Theme, page.StartWithWindows, page.AlsoCopyCapture), "the page's rows read the imported values");
         Assert.AreEqual((ThumbnailSize.ExtraLarge, 0), (page.ThumbnailSize, sizesTold), "the thumbnail size, not carried, as it was: the grid told nothing and the page's list unchanged (G36)");
+        Assert.AreEqual(SearchLooksIn.WholeStash, page.SearchLooksIn, "where a search looks, not carried, as it was on this PC (G36)");
         CollectionAssert.AreEqual(new[] { "Ctrl+Alt+F2", "Ctrl+Shift+F6", "Ctrl+Shift+F7", "Ctrl+Alt+F3" }, page.ShortcutFields.Select(field => field.Text).ToList());
         Assert.IsNull(listed.Listing.CannotStartReason, "changes may begin again");
         Assert.HasCount(1, listed.Stash.RecycleBin.Asked, "the replaced folder recycled whole (G29)");

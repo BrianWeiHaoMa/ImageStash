@@ -35,7 +35,8 @@ public sealed class SettingsPageTests
 
         // G32 lists what the page holds ("It holds: the four shortcuts …; Also copy …; the recording's maximum length …
         // and whether the pointer is recorded; the stash location …; Export stash… and Import stash…; Start with Windows;
-        // Theme; the thumbnail size"), not an order: one group for what a capture does, the act that replaces the stash last.
+        // Theme; Search looks in …; the thumbnail size"), not an order: where a search looks in its own group after the
+        // shortcuts, one group for what a capture does, the act that replaces the stash last.
         CollectionAssert.AreEqual(
             new[]
             {
@@ -43,6 +44,7 @@ public sealed class SettingsPageTests
                 ("Shortcuts", "Take a screenshot"),
                 ("Shortcuts", "Record a clip"),
                 ("Shortcuts", "Stash clipboard image"),
+                ("Search", "Search looks in"),
                 ("Screenshots and recordings", "Also copy it to the clipboard"),
                 ("Screenshots and recordings", "Maximum length"),
                 ("Screenshots and recordings", "Record the mouse pointer"),
@@ -417,6 +419,47 @@ public sealed class SettingsPageTests
         Assert.AreEqual(ThumbnailSize.Large, Page(keeper, thumbnails: grid).ThumbnailSize, "a page opened again shows the size in effect");
     }
 
+    [TestMethod]
+    public async Task APageOverAFileHoldingYourWholeStashShowsItAndAChoiceIsKeptAtOnceAndWritten()
+    {
+        using var scratch = new ScratchFolder();
+        File.WriteAllText(scratch.File(Settings.FileName), """{"version":1,"searchLooksIn":"wholeStash"}""");
+        var keeper = Keeper(scratch, TimeSpan.FromSeconds(30));
+        var page = Page(keeper);
+        var changed = 0;
+        page.Changed += () => changed++;
+
+        Assert.AreEqual(SearchLooksIn.WholeStash, page.SearchLooksIn, "the file's choice");
+        await page.SetSearchLooksIn(SearchLooksIn.WholeStash);
+        Assert.AreEqual(0, changed, "the choice in effect changes nothing");
+
+        await page.SetSearchLooksIn(SearchLooksIn.ChosenScopeFirst);
+
+        Assert.AreEqual((SearchLooksIn.ChosenScopeFirst, SearchLooksIn.ChosenScopeFirst, 1), (keeper.Current.SearchLooksIn, page.SearchLooksIn, changed), "in effect at once, the page told to redraw");
+        await keeper.Flush();
+        StringAssert.Contains(File.ReadAllText(scratch.File(Settings.FileName)), "\"searchLooksIn\": \"chosenScopeFirst\"", "written (G32)");
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => page.SetSearchLooksIn((SearchLooksIn)2));
+    }
+
+    [TestMethod]
+    public async Task AChoiceThatCannotBeWrittenIsNamedAtTheTopTheRowShowingTheChoiceInEffect()
+    {
+        using var scratch = new ScratchFolder();
+        var notices = new Notices(new SetClock());
+        SettingsPage? page = null;
+        var keeper = new SettingsKeeper(scratch.Path, Settings.Load(scratch.Path, ShortRetry), ShortRetry, TimeSpan.Zero, failure => App.SettingsWriteFailed(failure, notices, page));
+        page = Page(keeper);
+
+        using (new FileStream(scratch.File(Settings.FileName), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            await page.SetSearchLooksIn(SearchLooksIn.WholeStash);
+            await keeper.Flush();
+        }
+
+        Assert.AreEqual(("Save settings", Settings.FileName), (page.WriteFailure?.Action, page.WriteFailure?.Subject), "named as the page names every refused write (G35)");
+        Assert.AreEqual(SearchLooksIn.WholeStash, page.SearchLooksIn, "the row shows the choice in effect for the run");
+    }
+
     private SettingsKeeper Keeper(ScratchFolder scratch, TimeSpan quiet) =>
         new(scratch.Path, Settings.Load(scratch.Path, ShortRetry), ShortRetry, quiet, failures.Add);
 
@@ -427,6 +470,6 @@ public sealed class SettingsPageTests
         moving ??= MovingStash.NeverOpened(keeper, dialogs ?? new RecordingDialogs());
         return new(keeper, load ?? Read, new GlobalShortcuts(keeper, GlobalShortcuts.Bindings(() => { }, () => { }, () => { }, () => { }), new RecordingShortcuts(), _ => { }, action => action()),
             Locations, run ?? new RecordingStartWithWindows(), dialogs ?? new RecordingDialogs(), moving, MovingStash.NeverOpenedTransfers(keeper, dialogs ?? new RecordingDialogs(), moving),
-            thumbnails ?? new ThumbnailSizing(keeper), applyTheme ?? (_ => { }), Executable);
+            thumbnails ?? new ThumbnailSizing(keeper), new Listing(_ => { }, () => keeper.Current.SearchLooksIn), applyTheme ?? (_ => { }), Executable);
     }
 }

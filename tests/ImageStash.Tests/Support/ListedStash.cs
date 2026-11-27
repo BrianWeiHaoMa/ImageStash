@@ -181,7 +181,7 @@ public sealed class ListedStash : IDisposable
     /// <summary>The Settings page over this window's settings, shortcuts, dialogs, Move… and transfers.</summary>
     public SettingsPage Page() =>
         new(Settings, new SettingsLoad(Settings.Current, null, AsSaved: true), Shortcuts, new TestLocations(Stash.Folder.Root, Stash.Outside("settings")),
-            StartWithWindows, Dialogs, Moving, Transferring, ThumbnailSizing, Themes.Add, Executable);
+            StartWithWindows, Dialogs, Moving, Transferring, ThumbnailSizing, Listing, Themes.Add, Executable);
 
     /// <summary>The Settings page with <paramref name="archive"/> chosen for Import stash… and offered for confirmation.</summary>
     public async Task<SettingsPage> Offered(string archive)

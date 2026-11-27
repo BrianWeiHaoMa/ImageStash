@@ -26,6 +26,7 @@ public sealed class App : Application
     private readonly IReadOnlyList<string> args;
     private StashStore? store;
     private StashWindow? window;
+    private Listing? listing;
     private StashClipboardImage? stashClipboardImage;
     private Screenshot? screenshot;
     private RecordClip? recordClip;
@@ -140,7 +141,7 @@ public sealed class App : Application
     /// </summary>
     private Listing CreateWindow(Notices notices, Notices notifications, SettingsKeeper keeper, TrayMenu trayMenu)
     {
-        var listing = new Listing(failure => notices.Raise(failure), () => keeper.Current.SearchLooksIn);
+        var listing = this.listing = new Listing(failure => notices.Raise(failure), () => keeper.Current.SearchLooksIn);
         // Where every notifications window stands, clear of the stash window while it shows over their place (G16).
         var places = new NotificationPlaces();
         var notification = new Notification(notifications, seams.QuietWindows, seams.Screen, trayMenu.Name, places: places);
@@ -320,14 +321,14 @@ public sealed class App : Application
     /// </summary>
     private void OpenSettingsOn(ShortcutAct? row, PixelRect? asker = null)
     {
-        if (keeper is not { } settings || settingsLoad is not { } load || shortcuts is not { } bound || moving is not { } move || transferring is not { } transfer || window is not { } stash)
+        if (keeper is not { } settings || settingsLoad is not { } load || shortcuts is not { } bound || moving is not { } move || transferring is not { } transfer || window is not { } stash || listing is not { } listed)
         {
             return;
         }
 
         var open = settingsWindow;
         settingsWindow = SettingsWindow.Open(seams.QuietWindows, open, () => new SettingsPage(settings, load, bound, seams.Locations, seams.StartWithWindows, seams.DialogsAndExplorer,
-            move, transfer, stash.ThumbnailSizing, ApplyTheme, Environment.ProcessPath!),
+            move, transfer, stash.ThumbnailSizing, listed, ApplyTheme, Environment.ProcessPath!),
             row, asker);
         if (!ReferenceEquals(open, settingsWindow))
         {

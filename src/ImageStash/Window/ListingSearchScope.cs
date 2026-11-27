@@ -63,6 +63,28 @@ public sealed partial class Listing
         return Load(keepSelection: false, showPendingQuery: true, selectionAt: input);
     }
 
+    /// <summary>
+    /// Settings changed where a search looks (G32): a search showing is listed again at once under the choice in effect,
+    /// its order, where the matches from elsewhere begin, its lit chip and its chips, a row a chip's use holds keeping its
+    /// places; the selection kept where it is still listed, as the window left it (G1); with no search, nothing shown
+    /// depends on it.
+    /// </summary>
+    public Task SearchLooksInChanged()
+    {
+        using var acting = UserAct.Begin(SearchAct);
+        lock (gate)
+        {
+            if (!IsSearch)
+            {
+                return Task.CompletedTask;
+            }
+
+            order.Tags.Rerank();
+        }
+
+        return Load(keepSelection: true, showPendingQuery: true);
+    }
+
     /// <summary>The scope a search in <paramref name="scope"/> lists first: none in All or when it looks in the whole stash.</summary>
     private SearchFirst SearchFirstIn(Scope scope) => !SearchStartsInScope ? SearchFirst.WholeStash : scope switch
     {

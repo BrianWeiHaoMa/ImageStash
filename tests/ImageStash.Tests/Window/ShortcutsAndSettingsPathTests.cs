@@ -157,7 +157,7 @@ public sealed class ShortcutsAndSettingsPathTests
         CollectionAssert.AreEquivalent(
             new[]
             {
-                SettingsPage.OpenTitle, SettingsPage.TakeScreenshotTitle, SettingsPage.RecordClipTitle, SettingsPage.StashClipboardImageTitle, SettingsPage.AlsoCopyTitle,
+                SettingsPage.OpenTitle, SettingsPage.TakeScreenshotTitle, SettingsPage.RecordClipTitle, SettingsPage.StashClipboardImageTitle, SettingsPage.SearchLooksInTitle, SettingsPage.AlsoCopyTitle,
                 SettingsPage.MaximumLengthTitle, SettingsPage.RecordPointerTitle, SettingsPage.StashFolderTitle, SettingsPage.ExportTitle, SettingsPage.ImportTitle,
                 SettingsPage.StartWithWindowsTitle, SettingsPage.ThemeTitle, SettingsPage.ThumbnailSizeTitle,
             },

@@ -14,8 +14,8 @@ shortcut.") are its retries, each refused on the spot, the field still recording
 Shift+A nor Ctrl+V left registered; Esc then ends the recording, the row's refusal gone, settings.json's shortcuts
 unchanged, and the real Ctrl+PrtScn shows the screenshot's overlay again. With the holder gone the real Ctrl+Shift+F8
 is recorded: the field and settings.json hold it. Start with Windows switched off removes the Run value and writes false, on writes the Run
-value naming the copy's executable and true; Theme set to Dark and back to Use system setting, and Thumbnail size to Huge
-and back to Medium, are written each time; Open
+value naming the copy's executable and true; Theme set to Dark and back to Use system setting, Thumbnail size to Huge
+and back to Medium, and Search looks in to Your whole stash and back to The chosen scope first, are written each time; Open
 folder opens a File Explorer window on the stash folder, which the phase closes. Another PowerShell takes Win+Alt+V
 while the Stash clipboard image field records, so registering it again at the recording's end is refused and its row
 says why; a notification above the tray then says "Win+Alt+V is used by another app, so Stash clipboard image has no
@@ -47,10 +47,10 @@ $settingsFile = Join-Path $env:LOCALAPPDATA 'ImageStash\settings.json'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 # The rows' controls in the page's order, each named by its row's title, the stash location's with its Open folder, the
 # export's and the import's by their buttons' words: the shortcuts first, the stash's replacement last.
-$rows = "Open ImageStash | Take a screenshot | Record a clip | Stash clipboard image | Also copy it to the clipboard | Maximum length | Record the mouse pointer | " +
+$rows = "Open ImageStash | Take a screenshot | Record a clip | Stash clipboard image | Search looks in | Also copy it to the clipboard | Maximum length | Record the mouse pointer | " +
     "Theme | Thumbnail size | Start with Windows | Where your stash is stored | Open folder | Export stash$([char]0x2026) | Import stash$([char]0x2026)"
 # The heading after the shortcuts, which bounds a shortcut row's warning.
-$afterShortcuts = 'Screenshots and recordings'
+$afterShortcuts = 'Search'
 $held = 'Ctrl+Shift+F8 is already used by another app. Press a different combination.'
 # A letter with Shift and none of Ctrl, Alt and Win: a key every app needs, refused before the layout is asked (G32).
 $plainKey = 'Add Ctrl, Alt or Win: Shift+A is needed by every app.'
@@ -350,6 +350,13 @@ try {
     Check (WaitFor { (Settings).thumbnailSize -eq 'huge' } 1500) "Thumbnail size set to Huge: the list reads $reads and settings.json holds thumbnailSize huge (G32)"
     $size = Pick 'Thumbnail size' 'Medium'
     Check (WaitFor { (Settings).thumbnailSize -eq 'medium' } 1500) 'set back to Medium, settings.json holds thumbnailSize medium (G32)'
+
+    # G32: where a search looks, written at once; a search taking it is the person's.
+    $looksIn = Pick 'Search looks in' 'Your whole stash'
+    $reads = $looksIn.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+    Check (WaitFor { (Settings).searchLooksIn -eq 'wholeStash' } 1500) "Search looks in set to Your whole stash: the list reads $reads and settings.json holds searchLooksIn wholeStash (G32)"
+    $looksIn = Pick 'Search looks in' 'The chosen scope first'
+    Check (WaitFor { (Settings).searchLooksIn -eq 'chosenScopeFirst' } 1500) 'set back to The chosen scope first, settings.json holds searchLooksIn chosenScopeFirst (G32)'
 
     # G32: Open folder opens the stash folder in File Explorer.
     Choose (One (Elements (PageElement) 'Open folder' $button) 'Open folder')

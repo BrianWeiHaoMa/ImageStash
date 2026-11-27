@@ -40,6 +40,7 @@ public sealed class StashExportTests
             Theme = Theme.Dark,
             StashFolder = @"D:\Elsewhere",
             ThumbnailSize = ThumbnailSize.Large,
+            SearchLooksIn = SearchLooksIn.WholeStash,
             FlyoutSize = new WindowSize(500, 700),
             PinnedSize = new WindowSize(900, 650),
             PinnedPosition = new WindowPosition(40, 50),
@@ -82,7 +83,7 @@ public sealed class StashExportTests
         CollectionAssert.AreEquivalent(
             new[] { "shortcuts", "alsoCopyCapture", "recordingMaxSeconds", "recordPointer", "startWithWindows", "theme" },
             settings.RootElement.EnumerateObject().Select(property => property.Name).ToList(),
-            "the six values, and not the stash location, the thumbnail size or a window's size or place");
+            "the six values, and not the stash location, the thumbnail size, where a search looks or a window's size or place");
         Assert.AreEqual("Ctrl+Alt+K", settings.RootElement.GetProperty("shortcuts").GetProperty("open").GetString());
         Assert.AreEqual("dark", settings.RootElement.GetProperty("theme").GetString());
         Assert.AreEqual(60, settings.RootElement.GetProperty("recordingMaxSeconds").GetInt32());

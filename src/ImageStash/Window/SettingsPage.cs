@@ -12,7 +12,8 @@ namespace ImageStash.Window;
 /// other change taking effect at once and written through the one settings keeper (State:
 /// Settings): Also copy, the cap and the pointer, which the next capture reads; Theme and Look, applied to every window
 /// now (F10, G32); the thumbnail size, which the grid takes at once and whose steps in the grid the page shows while open
-/// (G6, G32); Start with Windows, set or cleared through its seam now (F1); Open folder, which asks the platform's file
+/// (G6, G32); where a search looks, which a search showing in the stash window takes at once (G4, G32); Start with
+/// Windows, set or cleared through its seam now (F1); Open folder, which asks the platform's file
 /// browser for the stash folder; and Move…, which carries the stash to a chosen empty folder (G30), the row showing the
 /// Move's busy state and the folder it started from until it has ended, and every other row taking no change meanwhile
 /// (R9); Export stash… and Import stash…, which carry the whole stash and the settings that travel into one file and
@@ -38,6 +39,7 @@ public sealed class SettingsPage
     public const string StartWithWindowsTitle = "Start with Windows";
     public const string ThemeTitle = "Theme";
     public const string ThumbnailSizeTitle = "Thumbnail size";
+    public const string SearchLooksInTitle = "Search looks in";
 
     /// <summary>The stash location row's second button, beside Open folder, and its automation name (G32).</summary>
     public const string MoveWords = "Move…";
@@ -66,18 +68,23 @@ public sealed class SettingsPage
     /// <summary>Theme's three choices (G32, F10).</summary>
     public static readonly IReadOnlyList<(Theme Theme, string Words)> Themes = [(Theme.System, "Use system setting"), (Theme.Light, "Light"), (Theme.Dark, "Dark")];
 
+    /// <summary>Where a search looks: its two choices, the default first (G4, G32).</summary>
+    public static readonly IReadOnlyList<(SearchLooksIn Choice, string Words)> SearchLooksInChoices =
+        [(SearchLooksIn.ChosenScopeFirst, "The chosen scope first"), (SearchLooksIn.WholeStash, "Your whole stash")];
+
     /// <summary>The grid's five thumbnail sizes, smallest first (G6, G32).</summary>
     public static readonly IReadOnlyList<(ThumbnailSize Size, string Words)> ThumbnailSizes =
         [(ThumbnailSize.Small, "Small"), (ThumbnailSize.Medium, "Medium"), (ThumbnailSize.Large, "Large"), (ThumbnailSize.ExtraLarge, "Extra large"), (ThumbnailSize.Huge, "Huge")];
 
-    // G32 lists what the page holds and no order: the everyday rows first, one group for what a capture does, and the act
-    // that replaces the whole stash last, away from them.
+    // G32 lists what the page holds and no order: the everyday rows first, where a search looks in a group of its own after
+    // the shortcuts, one group for what a capture does, and the act that replaces the whole stash last, away from them.
     private static readonly IReadOnlyList<SettingRow> OptionRows =
     [
         new("Shortcuts", OpenTitle, "From any app. Opens at your text cursor."),
         new("Shortcuts", TakeScreenshotTitle, "Drag over a region; it is saved to the stash when you release"),
         new("Shortcuts", RecordClipTitle, "Drag over a region, then Record; the same shortcut starts and stops it"),
         new("Shortcuts", StashClipboardImageTitle, "Save the image you just copied, without opening anything"),
+        new("Search", SearchLooksInTitle, "Whether a search lists the scope you are in first, then the rest of your stash, or everything as one list"),
         new("Screenshots and recordings", AlsoCopyTitle, "So you can paste it right away with Ctrl+V"),
         new("Screenshots and recordings", MaximumLengthTitle, "Recording stops on its own after this"),
         new("Screenshots and recordings", RecordPointerTitle, null),
@@ -100,6 +107,7 @@ public sealed class SettingsPage
     private readonly Moving moving;
     private readonly Transferring transferring;
     private readonly ThumbnailSizing thumbnails;
+    private readonly Listing listing;
     private readonly Dictionary<string, Failure> warnings = [];
     private string? moved;
 
@@ -108,11 +116,13 @@ public sealed class SettingsPage
     /// <param name="moving">Move…, whose state the page follows until <see cref="Close"/>; a Move goes on when the page closes.</param>
     /// <param name="transferring">Export stash… and Import stash…, whose state the page follows until <see cref="Close"/>; either goes on when the page closes.</param>
     /// <param name="thumbnails">The grid's thumbnail size, which the page chooses through and follows until <see cref="Close"/>.</param>
+    /// <param name="listing">The stash window's listing, which a change of where a search looks lists its search again at once.</param>
     /// <param name="applyTheme">Gives every window the theme at once (F10).</param>
     /// <param name="executablePath">What Start with Windows registers: the running executable (F1).</param>
     public SettingsPage(SettingsKeeper keeper, SettingsLoad load, GlobalShortcuts shortcuts, ILocations locations, IStartWithWindows startWithWindows, IDialogsAndExplorer dialogs,
-        Moving moving, Transferring transferring, ThumbnailSizing thumbnails, Action<Theme> applyTheme, string executablePath)
+        Moving moving, Transferring transferring, ThumbnailSizing thumbnails, Listing listing, Action<Theme> applyTheme, string executablePath)
     {
+        this.listing = listing;
         this.moving = moving;
         this.transferring = transferring;
         this.thumbnails = thumbnails;
@@ -212,6 +222,8 @@ public sealed class SettingsPage
 
     public ThumbnailSize ThumbnailSize => thumbnails.Current;
 
+    public SearchLooksIn SearchLooksIn => keeper.Current.SearchLooksIn;
+
     /// <summary>A length in the words the list shows it in.</summary>
     public static string LengthWords(int seconds) => seconds == 1 ? "1 second" : $"{seconds} seconds";
 
@@ -273,6 +285,28 @@ public sealed class SettingsPage
 
     /// <summary>The grid's thumbnail size, taken by the grid at once, through the one place that changes it (G32, G6).</summary>
     public void SetThumbnailSize(ThumbnailSize size) => thumbnails.Choose(size);
+
+    /// <summary>
+    /// Where a search looks, kept at once and taken at once by a search showing in the stash window (G32); the task ends
+    /// once that search is listed again. Choosing the choice in effect changes nothing.
+    /// </summary>
+    public Task SetSearchLooksIn(SearchLooksIn choice)
+    {
+        if (!Enum.IsDefined(choice))
+        {
+            throw new ArgumentOutOfRangeException(nameof(choice), choice, "The page offers no such choice.");
+        }
+
+        if (choice == SearchLooksIn)
+        {
+            return Task.CompletedTask;
+        }
+
+        Change(s => s with { SearchLooksIn = choice });
+        var listed = listing.SearchLooksInChanged();
+        Changed?.Invoke();
+        return listed;
+    }
 
     /// <summary>
     /// Sets or clears the Run entry now (F1) and writes the choice whatever the entry answered: the settings are the

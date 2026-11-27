@@ -796,7 +796,7 @@ public sealed partial class Listing
                     ApplyLoadedItems(loaded, searching, reset, keepSelection);
                     if (searching)
                     {
-                        order.Tags.Matched(query, Items);
+                        order.Tags.Matched(query, Items, ElsewhereStart);
                     }
                 }
 

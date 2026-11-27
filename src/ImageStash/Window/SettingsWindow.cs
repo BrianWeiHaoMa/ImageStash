@@ -55,6 +55,7 @@ public sealed class SettingsWindow : Avalonia.Controls.Window
     private readonly ToggleSwitch startWithWindows;
     private readonly ComboBox theme;
     private readonly ComboBox thumbnailSize;
+    private readonly ComboBox searchLooksIn;
     private readonly Dictionary<string, (Border Row, TextBlock Words)> warnings = [];
     private readonly Dictionary<string, ShortcutField> shortcutFields = [];
     private readonly List<ShortcutResetButton> shortcutResets = [];
@@ -95,6 +96,8 @@ public sealed class SettingsWindow : Avalonia.Controls.Window
         startWithWindows = Toggle(SettingsPage.StartWithWindowsTitle, on => page.SetStartWithWindows(on));
         theme = Choices(SettingsPage.ThemeTitle, SettingsPage.Themes.Select(choice => ((object)choice.Theme, choice.Words)), value => page.SetTheme((Theme)value));
         thumbnailSize = Choices(SettingsPage.ThumbnailSizeTitle, SettingsPage.ThumbnailSizes.Select(choice => ((object)choice.Size, choice.Words)), value => page.SetThumbnailSize((ThumbnailSize)value));
+        searchLooksIn = Choices(SettingsPage.SearchLooksInTitle, SettingsPage.SearchLooksInChoices.Select(choice => ((object)choice.Choice, choice.Words)),
+            value => _ = page.SetSearchLooksIn((SearchLooksIn)value));
         offer = new ImportOfferPanel(page, this);
 
         readFailure = TopWarning(readFailureWords);
@@ -267,6 +270,7 @@ public sealed class SettingsWindow : Avalonia.Controls.Window
             startWithWindows.IsChecked = page.StartWithWindows;
             Select(theme, page.Theme);
             Select(thumbnailSize, page.ThumbnailSize);
+            Select(searchLooksIn, page.SearchLooksIn);
             foreach (var field in shortcutFields.Values)
             {
                 field.Show();
@@ -323,6 +327,7 @@ public sealed class SettingsWindow : Avalonia.Controls.Window
             SettingsPage.StartWithWindowsTitle => startWithWindows,
             SettingsPage.ThemeTitle => (Control)theme,
             SettingsPage.ThumbnailSizeTitle => thumbnailSize,
+            SettingsPage.SearchLooksInTitle => searchLooksIn,
             _ when page.ShortcutField(row.Title) is { } recording => ShortcutControls(recording),
             _ => throw new InvalidOperationException($"No control draws the row “{row.Title}”."),
         };
