@@ -114,7 +114,7 @@ public sealed class ImportEndTests
                 await listed.Listing.ShowScope(Scope.Favorites);
                 break;
             case "a scope key":
-                await listed.Press(Key.D2, KeyModifiers.Control, KeyPlace.SearchBox);
+                await listed.Press(Key.D3, KeyModifiers.Control, KeyPlace.SearchBox);
                 break;
             case "a tag chip":
                 await listed.Listing.ChooseTag("cat");

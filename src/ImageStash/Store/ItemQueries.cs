@@ -19,7 +19,7 @@ internal sealed record StoreListing(Outcome<IReadOnlyList<StashItem>> Items, Out
 public sealed record ItemForEdit(StashItem Item, string OriginalPath, MediaFacts OriginalFacts, LayerList Layers, LayerList RenderedLayers, ImageFormat FinishedFormat, byte[] OriginalSha256);
 
 /// <summary>
-/// The scopes and the search in G4's and G5's orders, one item by its identity, a handoff's items confirmed by identity
+/// The scopes, Hot by <see cref="HotScore"/>, and the search in G4's and G5's orders, one item by its identity, a handoff's items confirmed by identity
 /// (G8), and the use history Recent is ordered by (G10). Each query is a fixed number of statements over the whole
 /// stash, whatever its size (E4); the confirmation, two for each item handed in, each by its identity.
 /// </summary>
@@ -47,6 +47,22 @@ internal static class ItemQueries
             HAVING MAX(u.used_at) IS NOT NULL OR i.added_by_capture = 1
             ORDER BY COALESCE(MAX(u.used_at), i.added_at) DESC, i.id DESC
             """);
+
+    /// <summary>
+    /// Every item hot at the store clock's moment (<see cref="HotScore"/>), the highest score first; equal scores by the
+    /// latest use, newest first, then the later identity first (G4). A fixed number of statements over the whole stash (E4).
+    /// </summary>
+    public static Outcome<IReadOnlyList<StashItem>> Hot(StoreContext store) =>
+        store.Read<IReadOnlyList<StashItem>>("List hot items", () =>
+        {
+            var scores = HotScore.Read(store, store.Clock.GetUtcNow());
+            var used = StashItem.Load(store, $"""
+                SELECT {StashItem.Columns} FROM items i JOIN uses u ON u.item_id = i.id
+                WHERE {StashItem.NotDeleted} GROUP BY i.id
+                ORDER BY MAX(u.used_at) DESC, i.id DESC
+                """);
+            return HotScore.Hottest(used, scores);
+        });
 
     /// <summary>
     /// The items matching every word of <paramref name="query"/> (G5), in G4's order for search results: first those where

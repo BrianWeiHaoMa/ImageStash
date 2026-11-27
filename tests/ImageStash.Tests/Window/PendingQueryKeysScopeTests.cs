@@ -29,7 +29,7 @@ public sealed partial class PendingQueryKeysTests
             Assert.IsFalse(listed.Listing.Settled);
             moved = listed.Press(Key.Down, KeyModifiers.None, place);
             firstCopy = listed.Press(Key.C, KeyModifiers.Control, place);
-            scope = listed.Press(Key.D2, KeyModifiers.Control, place);
+            scope = listed.Press(Key.D3, KeyModifiers.Control, place);
             movedAgain = listed.Press(Key.Down, KeyModifiers.None, place);
             secondCopy = listed.Press(Key.C, KeyModifiers.Control, place);
         }
@@ -68,7 +68,7 @@ public sealed partial class PendingQueryKeysTests
         {
             _ = listing.SetQuery("cat");
             _ = listed.Press(Key.Down, KeyModifiers.None, place);
-            scope = listed.Press(Key.D2, KeyModifiers.Control, place);
+            scope = listed.Press(Key.D3, KeyModifiers.Control, place);
             copy = listed.Press(Key.C, KeyModifiers.Control, place);
             dog = listing.SetQuery("dog");
         }
@@ -98,7 +98,7 @@ public sealed partial class PendingQueryKeysTests
         {
             oldRead = listing.SetQuery("cat");
             _ = listed.Press(Key.Down, KeyModifiers.None, KeyPlace.Grid);
-            scope = listed.Press(Key.D2, KeyModifiers.Control, KeyPlace.Grid);
+            scope = listed.Press(Key.D3, KeyModifiers.Control, KeyPlace.Grid);
             copy = listed.Press(Key.C, KeyModifiers.Control, KeyPlace.Grid);
             await listing.Withdraw();
             listing.StashReplaced();
@@ -126,7 +126,7 @@ public sealed partial class PendingQueryKeysTests
             search = listed.Listing.SetQuery("cat");
             chip = listed.Listing.ChooseTag("older");
             Assert.IsFalse(chip.IsCompleted);
-            scope = listed.Press(Key.D1, KeyModifiers.Control, KeyPlace.SearchBox);
+            scope = listed.Press(Key.D2, KeyModifiers.Control, KeyPlace.SearchBox);
         }
 
         await Task.WhenAll(search, chip, scope);
@@ -149,7 +149,7 @@ public sealed partial class PendingQueryKeysTests
             _ = listed.Listing.SetQuery("cat");
             _ = listed.Press(Key.Down, KeyModifiers.None, KeyPlace.Grid);
             listed.Listing.Focus(clicked.Id);
-            scope = listed.Press(Key.D2, KeyModifiers.Control, KeyPlace.Grid);
+            scope = listed.Press(Key.D3, KeyModifiers.Control, KeyPlace.Grid);
             copy = listed.Press(Key.C, KeyModifiers.Control, KeyPlace.Grid);
         }
 
@@ -184,7 +184,7 @@ public sealed partial class PendingQueryKeysTests
                 // The clipboard read started here and returns its file list while the search is still held.
                 var pasteBegan = ImportBegan.In(listed.Listing);
                 _ = listed.Press(Key.Down, KeyModifiers.None, KeyPlace.SearchBox);
-                scope = listed.Press(Key.D2, KeyModifiers.Control, KeyPlace.SearchBox);
+                scope = listed.Press(Key.D3, KeyModifiers.Control, KeyPlace.SearchBox);
                 paste = listed.Import.Paste([new DroppedItem("clip.mp4", null, null, IsFolder: false)], [], pasteBegan);
                 // The unsupported file returns immediately on this dispatcher turn after reporting its progress.
                 await processing.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -208,7 +208,7 @@ public sealed partial class PendingQueryKeysTests
         var (selected, _) = await DogAndTwoCats(listed);
         using (listed.Stash.HoldStore())
         {
-            await listed.Press(Key.D2, KeyModifiers.Control, KeyPlace.Grid);
+            await listed.Press(Key.D3, KeyModifiers.Control, KeyPlace.Grid);
         }
 
         Assert.IsNotEmpty(listed.Failures);

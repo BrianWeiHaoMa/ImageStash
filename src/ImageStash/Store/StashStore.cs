@@ -152,6 +152,9 @@ public sealed class StashStore : IDisposable
 
     public Task<Outcome<IReadOnlyList<StashItem>>> Recent() => thread.Read(() => ItemQueries.Recent(store));
 
+    /// <summary>Every item hot now, the hottest first (G4); <see cref="HotScore"/> says what makes one hot.</summary>
+    public Task<Outcome<IReadOnlyList<StashItem>>> Hot() => thread.Read(() => ItemQueries.Hot(store));
+
     public Task<Outcome<IReadOnlyList<StashItem>>> Search(string query) => thread.Read(() => ItemQueries.Search(store, query));
 
     internal Task<Outcome<IReadOnlyDictionary<long, SavedLayerText>>> ReadSavedLayerText() =>
@@ -229,6 +232,8 @@ public sealed class StashStore : IDisposable
     internal Task<StoreListing> ListAll() => ListWithTags(() => ItemQueries.All(store));
 
     internal Task<StoreListing> ListRecent() => ListWithTags(() => ItemQueries.Recent(store));
+
+    internal Task<StoreListing> ListHot() => ListWithTags(() => ItemQueries.Hot(store));
 
     internal Task<StoreListing> ListFavorites() => ListWithTags(() => ItemQueries.Favorites(store));
 

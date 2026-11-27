@@ -23,6 +23,7 @@ public enum KeyAction
     FocusGrid,
     SelectAll,
     Escape,
+    ShowHot,
     ShowRecent,
     ShowFavorites,
     ShowAll,
@@ -137,9 +138,10 @@ public static class StashKeys
 {
     private static readonly (Key Key, KeyAction Action, Scope Scope)[] ScopeKeys =
     [
-        (Key.D1, KeyAction.ShowRecent, Scope.Recent),
-        (Key.D2, KeyAction.ShowFavorites, Scope.Favorites),
-        (Key.D3, KeyAction.ShowAll, Scope.All),
+        (Key.D1, KeyAction.ShowHot, Scope.Hot),
+        (Key.D2, KeyAction.ShowRecent, Scope.Recent),
+        (Key.D3, KeyAction.ShowFavorites, Scope.Favorites),
+        (Key.D4, KeyAction.ShowAll, Scope.All),
     ];
 
     internal const string SettingsHint = "Ctrl+,";
@@ -148,7 +150,7 @@ public static class StashKeys
         Shortcut.Of(new KeyGesture(ScopeKeys.Single(choice => choice.Scope == scope).Key, KeyModifiers.Control)).Text;
 
     internal static Scope? ScopeChoice(KeyAction action) =>
-        action is KeyAction.ShowRecent or KeyAction.ShowFavorites or KeyAction.ShowAll
+        action is KeyAction.ShowHot or KeyAction.ShowRecent or KeyAction.ShowFavorites or KeyAction.ShowAll
             ? ScopeKeys.Single(choice => choice.Action == action).Scope : null;
 
     /// <summary><c>Ctrl+V</c>, the window's paste, as the <c>+</c> menu and the empty stash name it; <see cref="Route"/> routes it.</summary>

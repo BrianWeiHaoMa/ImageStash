@@ -17,12 +17,14 @@ public sealed partial class StashWindowPathTests
         using var shown = ShownWindow.Open();
         var items = await shown.OpenStash(shown.Picture("cat recent.png"), shown.Picture("cat favorite.png"), shown.Picture("cat all.png"));
         var store = shown.Listing.Store!;
-        await store.RecordUses([items[0]], DateTimeOffset.UnixEpoch);
+        // Two uses an hour apart make the first picture hot as well as recent (G4).
+        await store.RecordUses([items[0]], DateTimeOffset.UtcNow.AddHours(-2));
+        await store.RecordUses([items[0]], DateTimeOffset.UtcNow.AddHours(-1));
         await store.SetFavorite([items[1]], true);
 
         foreach (var (key, scope, index, hint) in new[]
         {
-            (Key.D1, Scope.Recent, 0, "Ctrl+1"), (Key.D2, Scope.Favorites, 1, "Ctrl+2"), (Key.D3, Scope.All, 2, "Ctrl+3"),
+            (Key.D1, Scope.Hot, 0, "Ctrl+1"), (Key.D2, Scope.Recent, 0, "Ctrl+2"), (Key.D3, Scope.Favorites, 1, "Ctrl+3"), (Key.D4, Scope.All, 2, "Ctrl+4"),
         })
         {
             foreach (var fromGrid in new[] { false, true })
@@ -154,7 +156,7 @@ public sealed partial class StashWindowPathTests
             var menu = shown.AddButton.Flyout!;
             menu.ShowAt(shown.AddButton);
             Assert.IsTrue(shown.Window.OpenedPopups.Any());
-            Tap(shown.Search, Key.D2, KeyModifiers.Control);
+            Tap(shown.Search, Key.D3, KeyModifiers.Control);
             Tap(shown.Search, Key.OemComma, KeyModifiers.Control);
             Assert.AreEqual(("cat", focused, 0), (shown.Search.Text, shown.Listing.Focused, settingsAsked));
             menu.Hide();
@@ -162,7 +164,7 @@ public sealed partial class StashWindowPathTests
             shown.Search.Focus();
             Tap(shown.Search, Key.T, KeyModifiers.Control);
             Assert.IsTrue(shown.TagBox.IsFocused);
-            Tap(shown.TagBox, Key.D2, KeyModifiers.Control);
+            Tap(shown.TagBox, Key.D3, KeyModifiers.Control);
             Tap(shown.TagBox, Key.OemComma, KeyModifiers.Control);
             Assert.IsTrue(shown.TagBox.IsFocused);
             Assert.AreEqual(("cat", focused, 0), (shown.Search.Text, shown.Listing.Focused, settingsAsked));
@@ -179,7 +181,7 @@ public sealed partial class StashWindowPathTests
             shown.Window.SummonPinned();
             Tap(shown.Search, Key.Tab);
             Assert.IsTrue(shown.Grid.IsFocused);
-            Tap(shown.Grid, Key.D2, KeyModifiers.Control);
+            Tap(shown.Grid, Key.D3, KeyModifiers.Control);
         });
 
         await Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Scope == Scope.Favorites));
@@ -188,7 +190,7 @@ public sealed partial class StashWindowPathTests
             Assert.IsEmpty(shown.Listing.Items);
             Assert.IsTrue(shown.Grid.IsEffectivelyVisible);
             Assert.IsTrue(shown.Grid.IsFocused);
-            Tap(shown.Grid, Key.D3, KeyModifiers.Control);
+            Tap(shown.Grid, Key.D4, KeyModifiers.Control);
         });
         await Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Scope == Scope.All));
         TrayDesktop.Run(() =>
@@ -229,7 +231,7 @@ public sealed partial class StashWindowPathTests
                 _ = shown.Listing.Refresh();
                 Assert.IsFalse(shown.Listing.Settled);
                 Tap(shown.Search, Key.Down);
-                Tap(shown.Search, Key.D2, KeyModifiers.Control);
+                Tap(shown.Search, Key.D3, KeyModifiers.Control);
                 Tap(shown.Search, importKey, KeyModifiers.Control);
                 Assert.AreEqual(0, dialogs.OpenedImportPickers);
                 if (editSearch)

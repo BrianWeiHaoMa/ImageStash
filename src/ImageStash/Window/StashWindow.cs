@@ -547,7 +547,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
             case KeyAction.FocusGrid:
                 grid.Focus(NavigationMethod.Tab);
                 break;
-            case KeyAction.ShowRecent or KeyAction.ShowFavorites or KeyAction.ShowAll or KeyAction.Settings:
+            case KeyAction.ShowHot or KeyAction.ShowRecent or KeyAction.ShowFavorites or KeyAction.ShowAll or KeyAction.Settings:
                 return RunBrowsingKey(action);
             case KeyAction.ImportFiles:
                 AfterScopeChoice(place, ImportFiles);

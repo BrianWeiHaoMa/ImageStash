@@ -2,37 +2,42 @@ using ImageStash.Store;
 
 namespace ImageStash.Window;
 
-/// <summary>The order of Recent and the tag row for this stash.</summary>
+/// <summary>The order of Hot or Recent, whichever shows, and the tag row for this stash.</summary>
 internal sealed class ListingOrder
 {
-    private IReadOnlyList<long> recent = [];
+    private (Scope Scope, IReadOnlyList<long> Ids) held = (Scope.Recent, []);
     public TagChipOrder Tags { get; } = new();
 
-    public bool RecentReorderPending { get; private set; } = true;
+    /// <summary>Hot and Recent hold their order while shown, taken at a summon and a scope choice (G4).</summary>
+    public static bool Holds(Scope scope) => scope is Scope.Hot or Scope.Recent;
 
-    public bool RecentReadPending { get; private set; }
+    public bool ReorderPending { get; private set; } = true;
 
-    public void RequestRecentOrder()
+    public bool HeldReadPending { get; private set; }
+
+    public void RequestHeldOrder()
     {
-        RecentReorderPending = true;
-        RecentChanged();
+        ReorderPending = true;
+        HeldChanged();
     }
 
-    public void RecentChanged() => RecentReadPending = true;
+    public void HeldChanged() => HeldReadPending = true;
 
-    public IReadOnlyList<StashItem> Recent(IReadOnlyList<StashItem> current)
+    /// <summary><paramref name="current"/>, <paramref name="scope"/>'s items as read, in the order it holds while shown.</summary>
+    public IReadOnlyList<StashItem> Held(Scope scope, IReadOnlyList<StashItem> current)
     {
-        if (!RecentReorderPending)
+        // Another scope's order is no order for this one: what shows now takes its own.
+        if (!ReorderPending && held.Scope == scope)
         {
             var byId = current.ToDictionary(item => item.Id);
-            var held = recent.Where(byId.ContainsKey).Select(id => byId[id]);
-            // A refresh can discover several arrivals. Append the older ones first.
-            current = HeldOrder.Kept(held, current.Reverse(), item => item.Id);
+            var kept = held.Ids.Where(byId.ContainsKey).Select(id => byId[id]);
+            // A refresh can discover several arrivals: Recent appends the older ones first, as they came; Hot, the hottest.
+            current = HeldOrder.Kept(kept, scope == Scope.Recent ? current.Reverse() : current, item => item.Id);
         }
 
-        recent = current.Select(item => item.Id).ToArray();
-        RecentReorderPending = false;
-        RecentReadPending = false;
+        held = (scope, current.Select(item => item.Id).ToArray());
+        ReorderPending = false;
+        HeldReadPending = false;
         return current;
     }
 }

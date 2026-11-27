@@ -12,7 +12,7 @@ using static ImageStash.Tests.Support.ControlThread;
 namespace ImageStash.Tests.Window;
 
 /// <summary>
-/// The chip row's faces (G4, G5, G7, F10): Recent, Favorites and All as compact glyph chips called by G4's names, the
+/// The chip row's faces (G4, G5, G7, F10): Hot, Recent, Favorites and All as compact glyph chips called by G4's names, the
 /// chip that lists every tag as a tag glyph and a chevron, and tag chips whose padding is the one the row counts by. How
 /// many chips show in a laid-out width only a shown window measures: the desktop's chip row checks.
 /// </summary>
@@ -22,21 +22,21 @@ public sealed class ChipRowTests
     private const string Icons = "Segoe Fluent Icons";
 
     [TestMethod]
-    public void TheScopeChipsAreGlyphsCalledRecentFavoritesAndAllToAScreenReaderAndInTheirTooltips()
+    public void TheScopeChipsAreGlyphsCalledHotRecentFavoritesAndAllToAScreenReaderAndInTheirTooltips()
     {
         ControlThread.Run(() =>
         {
             var row = Row(new Listing(_ => { }));
-            var expected = new[] { ("Recent", "", "Ctrl+1"), ("Favorites", FavoriteStar.Outlined, "Ctrl+2"), ("All", "", "Ctrl+3") };
-            Assert.HasCount(4, row.Children.OfType<Button>(), "the three scopes and the chip listing every tag, with no tag yet");
-            var scopes = row.Children.OfType<Button>().Take(3).ToList();
+            var expected = new[] { ("Hot", "", "Ctrl+1"), ("Recent", "", "Ctrl+2"), ("Favorites", FavoriteStar.Outlined, "Ctrl+3"), ("All", "", "Ctrl+4") };
+            Assert.HasCount(5, row.Children.OfType<Button>(), "the four scopes and the chip listing every tag, with no tag yet");
+            var scopes = row.Children.OfType<Button>().Take(4).ToList();
             foreach (var ((name, glyph, hint), chip) in expected.Zip(scopes))
             {
                 Assert.AreEqual(name, AutomationProperties.GetName(chip), "the name G4 gives it, which a screen reader reads");
                 Assert.AreEqual($"{name} ({hint})", ToolTip.GetTip(chip), "the name and key in its tooltip");
                 var face = chip.Content as TextBlock;
                 Assert.IsNotNull(face, $"{name}: a glyph, not words");
-                Assert.AreEqual(glyph, face.Text, $"{name}: its glyph (a clock, the favorite star, a grid)");
+                Assert.AreEqual(glyph, face.Text, $"{name}: its glyph (a lightning bolt, a clock, the favorite star, a grid)");
                 Assert.AreEqual(Icons, face.FontFamily.Name, $"{name}: in the look's icon font (F10)");
             }
         });
@@ -54,7 +54,7 @@ public sealed class ChipRowTests
                 Assert.IsFalse(chip.Focusable, "Tab goes from the box to the grid (G7)");
             }
 
-            CollectionAssert.AreEqual(new[] { 36.0, 36.0, 36.0 }, row.Children.OfType<Button>().Take(3).Select(chip => chip.Width).ToList(), "compact, so the row leaves room for tags");
+            CollectionAssert.AreEqual(new[] { 36.0, 36.0, 36.0, 36.0 }, row.Children.OfType<Button>().Take(4).Select(chip => chip.Width).ToList(), "compact, so the row leaves room for tags");
         });
     }
 
@@ -65,11 +65,11 @@ public sealed class ChipRowTests
         {
             var listing = new Listing(_ => { });
             var row = Row(listing);
-            var chips = row.Children.OfType<Button>().Take(3).ToList();
-            foreach (var (name, scope) in new[] { ("Favorites", Scope.Favorites), ("All", Scope.All), ("Recent", Scope.Recent) })
+            var chips = row.Children.OfType<Button>().Take(4).ToList();
+            foreach (var (name, scope) in new[] { ("Favorites", Scope.Favorites), ("All", Scope.All), ("Hot", Scope.Hot), ("Recent", Scope.Recent) })
             {
                 _ = listing.SetQuery("cat food");
-                CollectionAssert.AreEqual(new[] { false, false, true }, Lit(chips), "while a query is typed, the All chip is lit (G5)");
+                CollectionAssert.AreEqual(new[] { false, false, false, true }, Lit(chips), "while a query is typed, the All chip is lit (G5)");
 
                 chips.Single(chip => AutomationProperties.GetName(chip) == name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
@@ -85,7 +85,7 @@ public sealed class ChipRowTests
         ControlThread.Run(() =>
         {
             var row = Row(new Listing(_ => { }));
-            foreach (var chip in row.Children.OfType<Button>().Take(3).Append(row.Children.OfType<Button>().Last()))
+            foreach (var chip in row.Children.OfType<Button>().Take(4).Append(row.Children.OfType<Button>().Last()))
             {
                 foreach (var glyph in Glyphs(chip))
                 {
@@ -153,7 +153,7 @@ public sealed class ChipRowTests
             ControlThread.Run(() =>
             {
                 var row = Row(listing);
-                var size = new Size(294, 40);
+                var size = new Size(336, 40);
                 // Supply measured chip widths because the portable test thread has no theme or font manager.
                 row.Measure(size);
                 Dispatcher.UIThread.RunJobs();
@@ -273,6 +273,28 @@ public sealed class ChipRowTests
             Assert.IsTrue(picker.IsHitTestVisible, "dog would fit here, but selecting it requires Every tag");
             Assert.AreEqual(size.Width, picker.Bounds.Right);
         });
+    }
+
+    [TestMethod]
+    public async Task ATileDroppedOnHotChangesNothing()
+    {
+        using var listed = await ListedStash.Open();
+        var store = listed.Stash.Store!;
+        var picture = await listed.Stash.Import("picture");
+        var shown = new Listing(listed.Failures.Add);
+        await shown.StashOpened(store);
+        var drag = new OwnDrag([picture]);
+
+        ControlThread.Run(() =>
+        {
+            var row = new ChipRow(shown, listed.Organising, () => drag);
+            row.Measure(new Size(400, 40));
+            Dispatcher.UIThread.RunJobs();
+            DropOn(row, "Hot");
+        });
+
+        Assert.IsFalse(drag.TakenByChip, "Hot takes no drop: the drag is left to the window, as over the grid");
+        Assert.IsFalse((await store.Item(picture.Id)).Value!.Favorite, "the tile is not made a favorite");
     }
 
     [TestMethod]

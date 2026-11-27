@@ -105,7 +105,7 @@ public sealed class ToolTipsTests
             var closes = shown.Window.GetVisualDescendants().OfType<Button>().Where(button => AutomationProperties.GetName(button) == "Close").ToList();
             Assert.IsNotEmpty(closes, "the import's notice and its ×");
             Assert.IsTrue(closes.All(close => Tip(close) == "Close"), "a notice's ×");
-            foreach (var (scope, hint) in new[] { ("Recent", "Ctrl+1"), ("Favorites", "Ctrl+2"), ("All", "Ctrl+3") })
+            foreach (var (scope, hint) in new[] { ("Hot", "Ctrl+1"), ("Recent", "Ctrl+2"), ("Favorites", "Ctrl+3"), ("All", "Ctrl+4") })
             {
                 Assert.AreEqual($"{scope} ({hint})", Tip(shown.Chip(scope)), $"the glyph chip names its scope and key");
             }

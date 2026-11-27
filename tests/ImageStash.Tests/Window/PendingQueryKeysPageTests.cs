@@ -27,7 +27,7 @@ public sealed partial class PendingQueryKeysTests
             Assert.IsFalse(listed.Listing.Settled);
             moved = listed.Press(Key.PageDown, KeyModifiers.None, KeyPlace.Grid);
             firstCopy = listed.Press(Key.C, KeyModifiers.Control, KeyPlace.Grid);
-            scope = listed.Press(Key.D2, KeyModifiers.Control, KeyPlace.Grid);
+            scope = listed.Press(Key.D3, KeyModifiers.Control, KeyPlace.Grid);
             movedAgain = listed.Press(Key.PageDown, KeyModifiers.None, KeyPlace.Grid);
             secondCopy = listed.Press(Key.C, KeyModifiers.Control, KeyPlace.Grid);
             listed.GridViewport = (240, 165);

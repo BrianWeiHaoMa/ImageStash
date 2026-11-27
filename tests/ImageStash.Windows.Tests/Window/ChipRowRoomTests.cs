@@ -23,6 +23,7 @@ public sealed class ChipRowRoomTests
 
     private static readonly (string Name, string Glyph, Scope Scope)[] Scopes =
     [
+        ("Hot", "\uE945", Scope.Hot),
         ("Recent", "\uE823", Scope.Recent),
         ("Favorites", FavoriteStar.Outlined, Scope.Favorites),
         ("All", "\uE80A", Scope.All),
@@ -156,7 +157,7 @@ public sealed class ChipRowRoomTests
 
         TrayDesktop.Run(() => shown.Search.Text = "zzzzmissing");
         await TrayDesktop.Get(() => shown.Listing.Settle());
-        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "Recent", "Favorites", "All", EveryTag }, shown.ShownChips(),
+        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", EveryTag }, shown.ShownChips(),
             "no match shows no tag chip, and the row that could not hold every tag still ends with the chip listing them (G4)"));
     }
 

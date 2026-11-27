@@ -706,7 +706,7 @@ public sealed class TagFieldTests
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Scope == Scope.Favorites));
         TrayDesktop.Run(() =>
         {
-            Assert.AreEqual("#reaction", shown.ShownChips()[3], "choosing a scope brings the most-carried tag first (G4)");
+            Assert.AreEqual("#reaction", shown.ShownChips()[4], "choosing a scope brings the most-carried tag first (G4)");
             ShownWindow.RaiseClick(shown.Chip("#reaction"));
         });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "reaction"));
@@ -725,7 +725,7 @@ public sealed class TagFieldTests
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "rea"));
         TrayDesktop.Run(() =>
         {
-            CollectionAssert.AreEqual(new[] { "Recent", "Favorites", "All", "#reaction" }, shown.ShownChips().Take(4).ToList(), "the tag being typed, though every match carries it (G5)");
+            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#reaction" }, shown.ShownChips().Take(5).ToList(), "the tag being typed, though every match carries it (G5)");
             Assert.AreEqual("stash-tag-01", shown.Listing.Chips[1].Tag, "then the tags that narrow the matches (G5)");
             Assert.IsFalse(shown.Lit("#reaction"), "no word of the query is it (G5)");
         });

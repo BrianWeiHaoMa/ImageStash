@@ -53,7 +53,7 @@ Start Menu or its `ImageStash.Windows.exe`, opens the stash window, as a click o
 | `Shift`+arrows | Extend or shrink a range of pictures in the grid. From the search box, use `Shift+Up` or `Shift+Down`. |
 | `Home` / `End` | With the grid focused, select the first or last picture in the current list. |
 | `Page Up` / `Page Down` | With the grid focused, move the selection by one screenful of rows and keep its column. |
-| `Ctrl+1`, `Ctrl+2`, `Ctrl+3` | Clear the search and show Recent, Favorites or All from the search box or grid. |
+| `Ctrl+1` to `Ctrl+4` | Clear the search and show Hot, Recent, Favorites or All from the search box or grid. |
 | `Ctrl+,` | Open Settings from the search box or grid. |
 
 A registered global shortcut takes precedence if you assign it one of these scope or Settings combinations.
@@ -62,8 +62,10 @@ Search matches names, tags and words you saved in the Text tool's Meme, Label or
 earlier versions. Type part of the caption, click a tag chip to narrow the results, and press Enter to hand off the
 selected picture with its edits.
 
-A new screenshot, recording or stashed clipboard image appears in Recent before you use it. Recent keeps its order
-while you work. Opening ImageStash again or choosing a scope applies the latest order. Click a tag chip to filter the
+A new screenshot, recording or stashed clipboard image appears in Recent before you use it. Hot, left of Recent, lists
+the pictures you have pasted, copied or dragged out again and again over the last few days, the hottest first; one used
+once never shows there. Hot and Recent keep their order while you work. Opening ImageStash again or choosing a scope
+applies the latest order. Click a tag chip to filter the
 grid, then click it in the same place to remove it from the search. Typing updates the suggestions. A chip can complete
 the unfinished last word, as in `cat jo` becoming `cat joy`. Every tag lets you pick existing tags that are dimmed or
 missing from the row. The Every tag lists in the chip row and tag field show how many pictures in the whole stash

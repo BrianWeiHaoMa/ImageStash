@@ -68,7 +68,7 @@ public sealed partial class ThumbnailGrid : Control
     private TopLevel? window;
     private long? shownFocus;
     private int? shownFocusPlace;
-    private int shownRecentReorders;
+    private int shownHeldReorders;
 
     private bool playQueued;
 
@@ -451,13 +451,13 @@ public sealed partial class ThumbnailGrid : Control
 
         InvalidateMeasure();
         InvalidateVisual();
-        // A fresh Recent order can move the selected item to the top. Bring it into view even when its identity is unchanged (G1, G7).
+        // A fresh Hot or Recent order can move the selected item to the top. Bring it into view even when its identity is unchanged (G1, G7).
         var place = listing.Focused is { } focused ? listing.PlaceOf(focused) : null;
         var movedToTheTop = place == 0 && shownFocusPlace is > 0;
         var rangeEndMoved = listing.HasKeyboardRange && place != shownFocusPlace;
-        var reordered = shownRecentReorders != listing.RecentReorders;
+        var reordered = shownHeldReorders != listing.HeldReorders;
         shownFocusPlace = place;
-        shownRecentReorders = listing.RecentReorders;
+        shownHeldReorders = listing.HeldReorders;
         if (NoteKeyMoves(listing.Focused != shownFocus || movedToTheTop || rangeEndMoved || reordered))
         {
             shownFocus = listing.Focused;

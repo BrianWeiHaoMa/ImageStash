@@ -7,6 +7,7 @@ public enum Scope
     Recent,
     All,
     Favorites,
+    Hot,
 }
 
 /// <summary>
@@ -178,8 +179,8 @@ public sealed partial class Listing
 
     public IReadOnlyList<StashItem> Items { get; private set; } = [];
 
-    /// <summary>How many times the visible Recent order changed at a summon or scope choice.</summary>
-    internal int RecentReorders { get; private set; }
+    /// <summary>How many times the visible Hot or Recent order changed at a summon or scope choice.</summary>
+    internal int HeldReorders { get; private set; }
 
     /// <summary>
     /// The tag chips in display order (G4, G5). A zero count marks an inactive place. The row fits as many
@@ -344,7 +345,7 @@ public sealed partial class Listing
     }
 
     /// <summary>
-    /// Recent, Favorites or All: clears the search and shows that scope (G4); <paramref name="byPerson"/> false for the
+    /// Hot, Recent, Favorites or All: clears the search and shows that scope (G4); <paramref name="byPerson"/> false for the
     /// window's own, as an import's end and a paste's return to Recent, which are not the person's change (G12).
     /// </summary>
     public Task ShowScope(Scope scope, bool byPerson = true) => ShowScope(scope, byPerson, input: null);
@@ -368,10 +369,10 @@ public sealed partial class Listing
         Query = "";
         Scope = scope;
         resetPending = false;
-        if (scope == Scope.Recent)
+        if (ListingOrder.Holds(scope))
         {
             // A paste that hid the flyout chooses Recent with its first item selected.
-            order.RequestRecentOrder();
+            order.RequestHeldOrder();
         }
 
         if (byPerson)
@@ -408,9 +409,9 @@ public sealed partial class Listing
         {
             // Asked until a load applies: a summon's load that supersedes this one keeps the place too.
             placeAsked = true;
-            if (Scope == Scope.Recent)
+            if (ListingOrder.Holds(Scope))
             {
-                order.RecentChanged();
+                order.HeldChanged();
             }
         }
 
@@ -418,7 +419,7 @@ public sealed partial class Listing
     }
 
     /// <summary>
-    /// A summon applies the latest Recent and tag order and keeps the scope, search and selection (G1, G4).
+    /// A summon applies the latest Hot, Recent and tag order and keeps the scope, search and selection (G1, G4).
     /// The first show after start judges Recent or All once more. A summon of the hidden
     /// <paramref name="flyout"/> keeps, of several items an import selected, the first alone (G1, G12), whether the import
     /// ended before the hide or while the flyout was hidden; the pinned window brought forward keeps them all.
@@ -445,12 +446,12 @@ public sealed partial class Listing
             // before its refresh, so it is judged once more; a stash not yet listed is judged at its first load (G1).
             judge = resetPending && listedOnce;
             order.Tags.RequestOrder();
-            if (Scope == Scope.Recent)
+            if (ListingOrder.Holds(Scope))
             {
-                order.RequestRecentOrder();
+                order.RequestHeldOrder();
             }
 
-            read = store is not null && (judge || loadFailed || !Settled || Scope == Scope.Recent || tagsVersion != store.ListingVersion);
+            read = store is not null && (judge || loadFailed || !Settled || ListingOrder.Holds(Scope) || tagsVersion != store.ListingVersion);
             if (store is not null && !read)
             {
                 order.Tags.Counted(Tags);
@@ -700,7 +701,7 @@ public sealed partial class Listing
         Scope scope;
         bool reset;
         bool searching;
-        bool readCoveredRecent;
+        bool readCoveredHeld;
         lock (gate)
         {
             load = ++started;
@@ -712,8 +713,8 @@ public sealed partial class Listing
             }
             (query, scope, reset) = (Query, Scope, resetPending);
             searching = ItemSearch.IsSearch(query);
-            // Search can cover Recent. Read its membership on refresh so successive arrivals still join in order.
-            readCoveredRecent = scope == Scope.Recent && searching && order.RecentReadPending;
+            // Search can cover Hot or Recent. Read its membership on refresh so successive arrivals still join in order.
+            readCoveredHeld = ListingOrder.Holds(scope) && searching && order.HeldReadPending;
         }
 
         if (store is not { } opened)
@@ -744,7 +745,7 @@ public sealed partial class Listing
             return;
         }
 
-        var coveredRecent = readCoveredRecent ? await opened.Recent() : null;
+        var coveredHeld = readCoveredHeld ? await (scope == Scope.Hot ? opened.Hot() : opened.Recent()) : null;
         if (!ReferenceEquals(store, opened))
         {
             return;
@@ -775,7 +776,7 @@ public sealed partial class Listing
             if (!readAgain)
             {
                 applied = load;
-                loadFailed = !loaded.Items.Succeeded || !counted.Succeeded || coveredRecent is { Succeeded: false };
+                loadFailed = !loaded.Items.Succeeded || !counted.Succeeded || coveredHeld is { Succeeded: false };
                 if (loaded.Items.Succeeded)
                 {
                     ApplyLoadedItems(loaded, searching, reset, keepSelection);
@@ -785,9 +786,9 @@ public sealed partial class Listing
                     }
                 }
 
-                if (coveredRecent?.Value is { } recent)
+                if (coveredHeld?.Value is { } held)
                 {
-                    order.Recent(recent);
+                    order.Held(scope, held);
                 }
 
                 ApplyListingTags(counted, version, query, searching, loaded.Items.Succeeded);
@@ -808,7 +809,7 @@ public sealed partial class Listing
         {
             failed(counted.Failure);
         }
-        else if (coveredRecent is { Succeeded: false } missed)
+        else if (coveredHeld is { Succeeded: false } missed)
         {
             failed(missed.Failure);
         }
@@ -828,19 +829,19 @@ public sealed partial class Listing
 
         stashEmpty = loaded.StashEmpty ?? stashEmpty;
         var items = loaded.Items.Value!;
-        if (loaded.Scope == Scope.Recent && !searching)
+        if (ListingOrder.Holds(loaded.Scope) && !searching)
         {
             if (reset)
             {
-                order.RequestRecentOrder();
+                order.RequestHeldOrder();
             }
 
-            if (order.RecentReorderPending && !Items.Select(item => item.Id).SequenceEqual(items.Select(item => item.Id)))
+            if (order.ReorderPending && !Items.Select(item => item.Id).SequenceEqual(items.Select(item => item.Id)))
             {
-                RecentReorders++;
+                HeldReorders++;
             }
 
-            items = order.Recent(items);
+            items = order.Held(loaded.Scope, items);
         }
 
         // A refresh that supersedes a search or first-show reset keeps its move to the first item.
@@ -941,26 +942,22 @@ public sealed partial class Listing
 
         if (scope == Scope.Favorites)
         {
-            var favorites = await store.ListFavorites();
-            if (!favorites.Items.Succeeded || favorites.Items.Value!.Count > 0)
-            {
-                return new Loaded(favorites, Scope.Favorites, favorites.Items.Succeeded ? false : null);
-            }
-
-            if (!current())
-            {
-                return null;
-            }
-
-            // No favorites: a state of its own while the stash holds items, the empty state while it holds none (G2).
-            var held = await store.All();
-            return new Loaded(favorites, Scope.Favorites, held.Succeeded ? held.Value!.Count == 0 : null);
+            return await Listed(store, await store.ListFavorites(), Scope.Favorites, current);
         }
 
-        var recent = await store.ListRecent();
-        if (!recent.Items.Succeeded || recent.Items.Value!.Count > 0)
+        return await Listed(store, await (scope == Scope.Hot ? store.ListHot() : store.ListRecent()), scope, current);
+    }
+
+    /// <summary>
+    /// <paramref name="read"/>, the items of <paramref name="scope"/>. An empty Favorites, Hot or Recent is a state of its
+    /// own while the stash holds items and the empty stash while it holds none (G2), so the stash is then read once more;
+    /// null once <paramref name="current"/> says that store is no longer the listing's (G30).
+    /// </summary>
+    private static async Task<Loaded?> Listed(StashStore store, StoreListing read, Scope scope, Func<bool> current)
+    {
+        if (!read.Items.Succeeded || read.Items.Value!.Count > 0)
         {
-            return new Loaded(recent, Scope.Recent, recent.Items.Succeeded ? false : null);
+            return new Loaded(read, scope, read.Items.Succeeded ? false : null);
         }
 
         if (!current())
@@ -968,9 +965,8 @@ public sealed partial class Listing
             return null;
         }
 
-        // An empty Recent is distinct from an empty stash (G2).
-        var allWhenRecentEmpty = await store.All();
-        return new Loaded(recent, Scope.Recent, allWhenRecentEmpty.Succeeded ? allWhenRecentEmpty.Value!.Count == 0 : null);
+        var held = await store.All();
+        return new Loaded(read, scope, held.Succeeded ? held.Value!.Count == 0 : null);
     }
 
     private void Raise() => Changed?.Invoke();

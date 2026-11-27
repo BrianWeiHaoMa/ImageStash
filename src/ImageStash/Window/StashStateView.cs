@@ -10,7 +10,7 @@ namespace ImageStash.Window;
 
 /// <summary>
 /// What replaces the stash window's grid, and the footer's count (G2, G5, G35): the opening, a stash that did not
-/// open, the empty stash listing every way in as rows a click runs, no match with Clear, no favorites and an empty Recent,
+/// open, the empty stash listing every way in as rows a click runs, no match with Clear, no favorites, nothing hot and an empty Recent,
 /// each distinct from the others and keyed, so the window builds a view again only when the state it shows changes.
 /// </summary>
 public static class StashStateView
@@ -18,13 +18,16 @@ public static class StashStateView
     /// <summary>What replaces the grid while an import replaces the stash, nothing of which shows meanwhile (G35, G36).</summary>
     public const string ReplacingWords = "Importing your stash…";
 
+    /// <summary>What an empty Hot says over a stash that holds items: what brings pictures there (G4).</summary>
+    public const string NothingHotHeading = "Nothing is hot yet", NothingHotLine = "Pictures you paste, copy or drag out again and again show up here.";
+
     /// <summary>The footer's count of the items shown and, with several selected, of the selection.</summary>
     public static string CountText(int items, int selected) =>
         (items == 1 ? "1 item" : $"{items} items") + (selected > 1 ? $" · {selected} selected" : "");
 
     /// <summary>
     /// Which state replaces the grid, if any: the opening, a stash that did not open, an import replacing it, the empty
-    /// stash, no match, no favorites, an empty Recent.
+    /// stash, no match, no favorites, nothing hot, an empty Recent.
     /// </summary>
     public static string? Key(Listing listing) => listing.State switch
     {
@@ -34,6 +37,7 @@ public static class StashStateView
         _ when listing.IsEmptyStash => "empty",
         _ when listing.NoMatch => "no match " + listing.Query,
         _ when listing.Settled && !listing.IsSearch && listing.Items.Count == 0 && listing.Scope == Scope.Favorites => "no favorites",
+        _ when listing.Settled && !listing.IsSearch && listing.Items.Count == 0 && listing.Scope == Scope.Hot => "nothing hot",
         _ when listing.Settled && !listing.IsSearch && listing.Items.Count == 0 => "nothing recent",
         _ => null,
     };
@@ -87,6 +91,12 @@ public static class StashStateView
             // Distinct from the empty stash and from no match (G2, G5): the stash holds items, none of them a favorite.
             view.Children.Add(Line("No favorites yet", 16, FontWeight.SemiBold));
             view.Children.Add(Line("Press Ctrl+D on a picture, or drag it onto Favorites.", 12.5));
+        }
+        else if (listing.Scope == Scope.Hot)
+        {
+            // Distinct from the empty stash, no favorites and an empty Recent (G2, G4): items are held, none used often lately.
+            view.Children.Add(Line(NothingHotHeading, 16, FontWeight.SemiBold));
+            view.Children.Add(Line(NothingHotLine, 12.5));
         }
         else
         {

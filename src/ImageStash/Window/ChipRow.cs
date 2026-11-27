@@ -49,11 +49,13 @@ public sealed class ChipRow : Panel
     private const double SeparatorWidth = 1, SeparatorMargin = 2;
 
     /// <summary>
-    /// Recent, Favorites and All, each shown as its Segoe Fluent Icons glyph (F10), a clock, the favorite star outlined as
-    /// a scope rather than a flag, a grid, and called by G4's name in its tooltip and to a screen reader.
+    /// Hot, Recent, Favorites and All, each shown as its Segoe Fluent Icons glyph (F10), a lightning bolt (LightningBolt,
+    /// U+E945: the font has no flame), a clock, the favorite star outlined as a scope rather than a flag, a grid, and called
+    /// by G4's name in its tooltip and to a screen reader.
     /// </summary>
     private static readonly (Scope Scope, string Name, string Glyph)[] ScopeFaces =
     [
+        (Scope.Hot, "Hot", ""),
         (Scope.Recent, "Recent", ""),
         (Scope.Favorites, "Favorites", FavoriteStar.Outlined),
         (Scope.All, "All", ""),

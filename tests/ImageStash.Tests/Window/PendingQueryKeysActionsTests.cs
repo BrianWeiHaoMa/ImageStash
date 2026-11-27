@@ -210,7 +210,7 @@ public sealed partial class PendingQueryKeysTests
     [TestMethod]
     [DataRow(Key.Down, KeyModifiers.None)]
     [DataRow(Key.Down, KeyModifiers.Shift)]
-    [DataRow(Key.D3, KeyModifiers.Control)]
+    [DataRow(Key.D4, KeyModifiers.Control)]
     public async Task ADiscardedTagFieldMoveCannotRetargetTheWaitingDeleteAfterEscape(Key blocked, KeyModifiers modifiers)
     {
         using var listed = await Listed();
