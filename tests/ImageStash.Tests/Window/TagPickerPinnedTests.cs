@@ -13,9 +13,9 @@ using static ImageStash.Tests.Support.TagMenuControls;
 namespace ImageStash.Tests.Window;
 
 /// <summary>
-/// The pinned symbol on rows of <see cref="ChipRow"/>'s Every tag dropdown (<see cref="TagPicker"/>): live pin/unpin,
-/// Marked + Pinned simultaneously, dormant 0-item inert rows vs unpinned/merged 0-item rows, rename/merge/Undo, Import
-/// stash replacement, <see cref="TagField"/> staying unpinned, and DPI-scaled width reservation for pinned entries.
+/// The pinned symbol on rows of <see cref="ChipRow"/>'s Every tag dropdown (<see cref="TagPicker"/>): passive left-gutter
+/// placement without shifting tag names, live pin/unpin, Marked + Pinned simultaneously, dormant 0-item inert rows vs
+/// unpinned/merged 0-item rows, rename/merge/Undo, Import stash replacement, and <see cref="TagField"/> staying unpinned.
 /// </summary>
 [TestClass]
 public sealed class TagPickerPinnedTests
@@ -221,35 +221,6 @@ public sealed class TagPickerPinnedTests
         }));
     }
 
-    /// <summary>
-    /// Pinned entries reserve <c>Ceiling(pinWidth * scaling) + Round(4 * scaling, ToEven)</c> extra physical pixels
-    /// on top of <see cref="TagPicker.CardWidth(double, double, double)"/>, clamped to [180, 320].
-    /// </summary>
-    [TestMethod]
-    [DataRow(1.0, 65 + 10 + 199 + 21 + 12 + 4)]
-    [DataRow(1.25, 81 + 12 + 248 + 26 + 14 + 5)]
-    [DataRow(1.5, 98 + 15 + 298 + 31 + 17 + 6)]
-    [DataRow(1.75, 114 + 18 + 348 + 36 + 20 + 7)]
-    [DataRow(2.0, 130 + 20 + 397 + 41 + 23 + 8)]
-    [DataRow(2.25, 146 + 22 + 447 + 46 + 26 + 9)]
-    public void PinnedCardWidthReservesPinGlyphAndGapInWholePhysicalPixels(double scaling, int pixels)
-    {
-        var width = TagPicker.CardWidth(198.3, 20.4, scaling, pinWidth: 11.2);
-
-        Assert.AreEqual(pixels, width * scaling, 1e-6, $"at {scaling}: {width} units");
-        Assert.AreEqual(TagPicker.CardWidth(198.3, 20.4, scaling), TagPicker.CardWidth(198.3, 20.4, scaling, pinWidth: 0), 1e-9);
-    }
-
-    [TestMethod]
-    [DataRow(1.0)]
-    [DataRow(1.5)]
-    [DataRow(2.0)]
-    public void PinnedCardWidthClampsToNarrowestAndWidest(double scaling)
-    {
-        Assert.AreEqual(180, TagPicker.CardWidth(12, 20, scaling, pinWidth: 11), 1e-9);
-        Assert.AreEqual(320, TagPicker.CardWidth(400, 20, scaling, pinWidth: 11), 1e-9);
-    }
-
     private static async Task OpenFieldPicker(TagField field)
     {
         var button = field.GetVisualDescendants().OfType<Button>()
@@ -291,25 +262,41 @@ public sealed class TagPickerPinnedTests
     {
         Assert.AreEqual(tag, AutomationProperties.GetName(button));
         Assert.AreEqual(helpText, AutomationProperties.GetHelpText(button));
+        Assert.AreEqual(0, button.Padding.Left, "left gutter column owns the left inset so tag names never shift");
 
         var outer = (Grid)button.Content!;
         var mark = (TextBlock)outer.Children[0];
-        var label = (Grid)outer.Children[1];
+        var words = (TextBlock)outer.Children[1];
         var count = (TextBlock)outer.Children[2];
-        var pin = (TextBlock)label.Children[0];
-        var words = (TextBlock)label.Children[1];
+        var pin = (TextBlock)outer.Children[3];
 
+        Assert.AreEqual(new GridLength(28, GridUnitType.Pixel), outer.ColumnDefinitions[0].Width);
         Assert.AreEqual(0, Grid.GetColumn(mark));
-        Assert.AreEqual(1, Grid.GetColumn(label));
+        Assert.AreEqual(1, Grid.GetColumn(words));
         Assert.AreEqual(2, Grid.GetColumn(count));
         Assert.AreEqual(0, Grid.GetColumn(pin));
-        Assert.AreEqual(1, Grid.GetColumn(words));
 
         Assert.AreEqual(marked ? 1 : 0, mark.Opacity);
         Assert.AreEqual(PinnedChipSection.PinGlyph, pin.Text);
-        Assert.AreEqual(PinnedChipSection.PinGlyphSize, pin.FontSize);
-        Assert.AreEqual(new Thickness(0, 0, PinnedChipSection.PinGlyphGap, 0), pin.Margin);
         Assert.AreEqual(pinned, pin.IsVisible);
+        if (marked && pinned)
+        {
+            Assert.AreEqual(10, pin.FontSize);
+            Assert.AreEqual(new Thickness(3, 0, 0, 0), pin.Margin);
+            Assert.AreEqual(10, mark.FontSize);
+            Assert.AreEqual(new Thickness(14, 0, 0, 0), mark.Margin);
+            Assert.IsLessThan(mark.Margin.Left, pin.Margin.Left + pin.FontSize, "pin stays clear of the checkmark");
+            Assert.IsLessThanOrEqualTo(24, mark.Margin.Left + mark.FontSize, "checkmark keeps breathing room before the tag name");
+        }
+        else
+        {
+            Assert.AreEqual(PinnedChipSection.PinGlyphSize, pin.FontSize);
+            Assert.AreEqual(new Thickness(8, 0, 0, 0), pin.Margin);
+            Assert.AreEqual(12, mark.FontSize);
+            Assert.AreEqual(new Thickness(12, 0, 0, 0), mark.Margin);
+            Assert.IsLessThanOrEqualTo(20, pin.Margin.Left + pin.FontSize, "pin keeps generous breathing room before the tag name at 28");
+        }
+
         Assert.AreEqual(tag, words.Text);
         Assert.AreEqual(TextTrimming.CharacterEllipsis, words.TextTrimming);
     }

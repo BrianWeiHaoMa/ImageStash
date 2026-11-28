@@ -22,7 +22,7 @@ internal sealed class PinnedChipSection
     /// <summary>Segoe Fluent Icons Pinned glyph (F10), matching <see cref="WindowPin"/>.</summary>
     internal const string PinGlyph = "\uE840";
     internal const double PinGlyphSize = 11;
-    internal const double PinGlyphGap = 4;
+    private const double PinGlyphGap = 4;
 
     private readonly List<(Button Chip, string Tag)> chips = [];
     private IReadOnlyList<string> tags = [];

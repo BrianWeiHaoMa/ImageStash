@@ -2,7 +2,6 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Media.TextFormatting;
 
 namespace ImageStash.Window;
 
@@ -13,10 +12,4 @@ public static class IconGlyph
 
     public static TextBlock Of(string glyph, double size, Thickness margin = default) =>
         new() { Text = glyph, FontFamily = Icons, FontSize = size, Margin = margin, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-
-    internal static double MeasureWidth(string glyph, double size)
-    {
-        using var layout = new TextLayout(glyph, new Typeface(Icons), size, null);
-        return layout.WidthIncludingTrailingWhitespace;
-    }
 }
