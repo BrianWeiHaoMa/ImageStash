@@ -110,7 +110,7 @@ internal sealed class TextOptionRow : WrapPanel, IOptionRow
     private void Open(ColorPicker picker, Control anchor)
     {
         picker.Reset();
-        pane.Show(picker, anchor);
+        pane.Show(picker, anchor, dockBelowWhenNarrow: true);
         Refresh();
     }
 

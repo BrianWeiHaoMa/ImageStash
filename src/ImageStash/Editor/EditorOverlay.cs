@@ -93,7 +93,7 @@ public sealed class EditorOverlay : Border
         };
         save = EditorButtons.Labelled("\ue74e", "Save", "Ctrl S", accent: true);
 
-        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto,Auto,Auto") };
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto,Auto,Auto,Auto") };
         var (head, foot) = (Head(), Foot());
         Grid.SetRow(note, 1);
         // The field lies over the canvas, in its place, so the two share the canvas's units; the pane may stand beside them.
@@ -102,8 +102,10 @@ public sealed class EditorOverlay : Border
         Grid.SetRow(filmstrip, 3);
         Grid.SetRow(tools, 4);
         Grid.SetRow(options, 5);
-        Grid.SetRow(foot, 6);
-        layout.Children.AddRange([head, note, picture, filmstrip, tools, options, foot]);
+        Grid.SetRow(pane.BelowSlot, 6);
+        Grid.SetRow(foot, 7);
+        layout.Children.AddRange([head, note, picture, filmstrip, tools, options, pane.BelowSlot, foot]);
+        pane.StateChanged += OnPaneStateChanged;
         // Below the floating picker and notices. Reserve its height so a clipboard answer cannot move the canvas mid-gesture.
         var pasteLine = new Border { Height = PasteProgressHeight, Padding = new Thickness(12, 0), Child = pasteProgress };
         DockPanel.SetDock(pasteLine, Dock.Bottom);
@@ -352,6 +354,16 @@ public sealed class EditorOverlay : Border
         }
     }
 
+    private void OnPaneStateChanged()
+    {
+        tools.IsVisible = options.IsVisible = !pane.IsDockedBelow;
+        canvas.SetCardOpen(pane.IsOpen);
+        if (session is { IsOpen: true } && !FocusIsHere() && !TypingGoesOn())
+        {
+            canvas.Focus();
+        }
+    }
+
     /// <summary>Focus where it was left in the editor, as a summon gives it back (G1), else on the canvas.</summary>
     public void FocusAsLeft()
     {
@@ -537,8 +549,8 @@ public sealed class EditorOverlay : Border
             options.Row = OptionRows.For(shown.Tool, shown, canvas, pane, Menu, fonts);
         }
 
-        // G20, G21: the asking words stand in for what the mouse does while they show.
-        options.Hint = shown.Asking ?? shown.Tool.Hint;
+        // G20, G21: the asking words stand in for what the mouse does while they show, and typing words while typing.
+        options.Hint = shown.OptionHint;
         // A button can disable itself on its last step, or go absent (Delete, Reset), or leave with a replaced row or a
         // closed pane, which leaves focus nowhere. Keep the editor's keys and Tab loop on the canvas.
         if ((layerActions.Show(shown) || focusWasHere && !FocusIsHere()) && shown.IsOpen)

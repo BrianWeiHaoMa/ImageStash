@@ -43,9 +43,12 @@ public sealed class TextTool : EditorTool
     {
     }
 
+    /// <summary>What the option row states while a text or caption-bar layer's words are being typed (G20, G25).</summary>
+    public const string TypingHint = "Type; Enter adds a line · Ctrl+Enter or Esc to finish";
+
     public override string Name => "Text";
 
-    public override string Hint => Session.SelectedLayer switch
+    public override string Hint => Session.Typing ? TypingHint : Session.SelectedLayer switch
     {
         TextLayer => "Drag to move, corners resize, round handle turns. Double-click to edit.",
         CaptionBarLayer => "Drag a corner to resize it; double-click to edit its text",

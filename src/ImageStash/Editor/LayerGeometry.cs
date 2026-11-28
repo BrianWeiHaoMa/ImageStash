@@ -153,6 +153,9 @@ public static class LayerGeometry
     /// </summary>
     public static PixelRect Picture(LayerList layers, PixelSize original) => Shown(layers, original) ?? new PixelRect(0, 0, original.Width, original.Height);
 
+    /// <summary>Whether <see cref="Moved"/> moves <paramref name="layer"/>: a caption bar sits fixed above the picture (G21).</summary>
+    public static bool Movable(Layer layer) => layer is HideLayer or DrawMarkLayer or TextLayer;
+
     /// <summary>
     /// <paramref name="layer"/> moved by whole pixels, as far as it stays inside the original, a text layer as far as its
     /// box turned with it does (<see cref="TextPlacement"/>), its size, shape, color and range kept; a caption bar, which

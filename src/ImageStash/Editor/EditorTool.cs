@@ -15,7 +15,7 @@ namespace ImageStash.Editor;
 /// release is one step Undo reverses (G25). An option changed while a layer of this tool is selected changes that layer
 /// too. A field open for typing is closed before any of this (<see cref="EditorSession.EndTyping"/>), but an option
 /// leaves open one whose layer holds no letter (<see cref="EditorSession.OptionsKeepField"/>). A tool may take a
-/// press for its own instead (<see cref="Taken"/>): its drag then shows what the tool says, and a click on it selects nothing.
+/// press for its own instead (<see cref="OwnTake"/>): its drag then shows what the tool says, and a click on it selects nothing.
 /// A press on an end of a range the filmstrip shows (<see cref="PressEnd"/>) is the current tool's gesture too.
 /// </summary>
 public abstract class EditorTool
@@ -51,35 +51,81 @@ public abstract class EditorTool
     private protected virtual bool MovesWhenPressed(Layer layer) => false;
 
     /// <summary>
-    /// For a tool that takes a press at <paramref name="point"/> for its own, the layers its drag shows for an offset in
-    /// whole pixels from the press and the pointer's place, given the layers as they were at the press; null, the
-    /// default, leaves the press to the rules above.
+    /// For a tool that takes a press at <paramref name="point"/> for its own, classifies what that press would do (shared
+    /// by hover and press); null, the default, leaves the press to the shared layer rules.
     /// </summary>
-    private protected virtual Func<int, int, PointF, LayerList>? Taken(PointF point) => null;
+    private protected virtual PressTake? OwnTake(PointF point, float tolerance) => null;
+
+    /// <summary>
+    /// The layers a tool-owned drag shows for an offset in whole pixels from <paramref name="point"/> and the pointer's
+    /// place, given the <paramref name="take"/> that <see cref="OwnTake"/> returned.
+    /// </summary>
+    private protected virtual Func<int, int, PointF, LayerList> OwnDrag(PointF point, PressTake take) =>
+        (_, _, _) => Session.Layers;
+
+    /// <summary>
+    /// Pure classification of what a press at <paramref name="point"/> would take, with no mutation of session state:
+    /// shared by both hover (<see cref="PointerAt"/>) and <see cref="Press"/> so the pointer and the press cannot drift.
+    /// </summary>
+    internal PressTake Classify(PointF point, float tolerance, RectangleF? handleRoom)
+    {
+        if (OwnTake(point, tolerance) is { } own)
+        {
+            return own;
+        }
+
+        var (layers, selected) = Session.SnapshotForPress();
+        var original = Session.OriginalSize;
+        var handle = selected is { } index ? LayerGeometry.HandleAt(layers, index, point, tolerance, original, handleRoom) : null;
+        if (handle == Handle.Rotate)
+        {
+            return new PressTake(PressKind.Rotate, EditorPointer.Turn, selected, handle);
+        }
+
+        if (handle is { } corner && LayerGeometry.Resizes(layers.Layers[selected!.Value]))
+        {
+            return new PressTake(PressKind.Resize, EditorPointers.ForHandle(layers.Layers[selected.Value], corner), selected, corner);
+        }
+
+        if (selected is { } at && LayerGeometry.Hits(layers, at, point, tolerance, original))
+        {
+            var pointer = LayerGeometry.Movable(layers.Layers[at]) ? EditorPointer.Move : EditorPointer.Cross;
+            return new PressTake(PressKind.Move, pointer, at);
+        }
+
+        if (LayerGeometry.TopmostAt(layers, point, tolerance, original) is { } under && MovesWhenPressed(layers.Layers[under]))
+        {
+            return new PressTake(PressKind.Move, EditorPointer.Move, under, SelectFirst: true);
+        }
+
+        return new PressTake(PressKind.Draw, EditorPointer.Cross);
+    }
+
+    internal EditorPointer PointerAt(PointF point, float tolerance, RectangleF? handleRoom) =>
+        Classify(point, tolerance, handleRoom).Pointer;
 
     internal void Press(PointF point)
     {
         Abandon();
-        if (Taken(point) is { } own)
+        var take = Classify(point, Session.HitTolerance, Session.HandleRoom);
+        if (take.Kind == PressKind.Own)
         {
-            gesture = new Gesture(point, Session.Now, Grip.Own, null) { Own = own };
+            gesture = new Gesture(point, Session.Now, Grip.Own, null) { Own = OwnDrag(point, take) };
             return;
         }
 
-        var (layers, selected) = (Session.Layers, Session.Selected);
-        var (tolerance, original) = (Session.HitTolerance, Session.OriginalSize);
-        var handle = selected is { } index ? LayerGeometry.HandleAt(layers, index, point, tolerance, original, Session.HandleRoom) : null;
-        if (handle is null && !(selected is { } on && LayerGeometry.Hits(layers, on, point, tolerance, original))
-            && LayerGeometry.TopmostAt(layers, point, tolerance, original) is { } under && MovesWhenPressed(layers.Layers[under]))
+        if (take.SelectFirst && take.LayerIndex is { } under)
         {
             Session.Select(under);
-            selected = under;
         }
 
-        gesture = handle == Handle.Rotate ? new Gesture(point, Session.Now, Grip.Rotate, handle)
-            : handle is { } corner && LayerGeometry.Resizes(layers.Layers[selected!.Value]) ? new Gesture(point, Session.Now, Grip.Resize, corner)
-            : selected is { } at && LayerGeometry.Hits(layers, at, point, tolerance, original) ? new Gesture(point, Session.Now, Grip.Move, null)
-            : new Gesture(point, Session.Now, Grip.Draw, null) { Visited = { LayerGeometry.PixelUnder(point, LayerGeometry.Picture(layers, original)) } };
+        gesture = take.Kind switch
+        {
+            PressKind.Rotate => new Gesture(point, Session.Now, Grip.Rotate, take.Handle),
+            PressKind.Resize => new Gesture(point, Session.Now, Grip.Resize, take.Handle),
+            PressKind.Move => new Gesture(point, Session.Now, Grip.Move, null),
+            _ => new Gesture(point, Session.Now, Grip.Draw, null) { Visited = { LayerGeometry.PixelUnder(point, LayerGeometry.Picture(Session.Layers, Session.OriginalSize)) } },
+        };
     }
 
     internal void Drag(PointF point)

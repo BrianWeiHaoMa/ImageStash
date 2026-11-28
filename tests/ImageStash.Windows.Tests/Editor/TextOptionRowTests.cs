@@ -77,6 +77,11 @@ public sealed class TextOptionRowTests
         using var shown = ShownWindow.Open();
         using var editor = new ShownEditor(shown);
         var item = (await shown.OpenStash(shown.Picture("grey.png", 200, 150, (_, _) => TextFieldTests.Grey))).Single();
+        TrayDesktop.Run(() =>
+        {
+            shown.Window.Width = ImageStash.Store.WindowSize.PinnedDefault.Width;
+            shown.Window.Height = ImageStash.Store.WindowSize.PinnedDefault.Height;
+        });
         await EditorOverlayTests.Open(shown, item);
         TrayDesktop.Run(() =>
         {

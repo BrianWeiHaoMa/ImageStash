@@ -37,7 +37,7 @@ internal sealed class DrawOptionRow : WrapPanel, IOptionRow
         (more, moreFill) = EditorButtons.More(MoreColors, anchor =>
         {
             picker.Reset();
-            pane.Show(picker, anchor);
+            pane.Show(picker, anchor, dockBelowWhenNarrow: true);
             Refresh();
         });
         thicknesses = [.. new[] { (LayerThickness.Thin, "Thin", 4d), (LayerThickness.Medium, "Medium", 7d), (LayerThickness.Thick, "Thick", 11d) }

@@ -22,7 +22,7 @@ namespace ImageStash.Editor;
 /// puts back what was there. A colour is applied at once when Enter confirms a hex choice, when a recent colour is
 /// clicked, or when the eyedropper's click samples the picture. Ctrl+V in the hex uses the window's text paste (G13, N9, R5).
 /// </summary>
-internal sealed class ColorPicker : StackPanel
+internal sealed class ColorPicker : Grid
 {
     public const string PickFromThePicture = "Pick from the picture";
 
@@ -41,6 +41,9 @@ internal sealed class ColorPicker : StackPanel
     private readonly HueStrip strip;
     private readonly TextBox hex;
     private readonly WrapPanel recent;
+    private readonly Grid? outlinesPanel;
+    private readonly StackPanel squareAndStrip;
+    private readonly StackPanel controlsAndRecent;
     private readonly List<(Outline Outline, ToggleButton Button)> outlines = [];
     private readonly Func<Outline?>? outlineShown;
     private Hsv shown;
@@ -57,8 +60,6 @@ internal sealed class ColorPicker : StackPanel
         this.drag = drag;
         this.colors = colors;
         outlineShown = outline?.Shown;
-        Spacing = 10;
-        Width = EditorPane.ContentWidth;
         AutomationProperties.SetName(this, Called);
         square = new ValueSquare { Height = 150 };
         square.Moved += (saturation, value) => Preview(shown with { Saturation = saturation, Value = value });
@@ -111,15 +112,20 @@ internal sealed class ColorPicker : StackPanel
         {
             outlines.Add((Outline.Auto, OutlineChoice(Auto, "A", "Black on light, white on dark", () => offered.Chosen(Outline.Auto))));
             outlines.Add((Outline.None, OutlineChoice(None, "", null, () => offered.Chosen(Outline.None))));
-            Children.Add(new StackPanel { Spacing = 2, Children = { outlines[0].Button, outlines[1].Button } });
+            outlinesPanel = new Grid { Children = { outlines[0].Button, outlines[1].Button } };
+            Children.Add(outlinesPanel);
         }
 
-        Children.Add(square);
-        Children.Add(strip);
-        Children.Add(hex);
-        Children.Add(pick);
-        Children.Add(recentRow);
+        squareAndStrip = new StackPanel { Spacing = 10, Children = { square, strip } };
+        controlsAndRecent = new StackPanel { Spacing = 10, Children = { hex, pick, recentRow } };
+        Children.Add(squareAndStrip);
+        Children.Add(controlsAndRecent);
+        SetWide(false);
     }
+
+    /// <summary>Arranges the picker beside the picture (<paramref name="wide"/> false) or docked beneath it (<paramref name="wide"/> true).</summary>
+    public void SetWide(bool wide) => EditorPaneLayout.ArrangeColorPicker(
+        this, outlinesPanel, outlines.Count > 0 ? outlines[0].Button : null, outlines.Count > 1 ? outlines[1].Button : null, squareAndStrip, square, controlsAndRecent, wide);
 
     /// <summary>Raised when the picker has done its part and closes: Pick from the picture was chosen.</summary>
     public event Action? Done;

@@ -559,6 +559,41 @@ public sealed class EditorSessionTypingTests
         Assert.AreEqual((TextPreset.Label, "minimum"), (((TextLayer)session.SelectedLayer!).Preset, ((TextLayer)session.SelectedLayer!).Text), "a Label keeps what was typed");
     }
 
+    [TestMethod]
+    public async Task OptionRowSaysHowTypingEndsWhileTypingTextOrCaptionBarAndReturnsToLayerWordsAfterward()
+    {
+        using var editing = await StillInTheEditor.Open();
+        var session = editing.Session;
+        var escape = new EditorEscape();
+
+        // Meme text typing: hint says how typing ends; Enter adds a line; Esc finishes without starting discard-asking.
+        session.Click(10, 5);
+        Assert.IsTrue(session.Typing);
+        Assert.AreEqual(TextTool.TypingHint, session.Tool.Hint);
+        Assert.AreEqual(TextTool.TypingHint, session.OptionHint);
+        session.SetTypedText("first\nsecond");
+        Assert.AreEqual("FIRST\nSECOND", ((TextLayer)session.SelectedLayer!).Text);
+
+        Assert.AreEqual(EscapeAct.LeftText, escape.Pressed(session, pickerOpen: false, inField: true, inMenu: false));
+        escape.Released();
+        Assert.IsFalse(session.Typing);
+        Assert.IsNull(session.Asking, "Esc ending typing never starts discard-asking");
+        Assert.AreEqual("FIRST\nSECOND", ((TextLayer)session.SelectedLayer!).Text, "text kept");
+        Assert.AreEqual("Drag to move, corners resize, round handle turns. Double-click to edit.", session.OptionHint);
+
+        // Caption bar typing: same typing hint, returns to caption bar's own hint after Ctrl+Enter / EndTyping.
+        session.Deselect();
+        Assert.AreEqual("Click the picture to add text", session.OptionHint);
+        session.Text().Choose(TextKind.CaptionBar);
+        session.Click(10, 20);
+        Assert.IsTrue(session.Typing);
+        Assert.AreEqual(TextTool.TypingHint, session.OptionHint);
+        session.SetTypedText("line one\nline two");
+        Assert.AreEqual(EditorKeyAction.LeaveText, EditorKeys.Route(Avalonia.Input.Key.Enter, Avalonia.Input.KeyModifiers.Control, true, true));
+        session.EndTyping();
+        Assert.AreEqual("Drag a corner to resize it; double-click to edit its text", session.OptionHint);
+    }
+
     /// <summary>A Meme "hello" at the top of the still, its box its letters'.</summary>
     private static TextLayer Hello() =>
         LayerGeometry.Measured(TextToolTests.Meme("hello", 6, new PixelRect(2, 2, 60, 1)), LayerList.Empty, Still);

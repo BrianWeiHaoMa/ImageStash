@@ -26,6 +26,17 @@ public sealed partial class EditorSession
     private TypingChange PendingTypingChange => textField is { } open ? ChangeOnClosing(open) : TypingChange.None;
 
     /// <summary>
+    /// The layers and selection a canvas press will actually classify against once an open field closes, without mutating
+    /// session state: a blank draft is dismissed or removed when the field closes.
+    /// </summary>
+    internal Snapshot SnapshotForPress() => textField is not { } open ? Now : ChangeOnClosing(open) switch
+    {
+        TypingChange.DismissDraft => open.Before,
+        TypingChange.RemoveBlank => new Snapshot(new LayerList(Layers.Layers.Where((_, i) => i != Selected)), null),
+        _ => Now,
+    };
+
+    /// <summary>
     /// Which opening of a field is open, null while none is: a field closed and opened again, on its layer or another, is
     /// another opening, so what was asked in one never lands in the next (a paste's late answer, G13).
     /// </summary>

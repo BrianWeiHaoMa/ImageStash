@@ -47,6 +47,7 @@ public sealed class TextFieldTests
             editor.Click(0.5, 0.25);
             var field = editor.Field;
             Assert.IsNotNull(field, "a click adds a Meme and opens its field (G21)");
+            Assert.Contains(TextTool.TypingHint, editor.Texts(), "option row says how typing ends while the field is open (G20)");
             Assert.AreSame(field, shown.Focused, "focused, so typing reaches it");
             Assert.AreEqual(Colors.Transparent, ((ISolidColorBrush)field.Foreground!).Color, "its own letters never show (R4)");
             Assert.AreEqual(Colors.Transparent, ((ISolidColorBrush)field.Background!).Color);

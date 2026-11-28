@@ -483,6 +483,41 @@ public sealed class EditorCanvasTests
         });
     }
 
+    [TestMethod]
+    public async Task TheCanvasPointerShowsMoveResizeAndTurnOverTextHandlesAndUpdatesWithoutMoving()
+    {
+        using var shown = ShownWindow.Open();
+        using var editor = new ShownEditor(shown);
+        var items = await shown.OpenStash(shown.Picture("grey.png", 200, 150, (_, _) => TextFieldTests.Grey));
+        await EditorOverlayTests.Open(shown, items[0]);
+        TrayDesktop.Run(() =>
+        {
+            editor.Click(0.5, 0.25);
+            ShownWindow.Type(editor.Field!, "hi");
+            ShownWindow.Tap(editor.Field!, Key.Enter, KeyModifiers.Control);
+            var box = Text(editor).Box;
+            var body = editor.OnCanvas(box.X + box.Width / 2f, box.Y + box.Height / 2f);
+            var corner = editor.OnCanvas(box.X + box.Width, box.Y + box.Height);
+            var rotate = RotateHandle(editor);
+            var bare = editor.OnCanvas(10, 140);
+
+            editor.Move(body);
+            Assert.AreEqual(EditorPointer.Move, editor.Canvas.Pointer);
+            editor.Move(corner);
+            Assert.AreEqual(EditorPointer.ResizeNwSe, editor.Canvas.Pointer);
+            editor.Move(rotate);
+            Assert.AreEqual(EditorPointer.Turn, editor.Canvas.Pointer);
+            editor.Move(bare);
+            Assert.AreEqual(EditorPointer.Cross, editor.Canvas.Pointer);
+
+            // Deleting the layer under a still pointer updates the cursor without a pointer move.
+            editor.Move(body);
+            Assert.AreEqual(EditorPointer.Move, editor.Canvas.Pointer);
+            ShownWindow.Press(editor.Canvas, Key.Delete);
+            Assert.AreEqual(EditorPointer.Cross, editor.Canvas.Pointer);
+        });
+    }
+
     private static TextLayer Text(ShownEditor editor) => editor.Session!.Layers.Layers.OfType<TextLayer>().Single();
 
     /// <summary>The selected text's round handle on the canvas.</summary>

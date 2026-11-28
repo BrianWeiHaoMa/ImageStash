@@ -53,6 +53,7 @@ public sealed class EditorCanvas : Control
 
     private IPen RoundHandlePen => new Pen(HandleBrush, 2);
     private readonly Action<Failure> failed;
+    private readonly CanvasCursor cursor = new();
     private EditorSession? session;
     private EditorSession? named;
     private Action<Rgba>? picking;
@@ -70,7 +71,14 @@ public sealed class EditorCanvas : Control
         Focusable = true;
         ClipToBounds = true;
         // Made once the canvas is on a window, whose platform makes cursors.
-        AttachedToVisualTree += (_, _) => Cursor ??= new Cursor(StandardCursorType.Cross);
+        AttachedToVisualTree += (_, _) => cursor.Apply(this);
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == BoundsProperty)
+            {
+                RefreshCursor();
+            }
+        };
     }
 
     /// <summary>Raised on the UI thread when <see cref="Fallbacks"/> changes.</summary>
@@ -81,6 +89,9 @@ public sealed class EditorCanvas : Control
 
     /// <summary>Whether the next click on the picture samples its colour instead of reaching the tools.</summary>
     public bool Picking => picking is not null;
+
+    /// <summary>What the pointer over the canvas currently shows a press there would take.</summary>
+    public EditorPointer Pointer => cursor.Pointer;
 
     /// <summary>Shows <paramref name="next"/>, or nothing; a colour being picked is forgotten.</summary>
     public void Show(EditorSession? next)
@@ -95,6 +106,7 @@ public sealed class EditorCanvas : Control
         picking = null;
         pressing = false;
         pressedOn = null;
+        cursor.Move(null);
         SetFallbacks([]);
         if (next is not null)
         {
@@ -102,14 +114,32 @@ public sealed class EditorCanvas : Control
             next.FrameChanged += Redraw;
         }
 
+        RefreshCursor();
         InvalidateVisual();
     }
 
     /// <summary>Makes the next click on the picture sample its colour, handed to <paramref name="picked"/> opaque (G21).</summary>
-    public void PickColor(Action<Rgba> picked) => picking = picked;
+    public void PickColor(Action<Rgba> picked)
+    {
+        picking = picked;
+        RefreshCursor();
+    }
 
     /// <summary>Stops picking a colour without one.</summary>
-    public void StopPicking() => picking = null;
+    public void StopPicking()
+    {
+        picking = null;
+        RefreshCursor();
+    }
+
+    /// <summary>Tells the canvas whether an overlay card is open, whose light-dismiss takes the next press instead of the tools.</summary>
+    internal void SetCardOpen(bool open)
+    {
+        if (cursor.SetCardOpen(open))
+        {
+            RefreshCursor();
+        }
+    }
 
     /// <summary>
     /// Where the picture shows on the canvas now, inside a margin round it, and the way back to the original's grid; null
@@ -205,9 +235,11 @@ public sealed class EditorCanvas : Control
         }
 
         var at = mapping.ToOriginal(point.Position);
+        cursor.Move(point.Position);
         if (picking is { } picked)
         {
             picking = null;
+            RefreshCursor();
             if (shown.SampleColor(new LayerPixelPoint((int)MathF.Floor(at.X), (int)MathF.Floor(at.Y))) is { } color)
             {
                 picked(color with { A = 0xFF });
@@ -234,16 +266,36 @@ public sealed class EditorCanvas : Control
         e.Pointer.Capture(this);
     }
 
+    protected override void OnPointerEntered(PointerEventArgs e)
+    {
+        base.OnPointerEntered(e);
+        cursor.Move(e.GetPosition(this));
+        RefreshCursor();
+    }
+
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
+        var at = e.GetPosition(this);
+        cursor.Move(at);
         if (pressing && session is { } shown && pressedOn is { } mapping)
         {
-            pressedAt = e.GetPosition(this);
+            pressedAt = at;
             // Read at each move, so Shift pressed or let go mid-drag snaps or frees the turn at once (G21).
             shown.ShiftHeld = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
             shown.Drag(mapping.ToOriginal(pressedAt));
         }
+        else
+        {
+            RefreshCursor();
+        }
+    }
+
+    protected override void OnPointerExited(PointerEventArgs e)
+    {
+        base.OnPointerExited(e);
+        cursor.Move(null);
+        RefreshCursor();
     }
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
@@ -252,6 +304,7 @@ public sealed class EditorCanvas : Control
         if (pressing)
         {
             pressedAt = e.GetPosition(this);
+            cursor.Move(pressedAt);
             if (session is { } shown)
             {
                 shown.ShiftHeld = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
@@ -279,7 +332,10 @@ public sealed class EditorCanvas : Control
 
         pressing = false;
         pressedOn = null;
+        RefreshCursor();
     }
+
+    private void RefreshCursor() => cursor.Refresh(this, session, Picking, pressing, Mapping, Room, PressReach);
 
     /// <summary>
     /// The selected layer's outline, but round a box or an arrow, whose own lines show where they are, turned with a text
@@ -382,11 +438,16 @@ public sealed class EditorCanvas : Control
     {
         if (Dispatcher.UIThread.CheckAccess())
         {
+            RefreshCursor();
             InvalidateVisual();
         }
         else
         {
-            Dispatcher.UIThread.Post(InvalidateVisual);
+            Dispatcher.UIThread.Post(() =>
+            {
+                RefreshCursor();
+                InvalidateVisual();
+            });
         }
     }
 

@@ -47,7 +47,7 @@ public sealed class EditorPaneTests
     }
 
     [TestMethod]
-    public async Task NarrowedToTheFlyoutsWidthThePickerFloatsWholeInsideTheWindowAndWidenedItStandsBesideThePictureAgain()
+    public async Task NarrowedToTheFlyoutsWidthThePickerDocksBelowClearOfThePictureAndWidenedItStandsBesideThePictureAgain()
     {
         using var shown = ShownWindow.Open();
         using var editor = new ShownEditor(shown);
@@ -61,7 +61,12 @@ public sealed class EditorPaneTests
         {
             shown.Window.UpdateLayout();
             var card = Card(editor)!;
-            TextOptionRowTests.AssertInside(shown, card, "floating at the flyout's width (G20)");
+            TextOptionRowTests.AssertInside(shown, card, "docked below at the flyout's width (G20)");
+            var cardBox = new Rect(card.TranslatePoint(default, shown.Window)!.Value, card.Bounds.Size);
+            var box = editor.Box;
+            var picture = new Rect(editor.Canvas.TranslatePoint(box.TopLeft, shown.Window)!.Value, box.Size);
+            Assert.IsFalse(cardBox.Intersects(picture), $"below-docked card at {cardBox} clear of the picture at {picture}");
+            Assert.IsGreaterThan(0, picture.Height, "picture stays in view above the card");
             Assert.AreEqual(hexBefore, Hex(editor).Text, "still open, on the colour it showed (G21)");
         });
 

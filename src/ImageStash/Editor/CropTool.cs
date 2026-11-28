@@ -78,18 +78,33 @@ public sealed class CropTool : EditorTool
 
     /// <summary>
     /// Every press: on a handle of the frame its drag moves that handle, with or without a crop; inside a crop its drag
-    /// moves the crop; elsewhere its drag draws a new frame from the press to the pointer, in place of any crop, but
-    /// none while the pointer is back within the drag threshold of the press, where a let-go is no drag (G25).
+    /// moves the crop; elsewhere its drag draws a new frame from the press to the pointer. Shared by hover and press.
     /// </summary>
-    private protected override Func<int, int, PointF, LayerList> Taken(PointF point)
+    private protected override PressTake? OwnTake(PointF point, float tolerance)
+    {
+        var frame = Frame;
+        if (CropFrame.HandleAt(frame, point, tolerance) is { } handle)
+        {
+            return new PressTake(PressKind.Own, EditorPointers.ForCrop(handle), CropHandle: handle);
+        }
+
+        if (Session.Layers.Crop is not null && LayerGeometry.Over(frame, point, 0))
+        {
+            return new PressTake(PressKind.Own, EditorPointer.Move, MovesCrop: true);
+        }
+
+        return new PressTake(PressKind.Own, EditorPointer.Cross);
+    }
+
+    private protected override Func<int, int, PointF, LayerList> OwnDrag(PointF point, PressTake take)
     {
         var (before, frame, original, square, threshold) = (Session.Layers, Frame, Session.OriginalSize, Square, Session.DragThreshold);
-        if (CropFrame.HandleAt(frame, point, Session.HitTolerance) is { } handle)
+        if (take.CropHandle is { } handle)
         {
             return (dx, dy, _) => Cropped(before, CropFrame.Dragged(frame, handle, dx, dy, original, square));
         }
 
-        return before.Crop is not null && LayerGeometry.Over(frame, point, 0)
+        return take.MovesCrop
             ? (dx, dy, _) => Cropped(before, LayerGeometry.Shifted(frame, dx, dy, original))
             : (_, _, to) => MathF.Sqrt((to.X - point.X) * (to.X - point.X) + (to.Y - point.Y) * (to.Y - point.Y)) <= threshold ? before : Cropped(before, CropFrame.Drawn(point, to, original, square));
     }

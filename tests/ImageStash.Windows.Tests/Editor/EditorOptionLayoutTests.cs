@@ -146,7 +146,9 @@ public sealed class EditorOptionLayoutTests
 
             editor.Choose("Outline color");
             shown.Window.UpdateLayout();
-            TextOptionRowTests.AssertInside(shown, (Control)Picker(editor).GetVisualParent()!, "floating outline picker");
+            var outlineCard = (Control)Picker(editor).GetVisualParent()!;
+            TextOptionRowTests.AssertInside(shown, outlineCard, "below-docked outline picker");
+            Assert.IsFalse(BoundsInOverlay(outlineCard, editor.Overlay).Intersects(BoundsInOverlay(editor.Canvas, editor.Overlay)), "outline picker stands clear of the picture");
             editor.Choose("None");
             Assert.AreEqual(opening, editor.Session.TypingOpening, "choosing a colour keeps the empty layer's field open");
             var field = editor.Field!;
@@ -155,6 +157,8 @@ public sealed class EditorOptionLayoutTests
             ShownWindow.Tap(field, Key.Enter, KeyModifiers.Control);
             var text = (TextLayer)editor.Session.SelectedLayer!;
             Assert.AreEqual(("STILL TYPING", Outline.None), (text.Text, text.Outline));
+            ShownWindow.Tap(editor.Canvas, Key.Escape);
+            shown.Window.UpdateLayout();
 
             // Draw once to deliver the real renderer's missing-font report without waiting for a desktop frame.
             using var image = new RenderTargetBitmap(Avalonia.PixelSize.FromSize(editor.Overlay.Bounds.Size, 1), new Vector(96, 96));
@@ -193,9 +197,13 @@ public sealed class EditorOptionLayoutTests
             editor.Click(0.5, 0.25);
             editor.Choose("More colors");
             shown.Window.UpdateLayout();
-            Assert.IsFalse(Picker(editor).GetVisualAncestors().OfType<ScrollViewer>().Any(), "the picker floats at the minimum");
-            Assert.AreEqual(box, editor.Box, "floating leaves the fit alone");
-            return (Canvas: BoundsInOverlay(editor.Canvas, editor.Overlay), Fitted: editor.Box);
+            var card = (Control)Picker(editor).GetVisualParent()!;
+            Assert.IsFalse(Picker(editor).GetVisualAncestors().OfType<ScrollViewer>().Any(), "the picker docks below rather than beside at the minimum");
+            var cardBox = BoundsInOverlay(card, editor.Overlay);
+            var canvasBox = BoundsInOverlay(editor.Canvas, editor.Overlay);
+            Assert.IsFalse(cardBox.Intersects(canvasBox), $"below-docked picker {cardBox} stands clear of the picture {canvasBox}");
+            Assert.IsGreaterThan(0, editor.Box.Height, "picture refits in view above the card");
+            return (Canvas: canvasBox, Fitted: editor.Box);
         });
 
         await Resize(shown, 880, 620);
