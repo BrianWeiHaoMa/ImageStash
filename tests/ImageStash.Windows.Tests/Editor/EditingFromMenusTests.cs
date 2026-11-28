@@ -30,7 +30,9 @@ public sealed class EditingFromMenusTests
         TrayDesktop.Run(() =>
         {
             var edited = shown.RightClick(item.Id);
-            CollectionAssert.AreEqual(new[] { "Copy", "Preview", "Edit", "Revert to original", "Save as new item", "Add to Favorites" }, edited.Take(6).ToList(), "G19, G26");
+            CollectionAssert.AreEqual(
+                new[] { "Copy", "Preview", "Edit", "Add to Favorites", "Rename", "Add tags…", "Save a copy…", "Open with…", "Reveal in File Explorer", "Revert to original", "Save as new item", "Delete" },
+                edited, "G19, G26");
             shown.ClickMenuEntry("Revert to original");
             shown.CloseMenu();
         });

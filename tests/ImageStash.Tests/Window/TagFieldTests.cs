@@ -285,9 +285,9 @@ public sealed class TagFieldTests
         return (field, field.GetVisualDescendants().OfType<TextBox>().Single());
     }
 
-    private static bool Press(Control control, Key key)
+    private static bool Press(Control control, Key key, KeyModifiers modifiers = KeyModifiers.None)
     {
-        var press = new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key };
+        var press = new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key, KeyModifiers = modifiers };
         control.RaiseEvent(press);
         return press.Handled;
     }
@@ -354,4 +354,117 @@ public sealed class TagFieldTests
 
         Assert.AreEqual("2", ((TextBlock)((Grid)SuggestionButton(field, "cat").Content!).Children[1]).Text, "the number the store now holds (G17)");
     });
+
+    [TestMethod]
+    public async Task TabReplacesTheWordBeingTypedWithTheFirstSuggestionAndASpaceAndCommitsNothingUntilEnter()
+    {
+        using var listed = await ListedStash.Open();
+        var carrier = await listed.Stash.Import("carrier");
+        var target = await listed.Stash.Import("target");
+        await listed.Stash.Store!.AddTag([carrier], "reaction");
+        await listed.Listing.ShowScope(Scope.All);
+
+        string? committedFromField = null;
+        string? committedFromPreview = null;
+        ControlThread.Run(() =>
+        {
+            var standalone = new TagField();
+            var preview = new PreviewTags();
+            foreach (var (field, setCommitted) in new (TagField, Action<string>)[]
+            {
+                (standalone, text => committedFromField = text),
+                (preview.Field, text => committedFromPreview = text),
+            })
+            {
+                field.Show([], [new("reaction", 1)], []);
+                field.Committed += setCommitted;
+                var box = field.GetVisualDescendants().OfType<TextBox>().Single();
+
+                box.Text = "funny rea";
+                Assert.IsTrue(Press(box, Key.Tab), "Tab is handled while suggestions show, keeping focus in the box (G17)");
+                Assert.AreEqual("funny reaction ", box.Text, "only the word being typed is replaced, with a space after it");
+                Assert.AreEqual("funny reaction ".Length, box.CaretIndex, "the caret sits after the trailing space for the next word");
+                Assert.IsEmpty(field.Suggestions, "after the trailing space no suggestion shows");
+                Assert.IsNull(field.Chosen);
+            }
+
+            Assert.IsNull(committedFromField, "Tab adds no tag until Enter (G17)");
+            Assert.IsNull(committedFromPreview, "Tab adds no tag until Enter (G17)");
+
+            Press(standalone.GetVisualDescendants().OfType<TextBox>().Single(), Key.Enter);
+            Press(preview.Field.GetVisualDescendants().OfType<TextBox>().Single(), Key.Enter);
+        });
+
+        Assert.AreEqual("funny reaction ", committedFromField);
+        Assert.AreEqual("funny reaction ", committedFromPreview);
+        Assert.IsTrue((await FieldLeaving.AddTags(listed.Organising, [target], committedFromField!)).Succeeded);
+        CollectionAssert.AreEquivalent(new[] { "funny", "reaction" }, (await listed.Organising.Present([target])).Single().Tags.ToList());
+        Assert.IsFalse((await listed.Stash.Store!.TagCounts()).Value!.Any(count => count.Tag == "rea"), "no prefix tag rea exists afterwards (G17)");
+    }
+
+    [TestMethod]
+    public void TabTakesTheChosenSuggestionWhenDownChoseAnother() => ControlThread.Run(() =>
+    {
+        var (field, box) = Field("reaction", "really");
+        string? committed = null;
+        field.Committed += text => committed = text;
+
+        box.Text = "funny rea";
+        Press(box, Key.Down);
+        Press(box, Key.Down);
+        Assert.AreEqual("really", field.Chosen);
+
+        Assert.IsTrue(Press(box, Key.Tab));
+        Assert.AreEqual("funny really ", box.Text, "the chosen suggestion, not the first, replaces the word being typed (G17)");
+        Assert.IsNull(committed, "nothing committed until Enter");
+    });
+
+    [TestMethod]
+    public void WithoutSuggestionsOrWithShiftTabMovesFocusOnWithoutBeingSwallowed() => ControlThread.Run(() =>
+    {
+        var (field, box) = Field("reaction", "cat");
+        field.Show(["cat"], [new("reaction", 1), new("cat", 1)], ["cat"]);
+        string? committed = null;
+        field.Committed += text => committed = text;
+
+        Assert.IsFalse(Press(box, Key.Tab), "with nothing typed, Tab moves focus on (G7, G17)");
+
+        box.Text = "zzz";
+        Assert.IsFalse(Press(box, Key.Tab), "with no matching tag, Tab moves focus on so leaving commits zzz");
+        Assert.AreEqual("zzz", box.Text);
+
+        box.Text = "cat";
+        Assert.IsEmpty(field.Suggestions, "already carried, so not suggested");
+        Assert.IsFalse(Press(box, Key.Tab), "with matches only already carried, Tab moves focus on");
+        Assert.AreEqual("cat", box.Text);
+
+        box.Text = "rea";
+        Assert.IsNotEmpty(field.Suggestions);
+        Assert.IsFalse(Press(box, Key.Tab, KeyModifiers.Shift), "Shift+Tab moves back as today even while suggestions show");
+        Assert.AreEqual("rea", box.Text);
+
+        box.Text = "";
+        Press(box, Key.Down);
+        Assert.IsFalse(Press(box, Key.Tab), "with the list of every tag open, Tab is not swallowed");
+        Assert.IsNull(committed);
+    });
+
+    [TestMethod]
+    public async Task BothTagBoxesReadAddTagsCtrlTExposeThatNameAndCarryTheSpaceSeparatorTooltip()
+    {
+        using var listed = await ListedStash.Open();
+        ControlThread.Run(() =>
+        {
+            var overlayBox = new TagFieldOverlay(listed.Listing, listed.Organising, listed.Notices).Field.GetVisualDescendants().OfType<TextBox>().Single();
+            var previewBox = new PreviewTags().Field.GetVisualDescendants().OfType<TextBox>().Single();
+
+            foreach (var box in new[] { overlayBox, previewBox })
+            {
+                Assert.AreEqual(TagField.BoxPlaceholder, box.PlaceholderText);
+                Assert.AreEqual("Add tags · Ctrl+T", box.PlaceholderText);
+                Assert.AreEqual("Add tags · Ctrl+T", AutomationProperties.GetName(box), "screen-reader name follows the new words");
+                Assert.AreEqual("A space separates tags", ToolTip.GetTip(box));
+            }
+        });
+    }
 }

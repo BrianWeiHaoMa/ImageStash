@@ -17,8 +17,6 @@ namespace ImageStash.Windows.Tests.Support;
 /// </summary>
 public static class ShownTagLists
 {
-    public const string TypeATag = "Type a tag…";
-
     /// <summary>
     /// Selects the item, right-clicks its tile and clicks the menu's entry with <paramref name="label"/>, all with the real
     /// mouse, and waits until its list is open with <paramref name="entries"/> entries laid out; the list's entry.

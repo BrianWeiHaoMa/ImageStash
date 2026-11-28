@@ -14,7 +14,7 @@ namespace ImageStash.Windows.Tests.Window;
 /// tags every selected item carries, a click giving the tag or taking it off with the mark following and the menu and
 /// the list still open, its entries holding their places with their counts; Remove tag ▸ taking each clicked tag off,
 /// the entry staying unmarked in its place for the next click to give back;
-/// Add tag ▸ offering Type a tag… first, in view as it opens; a list of sixty tags kept within the display's working area, no taller than the tag lists' one height rule gives,
+/// Add tag ▸ offering every tag, the commonest first, in view as it opens; a list of sixty tags kept within the display's working area, no taller than the tag lists' one height rule gives,
 /// with a scroll bar, scrolled by the wheel to its last entry and by Down to the entry it selects, Remove tag ▸ alike,
 /// and a list of four as tall as its entries alone; the
 /// menu's other entries closing it as before, and Enter in the grid handing off afterwards (G8, G7). These checks
@@ -33,7 +33,7 @@ public sealed class TagListsTests
         await shown.Tag([item], "carried");
         using var pointer = TestMouse.PutBackAfterwards();
 
-        var list = await OpenList(shown, item.Id, "Add tag", entries: 4);
+        var list = await OpenList(shown, item.Id, "Add tag", entries: 3);
         var marked = TrayDesktop.Get(() => Marked(list));
         await ClickEntry(list, "first");
         await Eventually(() => shown.TagsOf(item.Id).Contains("first") && TrayDesktop.Get(() => Entry(list, "first").IsChecked));
@@ -70,7 +70,7 @@ public sealed class TagListsTests
         await shown.Tag([items[0]], "gone");
         await shown.Tag([items[1]], "kept");
         using var pointer = TestMouse.PutBackAfterwards();
-        var list = await OpenList(shown, items[0].Id, "Add tag", entries: 3);
+        var list = await OpenList(shown, items[0].Id, "Add tag", entries: 2);
 
         await ClickEntry(list, "gone");
 
@@ -78,7 +78,7 @@ public sealed class TagListsTests
         TrayDesktop.Run(() =>
         {
             Assert.IsTrue(MenuAndListOpen(shown, list));
-            CollectionAssert.AreEqual(new[] { TypeATag, "gone", "kept" }, Labels(list), "the entry stays in its place, unmarked (G17)");
+            CollectionAssert.AreEqual(new[] { "gone", "kept" }, Labels(list), "the entry stays in its place, unmarked (G17)");
             Assert.AreEqual("0", Count(Entry(list, "gone")), "reading 0");
             Assert.IsFalse(shown.Chip("#gone").IsEnabled, "the chip row leaves the dead tag's inactive place");
         });
@@ -98,7 +98,7 @@ public sealed class TagListsTests
         var items = await shown.OpenStash(shown.Picture("refused tile.png"), shown.Picture("refused other.png"));
         await shown.Tag([items[1]], "kept");
         using var pointer = TestMouse.PutBackAfterwards();
-        var list = await OpenList(shown, items[0].Id, "Add tag", entries: 2);
+        var list = await OpenList(shown, items[0].Id, "Add tag", entries: 1);
         var noticesBefore = TrayDesktop.Get(() => shown.Notices.Shown.Count);
         var deleted = await shown.Listing.Store!.Delete([items[0].Id]);
 
@@ -126,7 +126,7 @@ public sealed class TagListsTests
         await shown.Tag([items[1]], string.Join(' ', sixty));
         using var pointer = TestMouse.PutBackAfterwards();
 
-        var list = await OpenList(shown, items[0].Id, "Add tag", entries: 61);
+        var list = await OpenList(shown, items[0].Id, "Add tag", entries: 60);
         await Eventually(() => TrayDesktop.Get(() => Entry(list, "tag01").Bounds.Height > 0));
         var (popup, workingArea, scroller) = TrayDesktop.Get(() =>
         {
@@ -138,9 +138,9 @@ public sealed class TagListsTests
         await CappedWithABar(shown, scroller);
         TrayDesktop.Run(() =>
         {
-            CollectionAssert.AreEqual(new[] { TypeATag }.Concat(sixty).ToList(), Labels(list), "Type a tag… first, then every tag, the commonest first (G17)");
+            CollectionAssert.AreEqual(sixty, Labels(list), "every tag, the commonest first, with no Type a tag… (G17)");
             Assert.AreEqual(0, scroller.Offset.Y, "the list opens at its top");
-            Assert.IsTrue(InView(scroller, Entry(list, TypeATag)), "Type a tag… in view without scrolling (G17)");
+            Assert.IsTrue(InView(scroller, Entry(list, "tag01")), "the first tag in view without scrolling (G17)");
         });
         Assert.AreEqual(TrayDesktop.Get(() => ((PopupRoot)TopLevel.GetTopLevel(Entry(list, "tag01"))!).TryGetPlatformHandle()!.Handle), FrontWindow.Under(popup.Center), $"the list at {popup} is what stands there: \"{FrontWindow.NativeText(FrontWindow.Under(popup.Center))}\"");
         // The pointer reaches the list before the wheel turns, as a person's does: a wheel sent with the move in one
@@ -208,13 +208,13 @@ public sealed class TagListsTests
         await shown.Tag([items[1]], "one two three four");
         using var pointer = TestMouse.PutBackAfterwards();
 
-        var list = await OpenList(shown, items[0].Id, "Add tag", entries: 5);
+        var list = await OpenList(shown, items[0].Id, "Add tag", entries: 4);
         var scroller = TrayDesktop.Get(() => Scroller(list));
         await Eventually(() => TrayDesktop.Get(() => scroller.Extent.Height > 0));
         TrayDesktop.Run(() =>
         {
-            Assert.AreEqual(scroller.Extent.Height, scroller.Bounds.Height, 0.5, "as tall as its entries and separator, with no empty space: the cap is a maximum");
-            Assert.IsTrue(InView(scroller, Entry(list, TypeATag)), "Type a tag… in view");
+            Assert.AreEqual(scroller.Extent.Height, scroller.Bounds.Height, 0.5, "as tall as its entries, with no empty space: the cap is a maximum");
+            Assert.IsTrue(InView(scroller, Entry(list, "one")), "the first tag in view");
             Assert.IsFalse(Bar(scroller).IsEffectivelyVisible, "no scroll bar while nothing scrolls");
             shown.CloseMenu();
         });
@@ -227,12 +227,12 @@ public sealed class TagListsTests
         var items = await shown.OpenStash(shown.Picture("keys one.png"), shown.Picture("keys other.png"));
         await shown.Tag([items[1]], string.Join(' ', Enumerable.Range(1, 60).Select(number => $"tag{number:00}")));
         using var pointer = TestMouse.PutBackAfterwards();
-        var list = await OpenList(shown, items[0].Id, "Add tag", entries: 61);
+        var list = await OpenList(shown, items[0].Id, "Add tag", entries: 60);
         var scroller = TrayDesktop.Get(() => Scroller(list));
         await CappedWithABar(shown, scroller);
         // The pointer away from the list, so the keys alone choose the entry.
         TestMouse.MoveTo(TestMouse.Away);
-        TrayDesktop.Run(() => Entry(list, TypeATag).Focus(NavigationMethod.Directional));
+        TrayDesktop.Run(() => Entry(list, "tag01").Focus(NavigationMethod.Directional));
 
         for (var down = 1; down <= 30; down++)
         {
@@ -243,7 +243,7 @@ public sealed class TagListsTests
 
         TrayDesktop.Run(() =>
         {
-            Assert.AreEqual("tag30", Label(list.Items.OfType<MenuItem>().Single(entry => entry.IsFocused)), "Down moved from Type a tag… through the entries, past the separator");
+            Assert.AreEqual("tag31", Label(list.Items.OfType<MenuItem>().Single(entry => entry.IsFocused)), "Down moved through the entries");
             Assert.IsGreaterThan(0, scroller.Offset.Y, "the list scrolled to keep the selected entry in view");
             shown.CloseMenu();
         });

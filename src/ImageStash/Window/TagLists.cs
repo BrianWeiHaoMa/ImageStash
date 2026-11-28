@@ -3,25 +3,20 @@ using ImageStash.Store;
 namespace ImageStash.Window;
 
 /// <summary>
-/// The item menu's two tag lists (G17), as their entries show. Add tag ▸ lists Type a tag… first, so a long list need
-/// not be scrolled to type one, then every tag in the stash, the commonest first; Remove tag ▸ lists the tags the items
-/// carry, in the same order. Each tag's entry shows the number of items in the stash that carry it, and is marked while
-/// every item carries it, by the one rule a click on Add tag ▸'s entry decides by (<see cref="ItemTags.AllCarry"/>), so
-/// what the mark shows is what the click undoes. A list's entry leaves the menu open for the next.
+/// The item menu's two tag lists (G17), as their entries show. Add tag ▸ lists every tag in the stash, the commonest
+/// first; Remove tag ▸ lists the tags the items carry, in the same order. Each tag's entry shows the number of items in
+/// the stash that carry it, and is marked while every item carries it, by the one rule a click on Add tag ▸'s entry
+/// decides by (<see cref="ItemTags.AllCarry"/>), so what the mark shows is what the click undoes. A list's entry leaves
+/// the menu open for the next.
 /// </summary>
 public static class TagLists
 {
-    private static readonly ItemMenuEntry TypeATag = new(ItemMenuAction.TypeATag, "Type a tag…", null, "");
-
     /// <summary>
-    /// Add tag ▸'s entries: Type a tag…; then a tag entry for each of <paramref name="rows"/>, in their order, each marked
-    /// while every one of <paramref name="items"/> carries it, the first after a separator.
+    /// Add tag ▸'s entries: a tag entry for each of <paramref name="rows"/>, in their order, each marked while every one
+    /// of <paramref name="items"/> carries it.
     /// </summary>
-    public static IReadOnlyList<ItemMenuEntry> AddTagEntries(IReadOnlyList<TagCount> rows, IReadOnlyList<StashItem> items)
-    {
-        var tags = rows.Select((row, index) => TagEntry(ItemMenuAction.AddTag, row, items) with { AfterSeparator = index == 0 });
-        return [TypeATag, .. tags];
-    }
+    public static IReadOnlyList<ItemMenuEntry> AddTagEntries(IReadOnlyList<TagCount> rows, IReadOnlyList<StashItem> items) =>
+        rows.Select(row => TagEntry(ItemMenuAction.AddTag, row, items)).ToList();
 
     /// <summary>Remove tag ▸'s entries: a tag entry for each of <paramref name="rows"/>, in their order, each marked while every one of <paramref name="items"/> carries it.</summary>
     public static IReadOnlyList<ItemMenuEntry> RemoveTagEntries(IReadOnlyList<TagCount> rows, IReadOnlyList<StashItem> items) =>
@@ -45,9 +40,9 @@ public static class TagLists
 }
 
 /// <summary>
-/// One open item menu's Add tag ▸ and Remove tag ▸ (G17), on the items the menu was opened on. Add tag ▸ shows Type a
-/// tag… alone until the menu's first read of the tags lands, so a tag no item carries any more is never offered and one
-/// just added is; both lists take their entries and order from that read and keep them until the menu closes
+/// One open item menu's Add tag ▸ and Remove tag ▸ (G17), on the items the menu was opened on. Add tag ▸ starts empty
+/// until the menu's first read of the tags lands, so a tag no item carries any more is never offered and one just added
+/// is; both lists take their entries and order from that read and keep them until the menu closes
 /// (<see cref="OpenTagList"/>): after each click every number and mark follows the store in place, a tag made since,
 /// or one the items come to carry in Remove tag ▸, joins the end, and a tag a click there took off its last item stays,
 /// reading 0 and unmarked, for the next click there to give back. Remove tag ▸ shows once it has an entry, and from

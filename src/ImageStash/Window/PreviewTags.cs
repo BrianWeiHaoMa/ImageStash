@@ -8,7 +8,7 @@ namespace ImageStash.Window;
 
 /// <summary>
 /// The preview's tags row (G17, G19): "Tags", then the item's tags each with its ×, and the box with its list of every
-/// tag and its suggestions from the existing tags: the one <see cref="TagField"/> Type a tag… shows over the grid, placed in the preview. It
+/// tag and its suggestions from the existing tags: the one <see cref="TagField"/> Add tags… shows over the grid, placed in the preview. It
 /// shows the tags it is given, the item's as the preview last read them, never a copy kept across changes. Enter
 /// commits and Esc cancels, either emptying the box before it raises its event; focus moving elsewhere in the window
 /// commits as Enter would, focus staying where it went (<see cref="FieldLeaving"/>); a hide moves no focus, so what is
@@ -23,8 +23,7 @@ public sealed class PreviewTags : Grid
     {
         ColumnDefinitions = new ColumnDefinitions("Auto,*");
         var label = new TextBlock { Text = "Tags", FontSize = 12, Opacity = 0.6, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 9, 14, 0) };
-        // The preview's empty box names the key that reaches it from anywhere in the preview (G17).
-        Field = new TagField { Placeholder = Placeholder };
+        Field = new TagField();
         // The box and its suggestions end the row: while focus is in it, they stay in view as the row grows.
         var scroller = new TagFieldScroller(Field);
         SetColumn(scroller, 1);
@@ -60,9 +59,6 @@ public sealed class PreviewTags : Grid
 
     /// <summary>A tag's ×: that tag is to be taken off the item.</summary>
     public event Action<string>? Removed;
-
-    /// <summary>What the preview's empty tag box reads.</summary>
-    public const string Placeholder = "Add a tag · Ctrl+T";
 
     public TagField Field { get; }
 

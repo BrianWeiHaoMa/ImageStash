@@ -312,8 +312,7 @@ public sealed class FieldLeavingTests
         TrayDesktop.Run(() =>
         {
             shown.RightClick(id);
-            shown.Submenu("Add tag");
-            shown.ClickSubmenuEntry("Add tag", "Type a tag…");
+            shown.ClickMenuEntry("Add tags…");
             shown.CloseMenu();
         });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.TagField.IsVisible && shown.TagBox.IsFocused));

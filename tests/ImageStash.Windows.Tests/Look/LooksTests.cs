@@ -144,8 +144,7 @@ public sealed class LooksTests
             TrayDesktop.Run(() =>
             {
                 shown.RightClick(items[0].Id);
-                shown.Submenu("Add tag");
-                shown.ClickSubmenuEntry("Add tag", "Type a tag…");
+                shown.ClickMenuEntry("Add tags…");
                 shown.CloseMenu();
             });
             await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.TagField.IsVisible && shown.TagBox.IsFocused));

@@ -42,9 +42,6 @@ public enum ItemMenuAction
 
     /// <summary>Without a tag, the Remove tag ▸ submenu; with one, that submenu's entry taking the tag off.</summary>
     RemoveTag,
-
-    /// <summary>Add tag ▸'s Type a tag…, which opens the tag field over the items.</summary>
-    TypeATag,
     SaveACopy,
 
     /// <summary>The Open-with dialog on a copy of the one item's finished picture (G27).</summary>
@@ -61,12 +58,11 @@ public sealed record ItemMenuEntry(ItemMenuAction Action, string Label, KeyGestu
 
 /// <summary>
 /// The item menu a right-click on a tile opens (G8, G9, G17, G18, G19, G20, G26): the handoff first, which with a paste target is
-/// Paste into that app, with Copy after it, and with none is Copy; for one item Preview and Edit, and on an edited item
-/// Revert to original and Save as new item; then Add to Favorites, or Remove from Favorites while
-/// every item is one; for one item Rename; Add tags…, which opens the tag field as <c>Ctrl+T</c> does; Add tag ▸, every
-/// tag in the stash and Type a tag…; Remove tag ▸, the tags the
+/// Paste into that app, with Copy after it, and with none is Copy; for one item Preview and Edit; then Add to Favorites, or Remove from Favorites while
+/// every item is one; for one item Rename; Add tags…, which opens the tag field as <c>Ctrl+T</c> does; Add tag ▸, while the stash holds a tag, listing every
+/// tag in the stash; Remove tag ▸, the tags the
 /// items carry, while they carry one (<see cref="TagLists"/>); then, for one item, Save a copy…, Open with… and Reveal
-/// in File Explorer; last, Delete. An entry shows only once its action works, so the rest of the menu arrives with its
+/// in File Explorer; on an edited item, after a separator, Revert to original and Save as new item; last, Delete. An entry shows only once its action works, so the rest of the menu arrives with its
 /// actions and nothing is inert. Save a copy…, Open with… and Reveal are this menu's own actions; the favorites and
 /// tag entries are the window's one organising entry, Delete its one Delete, Preview and Rename open its preview,
 /// Rename with the name in edit, and Edit, Revert to original and Save as new item are its one editing entry's.
@@ -105,8 +101,11 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
     private static readonly ItemMenuEntry AddTagMenu = new(ItemMenuAction.AddTag, "Add tag", null, "");
     private static readonly ItemMenuEntry RemoveTagMenu = new(ItemMenuAction.RemoveTag, "Remove tag", null, "");
 
-    /// <summary>The entries for a selection of <paramref name="items"/>, in order, with <paramref name="target"/> the paste target or null.</summary>
-    public static IReadOnlyList<ItemMenuEntry> Entries(IReadOnlyList<StashItem> items, PasteTarget? target)
+    /// <summary>
+    /// The entries for a selection of <paramref name="items"/>, in order, with <paramref name="target"/> the paste target or null
+    /// and <paramref name="hasTags"/> whether the stash holds any tag.
+    /// </summary>
+    public static IReadOnlyList<ItemMenuEntry> Entries(IReadOnlyList<StashItem> items, PasteTarget? target, bool hasTags = true)
     {
         // The handoff and Copy say how many while several are selected, as the footer's Enter does (G8).
         var copy = PasteTargetHolder.HandoffName(null, items.Count);
@@ -115,10 +114,16 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
             : [new ItemMenuEntry(ItemMenuAction.Paste, PasteTargetHolder.HandoffName(target, items.Count), new KeyGesture(Key.Enter), ""), CopyBesidePaste with { Label = copy }];
         // G17's mixed rule, as Ctrl+D toggles it: Remove only while every item is a favorite.
         var favorites = Organising.AllFavorites(items) ? RemoveFromFavorites : AddToFavorites;
-        // Remove tag ▸ only while there is a tag to take off, for one item as for several: nothing is inert.
-        IReadOnlyList<ItemMenuEntry> tags = Organising.CarriedTags(items).Count > 0 ? [AddTagMenu, RemoveTagMenu] : [AddTagMenu];
+        // Add tag ▸ only while the stash holds a tag, Remove tag ▸ only while the items carry one: nothing opens empty.
+        var hasCarried = Organising.CarriedTags(items).Count > 0;
+        IReadOnlyList<ItemMenuEntry> tags = (hasTags || hasCarried, hasCarried) switch
+        {
+            (true, true) => [AddTagMenu, RemoveTagMenu],
+            (true, false) => [AddTagMenu],
+            _ => [],
+        };
         return items.Count == 1
-            ? [.. handoff, PreviewEntry, EditEntry, .. Edited(items[0], afterSeparator: false), favorites, RenameEntry, AddTagsEntry, .. tags, SaveACopyEntry, OpenWithEntry, Reveal, DeleteEntry]
+            ? [.. handoff, PreviewEntry, EditEntry, favorites, RenameEntry, AddTagsEntry, .. tags, SaveACopyEntry, OpenWithEntry, Reveal, .. Edited(items[0], afterSeparator: true), DeleteEntry]
             : [.. handoff, favorites, AddTagsEntry, .. tags, DeleteEntry with { Label = $"Delete {items.Count} items" }];
     }
 
@@ -155,7 +160,7 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
     /// coordinates, naming <paramref name="pasteTarget"/> as the footer does now; its entries act on that selection and
     /// paste into that target. <paramref name="dialogUp"/> says when Save a copy…'s picker or Open with…'s dialog is up;
     /// <paramref name="hide"/> is the paste's hide, after Enter is let go (G2, N3); <paramref name="typeATag"/> opens the tag field over the
-    /// items, for Add tags… and Type a tag…, <paramref name="preview"/> the preview on the one item, <paramref name="rename"/> the preview on it with
+    /// items, for Add tags…, <paramref name="preview"/> the preview on the one item, <paramref name="rename"/> the preview on it with
     /// its name in edit, and <paramref name="edit"/> the editor on it.
     /// </summary>
     public void Show(Control target, Rect anchor, TopLevel owner, PasteTarget? pasteTarget, PasteHide hide, Action<bool> dialogUp, Action<IReadOnlyList<StashItem>> typeATag,
@@ -175,8 +180,9 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
             MenuKeys.TrackWindowKeys(menu, held, () => pasteHide = hide.ForEnterPress());
         }
 
-        var lists = new ShownTagLists(new ItemMenuTagLists(listing, notices, organising, items), items, typeATag);
-        foreach (var entry in Entries(items, pasteTarget))
+        var lists = new ShownTagLists(new ItemMenuTagLists(listing, notices, organising, items));
+        MenuItem? addTagsEntry = null;
+        foreach (var entry in Entries(items, pasteTarget, listing.Tags.Count > 0))
         {
             var item = Add(menu, entry);
             if (entry.Action == ItemMenuAction.AddTag)
@@ -201,12 +207,21 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
             }
             else if (entry.Action == ItemMenuAction.AddTags)
             {
+                addTagsEntry = item;
                 item.Click += (_, _) => typeATag(items);
             }
             else
             {
                 item.Click += (_, _) => _ = Act(entry.Action, owner, items, pasteTarget, pasteHide, dialogUp);
             }
+        }
+
+        // Add tag ▸ is there, hidden, while the listing held no tag, to show if the fresh store read finds one.
+        if (lists.AddTag is null && addTagsEntry is not null)
+        {
+            lists.AddTag = MenuEntry(AddTagMenu);
+            lists.AddTag.IsVisible = false;
+            menu.Items.Insert(menu.Items.IndexOf(addTagsEntry) + 1, lists.AddTag);
         }
 
         // Remove tag ▸ is there, hidden, while the items carry nothing, to show once a click in Add tag ▸ gives them a tag.
@@ -473,8 +488,10 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
     /// a list whose entries keep their tags is brought up to date in place, so no entry under the pointer is replaced,
     /// and Remove tag ▸ shows while it has an entry.
     /// </summary>
-    private sealed class ShownTagLists(ItemMenuTagLists lists, IReadOnlyList<StashItem> items, Action<IReadOnlyList<StashItem>> typeATag)
+    private sealed class ShownTagLists(ItemMenuTagLists lists)
     {
+        private bool readOnce;
+
         public MenuItem? AddTag { get; set; }
 
         public MenuItem? RemoveTag { get; set; }
@@ -482,7 +499,15 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
         /// <summary>Shows what the lists hold now.</summary>
         public void Show()
         {
-            Show(AddTag, lists.AddTag);
+            if (AddTag is not null)
+            {
+                Show(AddTag, lists.AddTag);
+                if (readOnce)
+                {
+                    AddTag.IsVisible = lists.AddTag.Count > 0;
+                }
+            }
+
             if (RemoveTag is not null)
             {
                 Show(RemoveTag, lists.RemoveTag);
@@ -495,6 +520,7 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
         {
             if (await lists.Read())
             {
+                readOnce = true;
                 Show();
             }
         }
@@ -534,16 +560,10 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
                 item.Tag = entry;
                 item.Click += (_, _) =>
                 {
-                    if (((ItemMenuEntry)item.Tag!).Tag is { } tag)
-                    {
-                        // The menu flips a checkable entry's mark itself before this; the mark waits for the store's answer instead.
-                        item.IsChecked = ((ItemMenuEntry)item.Tag!).Marked;
-                        _ = ClickThenShow(entry.Action, tag);
-                    }
-                    else
-                    {
-                        typeATag(items);
-                    }
+                    var clicked = (ItemMenuEntry)item.Tag!;
+                    // The menu flips a checkable entry's mark itself before this; the mark waits for the store's answer instead.
+                    item.IsChecked = clicked.Marked;
+                    _ = ClickThenShow(clicked.Action, clicked.Tag!);
                 };
             }
         }

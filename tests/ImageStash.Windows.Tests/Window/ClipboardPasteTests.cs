@@ -80,8 +80,7 @@ public sealed class ClipboardPasteTests
         TrayDesktop.Run(() =>
         {
             shown.RightClick(item.Id);
-            shown.Submenu("Add tag");
-            shown.ClickSubmenuEntry("Add tag", "Type a tag…");
+            shown.ClickMenuEntry("Add tags…");
             shown.CloseMenu();
         });
         await Eventually(() => TrayDesktop.Get(() => shown.TagField.IsVisible && shown.TagBox.IsFocused));

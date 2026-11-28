@@ -384,7 +384,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         grid.TileDoubleClicked += HandOverSelection;
         grid.TilePreviewRequested += () => OpenPreview(editingName: false);
         grid.DragStarted += DragOut;
-        // Type a tag… and Add tags… give focus back to the grid, which the right-click focused; they, Preview and Rename
+        // Add tags… gives focus back to the grid, which the right-click focused; it, Preview and Rename
         // open once the menu has closed, whose own focus would otherwise end the field's and leave the preview's on the grid beneath it.
         grid.ItemMenuRequested += anchor => itemMenu.Show(grid, anchor, this, activation.TargetNow(), activation.ForPaste, DialogShown,
             items => Dispatcher.UIThread.Post(() => tagField.Open(items, grid), DispatcherPriority.Background),

@@ -19,7 +19,8 @@ namespace ImageStash.Window;
 /// every existing tag, marking the tags it is told every item carries, whose pick is raised for its owner to toggle as
 /// Add tag ▸ does; and under it the existing tags it does not show that
 /// contain the word being typed, those starting with it first. Enter commits what the box shows, a chosen suggestion in
-/// place of the word being typed, and Esc closes the open list, else cancels. The arrows choose a suggestion, or Down
+/// place of the word being typed; Tab while suggestions show puts the chosen suggestion, or the first, in place of the
+/// word being typed with a space after it and commits nothing; and Esc closes the open list, else cancels. The arrows choose a suggestion, or Down
 /// opens the list from an empty box. Empty Backspace first highlights the last tag, then acts like its ×.
 /// One control for every place that edits tags: it raises its commit, its cancel and its × and never reaches the store
 /// itself, so whoever places it decides what they act on. Inside it the keys it uses are its own, and it has no paste
@@ -30,6 +31,12 @@ public sealed class TagField : StackPanel
 {
     /// <summary>How many suggestions show at most.</summary>
     public const int MostSuggestions = 5;
+
+    /// <summary>What the empty tag box reads, in "Tags of …" and the preview alike.</summary>
+    public const string BoxPlaceholder = "Add tags · Ctrl+T";
+
+    /// <summary>What the tag box's tooltip says, in "Tags of …" and the preview alike.</summary>
+    public const string BoxToolTip = "A space separates tags";
 
     private readonly WrapPanel tagsAndBox;
     private readonly TextBox box;
@@ -54,8 +61,9 @@ public sealed class TagField : StackPanel
     {
         Spacing = 8;
         Picker.RowRenamed += everyTagList.Renamed;
-        box = new TextBox { PlaceholderText = "Type a tag", MinWidth = 160, Height = 32, VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2) };
-        AutomationProperties.SetName(box, "Type a tag");
+        box = new TextBox { PlaceholderText = BoxPlaceholder, MinWidth = 160, Height = 32, VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2) };
+        AutomationProperties.SetName(box, BoxPlaceholder);
+        ToolTipRule.Set(box, BoxToolTip);
         // The text box's own Paste (Ctrl+V, Shift+Insert, its menu) would read the clipboard's text (N9, R5); its menu
         // would then offer a Paste that does nothing (G35). Cut and Copy of its text stay on their keys.
         box.PastingFromClipboard += (_, e) => e.Handled = true;
@@ -122,7 +130,11 @@ public sealed class TagField : StackPanel
     public string Placeholder
     {
         get => box.PlaceholderText ?? "";
-        set => box.PlaceholderText = value;
+        set
+        {
+            box.PlaceholderText = value;
+            AutomationProperties.SetName(box, value);
+        }
     }
 
     /// <summary>The tags shown with their ×, in order.</summary>
@@ -323,6 +335,9 @@ public sealed class TagField : StackPanel
             case Key.Enter:
                 CommitAsEnter();
                 break;
+            case Key.Tab when Suggestions.Count > 0:
+                TakeSuggestion(Chosen ?? Suggestions[0]);
+                break;
             case Key.Down when Suggestions.Count > 0:
                 Choose(Math.Min(chosen + 1, Suggestions.Count - 1));
                 break;
@@ -337,6 +352,13 @@ public sealed class TagField : StackPanel
         }
 
         e.Handled = true;
+    }
+
+    private void TakeSuggestion(string suggestion)
+    {
+        var completed = WithSuggestion(Text, suggestion) + " ";
+        box.Text = completed;
+        box.CaretIndex = completed.Length;
     }
 
     private void OnKeyUp(object? sender, KeyEventArgs e)
@@ -575,7 +597,7 @@ public sealed class TagFieldScroller : ScrollViewer
 }
 
 /// <summary>
-/// "Tags of …" (G17), opened by Type a tag…, Add tags… and <c>Ctrl+T</c>: the tag field over the grid, inside the window's own tree as the drop card and the notices are,
+/// "Tags of …" (G17), opened by Add tags… and <c>Ctrl+T</c>: the tag field over the grid, inside the window's own tree as the drop card and the notices are,
 /// never a window of its own (F4), so the flyout keeps focus and stays (G2). It acts on the items it was opened on: it
 /// shows the tags they carry, a × taking that tag off every one of them, and scrolls within a bounded height however
 /// many they are; its list of every tag marks the tags every one of them carries, and a pick there gives the tag to every

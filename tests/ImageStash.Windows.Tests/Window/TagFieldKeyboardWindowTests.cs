@@ -221,6 +221,35 @@ public sealed class TagFieldKeyboardWindowTests
         AssertWindowState(shown, [items[0].Id]);
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task TabTakesTheSuggestionWithASpaceKeepingFocusInTheBoxAndWithoutSuggestionsMovesFocusOn(bool preview)
+    {
+        using var pointer = TestMouse.PutBackAfterwards();
+        using var shown = Open();
+        var items = await shown.OpenStash(shown.Picture("reaction tab.png"), shown.Picture("reaction carrier.png"));
+        await shown.Tag([items[1]], "reaction");
+        var field = await OpenTags(shown, [items[0].Id], preview ? items[0].Id : null);
+        var box = TrayDesktop.Get(() => preview ? shown.PreviewTagBox : shown.TagBox);
+
+        TrayDesktop.Run(() => Type(box, "funny rea"));
+        await Eventually(() => TrayDesktop.Get(() => field.Suggestions.SequenceEqual(["reaction"])));
+        PressKey(shown, Key.Tab);
+        await Eventually(() => TrayDesktop.Get(() => field.Text == "funny reaction "));
+        TrayDesktop.Run(() => Assert.IsTrue(box.IsFocused && (preview ? shown.Preview.IsOpen : shown.TagField.IsVisible), "focus stays in the open box after Tab (G17)"));
+        Assert.IsEmpty(shown.TagsOf(items[0].Id), "Tab adds no tag until Enter (G17)");
+
+        PressKey(shown, Key.Enter);
+        await Eventually(() => shown.TagsOf(items[0].Id).Order().SequenceEqual(["funny", "reaction"]));
+        CollectionAssert.DoesNotContain(TrayDesktop.Get(() => shown.Listing.Tags.Select(count => count.Tag).ToList()), "rea", "no prefix tag rea exists");
+
+        TrayDesktop.Run(() => Type(box, "zzz"));
+        PressKey(shown, Key.Tab);
+        await Eventually(() => TrayDesktop.Get(() => !box.IsFocused) && shown.TagsOf(items[0].Id).Contains("zzz"));
+        AssertWindowState(shown, [items[0].Id]);
+    }
+
     private static async Task<TagField> OpenTags(ShownWindow shown, long[] selected, long? preview = null)
     {
         await shown.ClickSearchInFront();

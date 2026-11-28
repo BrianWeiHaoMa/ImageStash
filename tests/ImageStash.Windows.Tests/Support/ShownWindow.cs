@@ -82,7 +82,7 @@ public sealed class ShownWindow : IDisposable
 
     public TextBox Search => Window.GetVisualDescendants().OfType<TextBox>().Single(box => AutomationProperties.GetName(box) == "Search your stash");
 
-    /// <summary>The tag field Type a tag… opens over the grid, open or not.</summary>
+    /// <summary>The tag field Add tags… and <c>Ctrl+T</c> open over the grid, open or not.</summary>
     public TagFieldOverlay TagField => Window.GetVisualDescendants().OfType<TagFieldOverlay>().Single();
 
     /// <summary>The tag field's text box.</summary>

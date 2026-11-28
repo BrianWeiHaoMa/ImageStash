@@ -84,7 +84,7 @@ public sealed class ItemMenuTests
     }
 
     [TestMethod]
-    public void AnEditedItemsMenusOfferRevertToOriginalAndSaveAsNewItemAfterEditAndNeitherWithSeveralOrOnAnUneditedItem()
+    public void AnEditedItemsMenusOfferRevertToOriginalAndSaveAsNewItemBelowRevealAfterASeparatorAndNeitherWithSeveralOrOnAnUneditedItem()
     {
         var edited = TestItems.Sized(1, 100, 100) with { Edited = true };
         var other = TestItems.Sized(2, 100, 100) with { Edited = true };
@@ -94,17 +94,35 @@ public sealed class ItemMenuTests
         var two = ItemMenu.Entries([edited, other], null);
         var preview = ItemMenu.PreviewEntries(edited);
 
-        CollectionAssert.AreEqual(new[] { "Copy", "Preview", "Edit", "Revert to original", "Save as new item", "Add to Favorites", "Rename", "Add tags…", "Add tag", "Save a copy…", "Open with…", "Reveal in File Explorer", "Delete" },
-            one.Select(entry => entry.Label).ToList(), "G19, G26: after Edit, on the one edited item");
-        CollectionAssert.AreEqual(new[] { false, false, false, false, false, true, false, false, false, true, false, false, true }, one.Select(entry => entry.AfterSeparator).ToList());
-        CollectionAssert.AreEqual(new[] { ItemMenuAction.RevertToOriginal, ItemMenuAction.SaveAsNewItem }, one.Skip(3).Take(2).Select(entry => entry.Action).ToList());
-        CollectionAssert.AreEqual(new[] { "Paste into Relay", "Copy", "Preview", "Edit", "Revert to original", "Save as new item", "Add to Favorites" }, pasting.Take(7).Select(entry => entry.Label).ToList());
+        CollectionAssert.AreEqual(new[] { "Copy", "Preview", "Edit", "Add to Favorites", "Rename", "Add tags…", "Add tag", "Save a copy…", "Open with…", "Reveal in File Explorer", "Revert to original", "Save as new item", "Delete" },
+            one.Select(entry => entry.Label).ToList(), "on one edited item, Revert to original and Save as new item stand below Reveal in File Explorer and above Delete");
+        CollectionAssert.AreEqual(new[] { false, false, false, true, false, false, false, true, false, false, true, false, true }, one.Select(entry => entry.AfterSeparator).ToList(), "in a group of their own after a separator, before Delete's separator");
+        CollectionAssert.AreEqual(new[] { ItemMenuAction.RevertToOriginal, ItemMenuAction.SaveAsNewItem }, one.Skip(10).Take(2).Select(entry => entry.Action).ToList());
+        CollectionAssert.AreEqual(new[] { "Paste into Relay", "Copy", "Preview", "Edit", "Add to Favorites", "Rename", "Add tags…", "Add tag", "Save a copy…", "Open with…", "Reveal in File Explorer", "Revert to original", "Save as new item", "Delete" },
+            pasting.Select(entry => entry.Label).ToList());
         Assert.IsFalse(two.Any(entry => entry.Action is ItemMenuAction.RevertToOriginal or ItemMenuAction.SaveAsNewItem or ItemMenuAction.Edit), "each acts on one item, so two get neither");
         CollectionAssert.AreEqual(new[] { "Edit", "Rename", "—", "Revert to original", "Save as new item", "—", "Save a copy…", "Open with…", "Reveal in File Explorer", "—", "Delete" },
-            preview.SelectMany(entry => entry.AfterSeparator ? new[] { "—", entry.Label } : [entry.Label]).ToList(), "the preview's ⋯ menu on an edited item (G19)");
+            preview.SelectMany(entry => entry.AfterSeparator ? new[] { "—", entry.Label } : [entry.Label]).ToList(), "the preview's ⋯ menu on an edited item is unchanged (G19)");
         CollectionAssert.AreEqual(new[] { "Edit", "Rename", "—", "Save a copy…", "Open with…", "Reveal in File Explorer", "—", "Delete" },
             ItemMenu.PreviewEntries(TestItems.Sized(3, 100, 100)).SelectMany(entry => entry.AfterSeparator ? new[] { "—", entry.Label } : [entry.Label]).ToList(), "and without the middle group on an unedited one");
         Assert.IsTrue(one.Concat(preview).Where(entry => entry.Action is ItemMenuAction.RevertToOriginal or ItemMenuAction.SaveAsNewItem).All(entry => entry.Gesture is null), "neither has a key");
+    }
+
+    [TestMethod]
+    public void WithNoTagsInTheStashTheMenuHasAddTagsAndNoAddTagSubmenu()
+    {
+        var one = ItemMenu.Entries(TestItems.Many(1), null, hasTags: false);
+        var edited = ItemMenu.Entries([TestItems.Sized(1, 100, 100) with { Edited = true }], null, hasTags: false);
+        var several = ItemMenu.Entries(TestItems.Many(3), null, hasTags: false);
+        var carried = ItemMenu.Entries([TestItems.Sized(1, 100, 100) with { Tags = ["x"] }], null, hasTags: false);
+
+        CollectionAssert.AreEqual(new[] { "Copy", "Preview", "Edit", "Add to Favorites", "Rename", "Add tags…", "Save a copy…", "Open with…", "Reveal in File Explorer", "Delete" }, one.Select(entry => entry.Label).ToList());
+        CollectionAssert.AreEqual(new[] { false, false, false, true, false, false, true, false, false, true }, one.Select(entry => entry.AfterSeparator).ToList());
+        CollectionAssert.AreEqual(new[] { "Copy", "Preview", "Edit", "Add to Favorites", "Rename", "Add tags…", "Save a copy…", "Open with…", "Reveal in File Explorer", "Revert to original", "Save as new item", "Delete" }, edited.Select(entry => entry.Label).ToList());
+        CollectionAssert.AreEqual(new[] { "Copy 3 items", "Add to Favorites", "Add tags…", "Delete 3 items" }, several.Select(entry => entry.Label).ToList());
+        CollectionAssert.AreEqual(new[] { false, true, false, true }, several.Select(entry => entry.AfterSeparator).ToList());
+        Assert.IsFalse(one.Concat(edited).Concat(several).Any(entry => entry.Action is ItemMenuAction.AddTag or ItemMenuAction.RemoveTag), "no empty Add tag ▸ while the stash holds no tag (G17)");
+        Assert.IsTrue(carried.Any(entry => entry.Action == ItemMenuAction.AddTag) && carried.Any(entry => entry.Action == ItemMenuAction.RemoveTag), "an item carrying a tag implies the stash holds one");
     }
 
     [TestMethod]

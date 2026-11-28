@@ -179,8 +179,8 @@ public sealed class TagKeyWindowTests
             shown.Grid.Focus();
             shown.Listing.Select([items[0].Id, items[2].Id], items[0].Id);
             var labels = shown.RightClick(items[0].Id);
-            CollectionAssert.IsSubsetOf(new[] { "Add tags…", "Add tag" }, labels);
-            Assert.AreEqual(labels.IndexOf("Add tags…") + 1, labels.IndexOf("Add tag"), "beside Add tag ▸, which stays");
+            CollectionAssert.Contains(labels, "Add tags…");
+            CollectionAssert.DoesNotContain(labels, "Add tag", "no Add tag ▸ while the stash holds no tag (G17)");
             Assert.AreEqual(new KeyGesture(Key.T, KeyModifiers.Control), shown.MenuEntry("Add tags…").InputGesture);
             // A selection changed while the menu is open does not move what its entries act on.
             shown.Listing.Focus(items[1].Id);
@@ -201,8 +201,8 @@ public sealed class TagKeyWindowTests
 
         TrayDesktop.Run(() =>
         {
-            Assert.AreEqual("Add a tag · Ctrl+T", shown.PreviewTagBox.PlaceholderText);
-            Assert.AreEqual("Type a tag", shown.TagBox.PlaceholderText);
+            Assert.AreEqual("Add tags · Ctrl+T", shown.PreviewTagBox.PlaceholderText);
+            Assert.AreEqual("Add tags · Ctrl+T", shown.TagBox.PlaceholderText);
         });
     }
 }

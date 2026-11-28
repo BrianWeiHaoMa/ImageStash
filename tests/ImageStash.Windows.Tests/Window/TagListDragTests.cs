@@ -27,7 +27,7 @@ public sealed class TagListDragTests
         var items = await shown.OpenStash(shown.Picture("drag one.png"), shown.Picture("drag other.png"));
         await shown.Tag([items[1]], string.Join(' ', Sixty));
         using var pointer = TestMouse.PutBackAfterwards();
-        var list = await OpenList(shown, items[0].Id, "Add tag", entries: 61);
+        var list = await OpenList(shown, items[0].Id, "Add tag", entries: 60);
         var noticesBefore = TrayDesktop.Get(() => shown.Notices.Shown.Count);
 
         var released = await DragTheThumbOverTheEntries(shown, list);
@@ -63,7 +63,7 @@ public sealed class TagListDragTests
         var items = await shown.OpenStash(shown.Picture("strip one.png"), shown.Picture("strip other.png"));
         await shown.Tag([items[1]], string.Join(' ', Sixty));
         using var pointer = TestMouse.PutBackAfterwards();
-        var list = await OpenList(shown, items[0].Id, "Add tag", entries: 61);
+        var list = await OpenList(shown, items[0].Id, "Add tag", entries: 60);
         var scroller = TrayDesktop.Get(() => Scroller(list));
         await CappedWithABar(shown, scroller);
         var (root, bar, thumb) = TrayDesktop.Get(() => Parts(scroller));

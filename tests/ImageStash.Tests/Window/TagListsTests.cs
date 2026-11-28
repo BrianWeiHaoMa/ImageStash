@@ -5,8 +5,8 @@ using ImageStash.Window;
 namespace ImageStash.Tests.Window;
 
 /// <summary>
-/// The item menu's tag lists over a real stash (G17): Add tag ▸ Type a tag… first, then every tag in the store's order,
-/// the commonest first, each marked while every selected item carries it; Remove tag ▸ the tags the selection carries;
+/// The item menu's tag lists over a real stash (G17): Add tag ▸ every tag in the store's order, the commonest first,
+/// each marked while every selected item carries it; Remove tag ▸ the tags the selection carries;
 /// a click on Add tag ▸'s entry adding the tag to every item, or taking it off all once all carry it, decided from the
 /// store and not from the copies the menu opened on, so two clicks give and take; Remove tag ▸'s click taking the tag
 /// off, the list then offering the rest; a tag no item carries gone from the lists and the chips; an item deleted
@@ -16,7 +16,7 @@ namespace ImageStash.Tests.Window;
 public sealed class TagListsTests
 {
     [TestMethod]
-    public void AddTagListsTypeATagFirstThenEveryTagInTheStoresOrderMarkingThoseEveryItemCarries()
+    public void AddTagListsEveryTagInTheStoresOrderMarkingThoseEveryItemCarries()
     {
         TagCount[] counts = [new("five", 5), new("three", 3), new("trio", 3), new("one", 1)];
         var item = TestItems.Sized(1, 100, 100) with { Tags = ["three", "TRIO"] };
@@ -24,13 +24,12 @@ public sealed class TagListsTests
         var entries = TagLists.AddTagEntries(counts, [item]);
         var none = TagLists.AddTagEntries([], [item]);
 
-        CollectionAssert.AreEqual(new[] { "Type a tag…", "five", "three", "trio", "one" }, entries.Select(entry => entry.Label).ToList(), "G17: \"Add tag ▸ lists Type a tag… first, then every existing tag, the commonest first\"");
-        CollectionAssert.AreEqual(new[] { null, "five", "three", "trio", "one" }, entries.Select(entry => entry.Tag).ToList());
-        CollectionAssert.AreEqual(new[] { false, false, true, true, false }, entries.Select(entry => entry.Marked).ToList(), "the two it carries marked, in any spelling; Type a tag… never");
-        CollectionAssert.AreEqual(Enumerable.Repeat(ItemMenuAction.AddTag, 4).Prepend(ItemMenuAction.TypeATag).ToList(), entries.Select(entry => entry.Action).ToList());
-        CollectionAssert.AreEqual(new[] { false, true, false, false, false }, entries.Select(entry => entry.AfterSeparator).ToList(), "a separator between Type a tag… and the tags, and nowhere else");
-        CollectionAssert.AreEqual(new[] { "Type a tag…" }, none.Select(entry => entry.Label).ToList(), "with no tag in the stash, Type a tag… alone");
-        Assert.IsFalse(none[0].AfterSeparator, "no separator, above or below the only entry");
+        CollectionAssert.AreEqual(new[] { "five", "three", "trio", "one" }, entries.Select(entry => entry.Label).ToList(), "G17: Add tag ▸ lists every existing tag, the commonest first, with no Type a tag…");
+        CollectionAssert.AreEqual(new[] { "five", "three", "trio", "one" }, entries.Select(entry => entry.Tag).ToList());
+        CollectionAssert.AreEqual(new[] { false, true, true, false }, entries.Select(entry => entry.Marked).ToList(), "the two it carries marked, in any spelling");
+        CollectionAssert.AreEqual(Enumerable.Repeat(ItemMenuAction.AddTag, 4).ToList(), entries.Select(entry => entry.Action).ToList());
+        CollectionAssert.AreEqual(new[] { false, false, false, false }, entries.Select(entry => entry.AfterSeparator).ToList(), "no leading separator");
+        Assert.IsEmpty(none, "with no tag in the stash, Add tag ▸ has no entries");
     }
 
     [TestMethod]
@@ -43,8 +42,7 @@ public sealed class TagListsTests
 
         var entries = TagLists.AddTagEntries(counts, [first, second, third]);
 
-        CollectionAssert.AreEqual(new[] { false, false, true }, entries.Select(entry => entry.Marked).ToList(), "Type a tag… first and unmarked; carried by two of three is not marked; by all three, marked (G17)");
-        Assert.AreEqual(ItemMenuAction.TypeATag, entries[0].Action);
+        CollectionAssert.AreEqual(new[] { false, true }, entries.Select(entry => entry.Marked).ToList(), "carried by two of three is not marked; by all three, marked (G17)");
         Assert.IsFalse(TagLists.AddTagEntries(counts, []).Single(entry => entry.Tag == "shared").Marked, "no items, no mark");
     }
 
@@ -87,7 +85,7 @@ public sealed class TagListsTests
         Assert.IsFalse(TagLists.AddTagEntries([new("half", 0)], afterTaking).Single(entry => entry.Tag == "half").Marked);
         Assert.IsEmpty((await listed.Stash.Store!.TagCounts()).Value!, "carried by none, the tag ceased to exist (G17)");
         Assert.AreEqual(new TagCount("half", 0), listed.Listing.Chips.Single(), "the chip row holds its inactive place");
-        CollectionAssert.AreEqual(new[] { "Type a tag…" }, TagLists.AddTagEntries((await listed.Stash.Store!.TagCounts()).Value!, afterTaking).Select(entry => entry.Label).ToList(), "so the next opening does not list it");
+        Assert.IsEmpty(TagLists.AddTagEntries((await listed.Stash.Store!.TagCounts()).Value!, afterTaking), "so the next opening does not list it");
         CollectionAssert.AreEqual(new[] { "Tagged 1 item #half", "Removed #half from 3 items" },
             listed.Notices.Shown.Select(notice => notice.Text).ToArray());
         Assert.IsTrue(listed.Notices.Shown.All(listed.Notices.OffersUndo));
@@ -217,17 +215,16 @@ public sealed class TagListsTests
         await listed.Stash.Store!.RemoveTag([item], "tag01");
         var after = TagLists.AddTagEntries((await listed.Stash.Store!.TagCounts()).Value!, await listed.Organising.Present([item]));
 
-        Assert.HasCount(62, before, "Type a tag…, then all sixty-one tags: no cap on the list (G17)");
-        Assert.AreEqual("Type a tag…", before[0].Label, "G17: \"Add tag ▸ lists Type a tag… first\"");
-        Assert.AreEqual("tag60", before[1].Label, "carried by two items, it comes first among the tags");
-        CollectionAssert.AreEqual(sixty.Take(59).Prepend("fresh").Prepend("tag60").Prepend("Type a tag…").ToList(), before.Select(entry => entry.Label).ToList(), "then by spelling");
+        Assert.HasCount(61, before, "all sixty-one tags: no cap on the list (G17)");
+        Assert.AreEqual("tag60", before[0].Label, "carried by two items, it comes first among the tags");
+        CollectionAssert.AreEqual(sixty.Take(59).Prepend("fresh").Prepend("tag60").ToList(), before.Select(entry => entry.Label).ToList(), "then by spelling");
         Assert.IsFalse(before.Single(entry => entry.Tag == "fresh").Marked, "a tag the item does not carry is listed unmarked");
         Assert.IsTrue(before.Where(entry => entry.Tag?.StartsWith("tag") == true).All(entry => entry.Marked));
         Assert.IsFalse(after.Any(entry => entry.Tag == "tag01"), "once no item carries it, the tag is not listed (G17)");
     }
 
     [TestMethod]
-    public async Task UntilTheMenusFirstReadLandsAddTagShowsTypeATagAloneThenEveryTagWithItsCount()
+    public async Task UntilTheMenusFirstReadLandsAddTagStartsEmptyThenListsEveryTagWithItsCount()
     {
         using var listed = await ListedStash.Open();
         var selected = await listed.Stash.Import("selected");
@@ -236,12 +233,12 @@ public sealed class TagListsTests
         await listed.Listing.ShowScope(Scope.All);
         var lists = new ItemMenuTagLists(listed.Listing, listed.Notices, listed.Organising, Listed(listed, selected));
 
-        CollectionAssert.AreEqual(new[] { "Type a tag…" }, lists.AddTag.Select(entry => entry.Label).ToList(), "nothing offered before the read");
+        Assert.IsEmpty(lists.AddTag, "nothing offered before the read");
         Assert.IsTrue(await lists.Read());
 
         CollectionAssert.AreEqual(new (string?, int?, bool)[] { ("mine", 2, true), ("theirs", 1, false) }, Rows(lists.AddTag));
         CollectionAssert.AreEqual(new (string?, int?, bool)[] { ("mine", 2, true) }, Rows(lists.RemoveTag));
-        Assert.AreEqual("mine", lists.AddTag[1].Label, "an entry's words are the tag's alone, as scripts find it; the number is its own");
+        Assert.AreEqual("mine", lists.AddTag[0].Label, "an entry's words are the tag's alone, as scripts find it; the number is its own");
     }
 
     [TestMethod]
@@ -408,5 +405,21 @@ public sealed class TagListsTests
 
         CollectionAssert.AreEqual(new (string?, int?, bool)[] { ("Cat", 1, true), ("dog", 1, false) }, Rows(lists.AddTag), "the spelling the store now holds, in the same place (G17)");
         CollectionAssert.AreEqual(new (string?, int?, bool)[] { ("Cat", 1, true) }, Rows(lists.RemoveTag));
+    }
+
+    [TestMethod]
+    public async Task TakingTheStashsOnlyTagOffItsLastItemInOpenAddTagKeepsThatRowAtZeroForTheNextClick()
+    {
+        using var listed = await ListedStash.Open();
+        var selected = await listed.Stash.Import("selected");
+        await listed.Stash.Store!.AddTag([selected], "solo");
+        var lists = await Opened(listed, selected);
+
+        Assert.IsTrue((await lists.Click(ItemMenuAction.AddTag, "solo")).Succeeded);
+        CollectionAssert.AreEqual(new (string?, int?, bool)[] { ("solo", 0, false) }, Rows(lists.AddTag), "kept at 0 though the stash now holds no tag (G17)");
+        Assert.IsEmpty((await listed.Stash.Store!.TagCounts()).Value!);
+
+        Assert.IsTrue((await lists.Click(ItemMenuAction.AddTag, "solo")).Succeeded);
+        CollectionAssert.AreEqual(new (string?, int?, bool)[] { ("solo", 1, true) }, Rows(lists.AddTag));
     }
 }

@@ -5,9 +5,9 @@ using ImageStash.Window;
 namespace ImageStash.Tests.Window;
 
 /// <summary>
-/// The tile's menu's Add tags… (G17): for one item right after Rename, for several right before Add tag ▸, showing
-/// <c>Ctrl+T</c>, beside Add tag ▸ and its Type a tag…, which stay; the preview's ⋯ menu unchanged (G19). The preview's
-/// empty tag box names the key; the "Tags of …" field's does not.
+/// The tile's menu's Add tags… (G17): for one item right after Rename, for several right before Add tag ▸ (when tags
+/// exist), showing <c>Ctrl+T</c>, with no Type a tag… inside Add tag ▸; the preview's ⋯ menu unchanged (G19). Both
+/// empty tag boxes read "Add tags · Ctrl+T" with the tooltip "A space separates tags".
 /// </summary>
 [TestClass]
 public sealed class AddTagsItemMenuTests
@@ -38,23 +38,23 @@ public sealed class AddTagsItemMenuTests
     }
 
     [TestMethod]
-    public void AddTagStillListsTypeATagFirstAndThePreviewsMenuHasNoAddTags()
+    public void AddTagListsNoTypeATagAndThePreviewsMenuHasNoAddTags()
     {
-        var addTag = TagLists.AddTagEntries([], TestItems.Many(1));
-
-        Assert.AreEqual((ItemMenuAction.TypeATag, "Type a tag…"), (addTag[0].Action, addTag[0].Label));
+        Assert.IsEmpty(TagLists.AddTagEntries([], TestItems.Many(1)), "no Type a tag… inside Add tag ▸ (G17)");
+        var withOne = TagLists.AddTagEntries([new("cat", 1)], TestItems.Many(1));
+        Assert.AreEqual((ItemMenuAction.AddTag, "cat", false), (withOne.Single().Action, withOne.Single().Label, withOne.Single().AfterSeparator));
         Assert.IsFalse(ItemMenu.PreviewEntries(TestItems.Sized(1, 100, 100)).Any(entry => entry.Action == ItemMenuAction.AddTags), "the preview shows its own tag box (G19)");
         Assert.IsFalse(ItemMenu.PreviewEntries(TestItems.Sized(1, 100, 100) with { Edited = true }).Any(entry => entry.Action == ItemMenuAction.AddTags));
     }
 
     [TestMethod]
-    public async Task ThePreviewsEmptyTagBoxNamesTheKeyAndTheTagsOfFieldsDoesNot()
+    public async Task BothEmptyTagBoxesReadAddTagsCtrlT()
     {
         using var listed = await ListedStash.Open();
         ControlThread.Run(() =>
         {
-            Assert.AreEqual("Add a tag · Ctrl+T", new PreviewTags().Field.Placeholder);
-            Assert.AreEqual("Type a tag", new TagFieldOverlay(listed.Listing, listed.Organising, listed.Notices).Field.Placeholder);
+            Assert.AreEqual("Add tags · Ctrl+T", new PreviewTags().Field.Placeholder);
+            Assert.AreEqual("Add tags · Ctrl+T", new TagFieldOverlay(listed.Listing, listed.Organising, listed.Notices).Field.Placeholder);
         });
     }
 }

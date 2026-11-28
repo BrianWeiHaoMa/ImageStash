@@ -17,8 +17,8 @@ namespace ImageStash.Windows.Tests.Window;
 
 /// <summary>
 /// The item menu's tag submenus and the tag field in the stash window laid out by the real desktop platform, off every
-/// display and never activated: Add tag ▸ offering Type a tag… first, then every tag in the stash, read as the menu opens;
-/// Remove tag ▸ offering every tag the selection carries (G17); Type a tag… opening the field inside the window (F4,
+/// display and never activated: Add tag ▸ offering every tag in the stash, read as the menu opens;
+/// Remove tag ▸ offering every tag the selection carries (G17); Add tags… opening the field inside the window (F4,
 /// G2) on the selection's tags with their ×, suggestions from the existing tags only (G17, N6), Enter committing one
 /// tag per word and leaving the field open with its box empty, Esc closing it, focus going back where it was (G19);
 /// the keys inside the field its own (G7), and no paste of its own (N9, R5), the window's <c>Ctrl+V</c> putting the
@@ -45,12 +45,12 @@ public sealed class TagFieldTests
 
         var labels = TrayDesktop.Get(() => shown.RightClick(items[1].Id));
         TrayDesktop.Run(() => shown.Submenu("Add tag"));
-        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Submenu("Add tag").Count == 4));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Submenu("Add tag").Count == 3));
         var offered = TrayDesktop.Get(() => shown.Submenu("Add tag"));
-        await ClickTypeATag(shown);
+        await ClickAddTags(shown);
 
         CollectionAssert.AreEqual(new[] { "Copy 2 items", "Add to Favorites", "Add tags…", "Add tag", "Delete 2 items" }, labels, "nothing to take off, so no Remove tag ▸ (G17)");
-        CollectionAssert.AreEqual(new[] { "Type a tag…", "dog", "reaction", "Scream" }, offered, "Type a tag… first, then the stash's tags, not the selection's (G17)");
+        CollectionAssert.AreEqual(new[] { "dog", "reaction", "Scream" }, offered, "the stash's tags, not the selection's, with no Type a tag… (G17)");
         TrayDesktop.Run(() =>
         {
             Assert.AreSame(shown.Window, TopLevel.GetTopLevel(shown.TagBox), "the field is inside the stash window, not a window of its own (F4)");
@@ -576,13 +576,13 @@ public sealed class TagFieldTests
             shown.RightClick(opened[0]);
             shown.Submenu("Add tag");
         });
-        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Submenu("Add tag").Count == 9));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Submenu("Add tag").Count == 8));
         var every = TrayDesktop.Get(() => shown.Submenu("Add tag"));
         TrayDesktop.Run(() => shown.ClickSubmenuEntry("Add tag", "c"));
         await ShownWindow.Eventually(() => opened.All(id => shown.TagsOf(id).Contains("c")));
         TrayDesktop.Run(shown.CloseMenu);
 
-        CollectionAssert.AreEqual(new[] { "Type a tag…", "a", "b", "c", "d", "e", "f", "g", "h" }, every, "Type a tag… first, then every tag in the stash, by count then spelling (G17)");
+        CollectionAssert.AreEqual(new[] { "a", "b", "c", "d", "e", "f", "g", "h" }, every, "every tag in the stash, by count then spelling, with no Type a tag… (G17)");
         Assert.AreEqual(1, shown.TagsOf(opened[0]).Count(tag => tag == "c"), "an item already carrying it carries it once");
 
         await shown.Listing.Store!.RemoveTag(items, "a");
@@ -592,11 +592,11 @@ public sealed class TagFieldTests
             shown.RightClick(opened[0]);
             shown.Submenu("Add tag");
         });
-        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Submenu("Add tag").Count == 8 && !shown.Submenu("Add tag").Contains("a")));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Submenu("Add tag").Count == 7 && !shown.Submenu("Add tag").Contains("a")));
         var after = TrayDesktop.Get(() => shown.Submenu("Add tag"));
         TrayDesktop.Run(shown.CloseMenu);
 
-        CollectionAssert.AreEqual(new[] { "Type a tag…", "c", "b", "d", "e", "f", "g", "h" }, after, "a tag no item carries is not offered, and the counts are read anew (G17)");
+        CollectionAssert.AreEqual(new[] { "c", "b", "d", "e", "f", "g", "h" }, after, "a tag no item carries is not offered, and the counts are read anew (G17)");
         Assert.AreEqual(0, shown.Uses());
     }
 
@@ -746,7 +746,7 @@ public sealed class TagFieldTests
             shown.Listing.Select(items.Select(item => item.Id), a.Id);
             shown.RightClick(a.Id);
         });
-        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Submenu("Add tag").Count == 14));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Submenu("Add tag").Count == 13));
         var every = TrayDesktop.Get(() => shown.Submenu("Add tag"));
         var removable = TrayDesktop.Get(() => shown.Submenu("Remove tag"));
         TrayDesktop.Run(() =>
@@ -768,7 +768,7 @@ public sealed class TagFieldTests
         var suggested = TrayDesktop.Get(() => shown.TagField.Field.Suggestions.ToList());
         TrayDesktop.Run(() => ShownWindow.Press(shown.TagBox, Key.Escape));
 
-        CollectionAssert.AreEqual(many.Prepend("reaction").Prepend("Type a tag…").ToList(), every, "Add tag ▸ offers Type a tag…, then every tag in the stash, reaction on three items first (G17)");
+        CollectionAssert.AreEqual(many.Prepend("reaction").ToList(), every, "Add tag ▸ offers every tag in the stash, reaction on three items first (G17)");
         CollectionAssert.Contains(removable, "reaction", "Remove tag ▸ offers it (G17)");
         Assert.IsEmpty(suggested, "with no item carrying it, the tag is gone from the suggestions (G17)");
         Assert.IsTrue(items.All(item => !shown.TagsOf(item.Id).Contains("reaction")));
@@ -899,8 +899,7 @@ public sealed class TagFieldTests
             TrayDesktop.Run(() =>
             {
                 shown.RightClick(old.Id);
-                shown.Submenu("Add tag");
-                shown.ClickSubmenuEntry("Add tag", "Type a tag…");
+                shown.ClickMenuEntry("Add tags…");
                 shown.CloseMenu();
             });
             await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.TagField.IsVisible && shown.TagBox.IsFocused));
@@ -945,22 +944,18 @@ public sealed class TagFieldTests
         return control.TranslatePoint(default, scroller) is { } top && top.Y >= 0 && top.Y + control.Bounds.Height <= scroller.Viewport.Height + 0.5;
     }
 
-    /// <summary>Right-clicks the tile, chooses Add tag ▸ Type a tag…, and waits for the field to open with focus in its box.</summary>
+    /// <summary>Right-clicks the tile, chooses Add tags…, and waits for the field to open with focus in its box.</summary>
     private static async Task OpenField(ShownWindow shown, long id)
     {
-        TrayDesktop.Run(() =>
-        {
-            shown.RightClick(id);
-            shown.Submenu("Add tag");
-        });
-        await ClickTypeATag(shown);
+        TrayDesktop.Run(() => shown.RightClick(id));
+        await ClickAddTags(shown);
     }
 
-    private static async Task ClickTypeATag(ShownWindow shown)
+    private static async Task ClickAddTags(ShownWindow shown)
     {
         TrayDesktop.Run(() =>
         {
-            shown.ClickSubmenuEntry("Add tag", "Type a tag…");
+            shown.ClickMenuEntry("Add tags…");
             shown.CloseMenu();
         });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.TagField.IsVisible && shown.TagBox.IsFocused));
