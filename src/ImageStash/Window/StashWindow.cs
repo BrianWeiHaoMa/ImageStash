@@ -123,7 +123,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
             grid.InvalidateVisual();
         };
         scroller = WindowLayout.GridScroller(grid);
-        var dropTarget = new DropTarget(this, drops, import, () => DragInProgress, () => listing.LitTags);
+        var dropTarget = new DropTarget(this, drops, import, () => DragInProgress, () => listing.ImportTags);
         tagField = new TagFieldOverlay(listing, organising, notices, heldKeys, paste);
         preview = new Preview(listing, handoff, organising, deletion, renaming, editing, itemMenu, notices, notices.Clock, pasteTarget, DialogShown, grid, heldKeys, paste);
         keys = new PendingQueryKeys(listing, grid.ReadNavigationLayout, editing, HandleMovementOutsideGrid,
@@ -137,7 +137,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         footerHints = new FooterHints(listing, pasteTarget, handoff, notices.Clock);
         // The empty stash's rows run the acts its keys, the + menu and the tray menu run (G2, G12 to G15).
         var waysIn = new WaysInActs(() => _ = paste.Paste(), () => ScreenshotRequested?.Invoke(), () => RecordRequested?.Invoke(), () => StashClipboardImageRequested?.Invoke(), ImportFiles);
-        status = new WindowStatus(listing, notices, settings, footerHints, scroller, () => preview.IsOpen || editing.IsOpen, () => search.Text = "", waysIn,
+        status = new WindowStatus(listing, notices, settings, footerHints, scroller, () => preview.IsOpen || editing.IsOpen, clearSearch: null, waysIn,
             quietWindows.AnimationEffectsShown);
         // A row's height bounds how tall the notices over the grid may stand, whether or not the rows' bounds change.
         ThumbnailSizing.Changed += status.GridRoom.Follow;
@@ -584,35 +584,28 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         return true;
     }
 
-    /// <summary>Esc closes an open tag list, cancels a tag edit, dismisses the preview, clears search or hides the flyout, in that order (G2, G17).</summary>
+    /// <summary>Esc closes an open tag list, cancels a tag edit, dismisses the preview, clears search or hides the flyout, in that order (G2, G5, G17).</summary>
     private void Escape()
     {
         var openLists = OpenTagLists();
-        if (openLists.Count == 0 && TagFieldTakingKeys is { } field)
-        {
-            field.CancelAsEscape();
-            return;
-        }
-
-        switch (Summon.OnEscape(search.Text ?? "", chrome.Pinned, preview.IsOpen, openLists.Count > 0))
-        {
-            case EscapeAction.ClosePicker:
+        var field = TagFieldTakingKeys;
+        _ = Summon.RunEscape(
+            listing,
+            chrome.Pinned,
+            preview.IsOpen,
+            openLists.Count > 0,
+            () =>
+            {
                 foreach (var list in openLists)
                 {
                     list.Close();
                 }
-
-                break;
-            case EscapeAction.ClosePreview:
-                preview.Dismiss();
-                break;
-            case EscapeAction.ClearSearch:
-                search.Text = "";
-                break;
-            case EscapeAction.Hide:
-                activation.HideWindow();
-                break;
-        }
+            },
+            preview.Dismiss,
+            () => activation.HideWindow(),
+            field is not null,
+            field is not null ? field.CancelAsEscape : null,
+            search.Text ?? "");
     }
 
     /// <summary>The window's tag lists open now: the chip row's, or a tag field's in the overlay or the preview (G4, G17).</summary>

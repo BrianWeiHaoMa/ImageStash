@@ -41,7 +41,7 @@ public sealed class ClipboardPaste(Listing listing, Notices notices, Import impo
 
         // Taken at the act, as Ctrl+O takes the tags before its dialog: a batch queued behind another keeps them, and its end
         // asks whether the person moved on since this act (G11, G12, F12).
-        var litTags = listing.LitTags;
+        var litTags = listing.ImportTags;
         var began = ImportBegan.In(listing);
         var at = clock.GetLocalNow();
         var read = await ReadOnce();

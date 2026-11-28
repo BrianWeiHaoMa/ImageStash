@@ -12,10 +12,11 @@ namespace ImageStash.Window;
 /// </summary>
 public sealed record SummonAnchor(PixelPoint? Pointer, PixelRect? Caret = null, PixelRect? FrontWindow = null);
 
-/// <summary>What Esc does: an open tag list closes first, then the preview, then the search clears, then the flyout hides (G2).</summary>
+/// <summary>What Esc does: an open tag list closes first, then a tag field cancels, then the preview closes, then the search clears, then the flyout hides (G2, G5, G17).</summary>
 public enum EscapeAction
 {
     ClosePicker,
+    CancelTagField,
     ClosePreview,
     ClearSearch,
     Hide,
@@ -300,13 +301,53 @@ public static class Summon
     public static bool HideClosesPreview(bool pinnedAfter, bool capturePutsBack, bool editOpen, bool fieldHoldsTypedText) =>
         !pinnedAfter && !capturePutsBack && !editOpen && !fieldHoldsTypedText;
 
-    /// <summary>Esc closes an open tag list and nothing else, else the preview, else clears the search, else hides the flyout; pinned, it goes no further (G2).</summary>
-    public static EscapeAction OnEscape(string searchText, bool pinned, bool previewOpen, bool pickerOpen = false) =>
+    /// <summary>Esc closes an open tag list and nothing else, else the preview, else clears the search or Untagged, else hides the flyout; pinned, it goes no further (G2, G5).</summary>
+    public static EscapeAction OnEscape(string searchText, bool pinned, bool previewOpen, bool pickerOpen = false, bool untaggedOnly = false) =>
         pickerOpen ? EscapeAction.ClosePicker
         : previewOpen ? EscapeAction.ClosePreview
-        : searchText.Length > 0 ? EscapeAction.ClearSearch
+        : Listing.HasClearableSearch(searchText, untaggedOnly) ? EscapeAction.ClearSearch
         : pinned ? EscapeAction.Nothing
         : EscapeAction.Hide;
+
+    /// <summary>
+    /// Runs Esc's one rule in order (G2, G5, G17): closes open tag lists, else cancels a tag field taking keys, else
+    /// dismisses the preview, else clears the search and Untagged together, else hides the flyout; pinned, it goes no
+    /// further. Returns the action taken and the listing work it started, if any.
+    /// </summary>
+    public static (EscapeAction Action, Task Work) RunEscape(
+        Listing listing,
+        bool pinned,
+        bool previewOpen,
+        bool pickerOpen,
+        Action closePickers,
+        Action closePreview,
+        Action hideWindow,
+        bool tagFieldTakingKeys = false,
+        Action? cancelTagField = null,
+        string? searchText = null)
+    {
+        if (!pickerOpen && tagFieldTakingKeys && cancelTagField is not null)
+        {
+            cancelTagField();
+            return (EscapeAction.CancelTagField, Task.CompletedTask);
+        }
+
+        var action = OnEscape(searchText ?? listing.Query, pinned, previewOpen, pickerOpen, listing.UntaggedOnly);
+        return action switch
+        {
+            EscapeAction.ClosePicker => Run(action, closePickers),
+            EscapeAction.ClosePreview => Run(action, closePreview),
+            EscapeAction.ClearSearch => (action, listing.ClearSearch()),
+            EscapeAction.Hide => Run(action, hideWindow),
+            _ => (action, Task.CompletedTask),
+        };
+    }
+
+    private static (EscapeAction Action, Task Work) Run(EscapeAction action, Action act)
+    {
+        act();
+        return (action, Task.CompletedTask);
+    }
 
     private static Display Primary(IReadOnlyList<Display> displays) => displays.FirstOrDefault(d => d.IsPrimary) ?? displays[0];
 

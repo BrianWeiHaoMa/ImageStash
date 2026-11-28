@@ -136,6 +136,24 @@ public sealed class SummonTests
     }
 
     [TestMethod]
+    public async Task EscTurnsUntaggedOffBeforeHidingTheFlyoutAndTheNextEscHidesIt()
+    {
+        using var shown = ShownWindow.Open();
+        var items = await shown.OpenStash(shown.Picture("untagged esc one.png"), shown.Picture("untagged esc two.png"));
+        await shown.Listing.Store!.AddTag([items[0]], "reaction");
+        await TrayDesktop.Get(() => shown.Listing.ShowScope(Scope.All));
+        await TrayDesktop.Get(() => shown.Listing.SetUntaggedOnly(true));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.UntaggedOnly && shown.Listing.Items.Count == 1));
+
+        TrayDesktop.Run(() => ShownWindow.Press(shown.Search, Avalonia.Input.Key.Escape));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && !shown.Listing.UntaggedOnly && shown.Listing.Items.Count == 2));
+        TrayDesktop.Run(() => Assert.IsTrue(shown.Window.IsVisible, "first Esc turns Untagged off without hiding the flyout (G2, G5)"));
+
+        TrayDesktop.Run(() => ShownWindow.Press(shown.Search, Avalonia.Input.Key.Escape));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => !shown.Window.IsVisible));
+    }
+
+    [TestMethod]
     public async Task TheShortcutHidesTheFlyoutClosingItsPreviewAndAgainShowsItAtThePointerWithTheBoxFocusedOnTheSelectionLeft()
     {
         using var shown = ShownWindow.Open();

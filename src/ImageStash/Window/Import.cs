@@ -150,7 +150,7 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
     public Task<IReadOnlyList<ImportedFile>> Drop(DropContents contents)
     {
         using var acting = UserAct.Begin(DropAct);
-        var litTags = listing.LitTags;
+        var litTags = listing.ImportTags;
         var began = ImportBegan.In(listing);
         var subject = contents.Items.Count > 0 ? Describe(contents.Items) : contents.OnlyLink ? "the link" : "what was dropped";
         var refused = Refusal(subject);
@@ -180,7 +180,7 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
     public async Task<IReadOnlyList<ImportedFile>> Pick(Func<string, Task<IReadOnlyList<string>?>> pick, Action<bool> dialogUp)
     {
         using var acting = UserAct.Begin(PickAct);
-        var litTags = listing.LitTags;
+        var litTags = listing.ImportTags;
         if (Refusal("the files to import") is { } refused)
         {
             notices.Raise(refused);

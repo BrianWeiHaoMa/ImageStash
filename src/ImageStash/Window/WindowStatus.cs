@@ -33,10 +33,11 @@ public sealed class WindowStatus
 
     /// <summary>
     /// For the window listing <paramref name="listing"/> in <paramref name="scroller"/>, which <paramref name="covered"/>
-    /// says the preview or the editor covers, whose search <paramref name="clearSearch"/> clears, and whose empty stash's
-    /// rows run <paramref name="waysIn"/>; its notices move only while it shows and <paramref name="animationEffectsShown"/> (F10).
+    /// says the preview or the editor covers, whose search <paramref name="clearSearch"/> clears (defaulting to
+    /// <see cref="Listing.ClearSearch"/>), and whose empty stash's rows run <paramref name="waysIn"/>; its notices move
+    /// only while it shows and <paramref name="animationEffectsShown"/> (F10).
     /// </summary>
-    public WindowStatus(Listing listing, Notices notices, SettingsKeeper settings, FooterHints footerHints, ScrollViewer scroller, Func<bool> covered, Action clearSearch, WaysInActs waysIn,
+    public WindowStatus(Listing listing, Notices notices, SettingsKeeper settings, FooterHints footerHints, ScrollViewer scroller, Func<bool> covered, Action? clearSearch, WaysInActs waysIn,
         Func<bool> animationEffectsShown)
     {
         this.listing = listing;
@@ -45,7 +46,7 @@ public sealed class WindowStatus
         this.footerHints = footerHints;
         this.scroller = scroller;
         this.covered = covered;
-        this.clearSearch = clearSearch;
+        this.clearSearch = clearSearch ?? (() => _ = listing.ClearSearch());
         this.waysIn = waysIn;
         stashState = new ContentControl { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(20) };
         noticeStack = new NoticeStack(notices, notice => NoticeCard.For(notice, notices), () => showing && animationEffectsShown(), inWindow: true);

@@ -530,5 +530,8 @@ public sealed class SummonTests
         Assert.AreEqual(EscapeAction.ClearSearch, Summon.OnEscape(" ", pinned: true, previewOpen: false));
         Assert.AreEqual(EscapeAction.Hide, Summon.OnEscape("", pinned: false, previewOpen: false));
         Assert.AreEqual(EscapeAction.Nothing, Summon.OnEscape("", pinned: true, previewOpen: false));
+        Assert.AreEqual(EscapeAction.ClearSearch, Summon.OnEscape("", pinned: false, previewOpen: false, untaggedOnly: true), "Untagged on with empty box clears before hiding (G2, G5)");
+        Assert.AreEqual(EscapeAction.ClearSearch, Summon.OnEscape("", pinned: true, previewOpen: false, untaggedOnly: true), "pinned with Untagged on still clears");
+        Assert.AreEqual(EscapeAction.ClosePreview, Summon.OnEscape("", pinned: false, previewOpen: true, untaggedOnly: true), "preview still closes first");
     }
 }

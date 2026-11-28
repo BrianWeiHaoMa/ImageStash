@@ -22,11 +22,44 @@ public sealed partial class Listing
     /// <summary>Whether the listing is a search's: the search box has words, or Untagged is on (G4, G5).</summary>
     public bool ShowingSearch => IsSearchOrUntagged(Query, UntaggedOnly);
 
+    /// <summary>Whether there is a search to clear: any text in the box (spaces included) or Untagged on (G2, G5).</summary>
+    public static bool HasClearableSearch(string searchText, bool untaggedOnly) =>
+        searchText.Length > 0 || untaggedOnly;
+
+    /// <summary>
+    /// The tags an import, drop, paste or drop card gives new items (G5, G11): the lit chips' tags, or none while
+    /// Untagged is on so new pictures come in untagged and nothing says anything about tags.
+    /// </summary>
+    public IReadOnlyList<string> ImportTags => UntaggedOnly ? [] : LitTags;
+
     /// <summary>Turns the Untagged filter on or off, counting the change at once as the person's (G5, G8, G12).</summary>
     public Task SetUntaggedOnly(bool on) => SetUntaggedOnly(on, input: null);
 
     /// <summary>Toggles the Untagged filter on or off (G5).</summary>
     public Task ToggleUntagged() => SetUntaggedOnly(!UntaggedOnly, input: null);
+
+    /// <summary>
+    /// Clears the search box's words and turns Untagged off together (G2, G5): the one operation Esc's clear and the
+    /// no-match state's Clear call, counting as the person's change and returning to the chosen scope.
+    /// </summary>
+    public Task ClearSearch()
+    {
+        using var acting = UserAct.Begin(SearchAct);
+        lock (gate)
+        {
+            if (!HasClearableSearch())
+            {
+                return Task.CompletedTask;
+            }
+
+            ClearSearchState();
+            order.Tags.Edited();
+        }
+
+        CountChange(true);
+        QueryChangedByWindow?.Invoke();
+        return Load(keepSelection: false, showPendingQuery: true);
+    }
 
     internal Task SetUntaggedOnly(bool on, long? input)
     {
@@ -45,6 +78,15 @@ public sealed partial class Listing
         CountChange(true, input);
         return Load(keepSelection: false, showPendingQuery: true, selectionAt: input);
     }
+
+    /// <summary>The one place that clears both query words and Untagged together (G1, G2, G4, G5, G12).</summary>
+    private void ClearSearchState()
+    {
+        Query = "";
+        UntaggedOnly = false;
+    }
+
+    private bool HasClearableSearch() => HasClearableSearch(Query, UntaggedOnly);
 
     private static bool IsSearchOrUntagged(string query, bool untaggedOnly) =>
         ItemSearch.IsSearch(query) || untaggedOnly;

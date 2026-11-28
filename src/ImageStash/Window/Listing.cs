@@ -378,8 +378,12 @@ public sealed partial class Listing
 
     private void SetScope(Scope scope, bool byPerson, bool keepSearch = false)
     {
-        var changesView = Query.Length > 0 || Scope != scope;
-        Query = keepSearch ? Query : "";
+        var changesView = (!keepSearch && HasClearableSearch()) || Scope != scope;
+        if (!keepSearch)
+        {
+            ClearSearchState();
+        }
+
         Scope = scope;
         resetPending = false;
         if (ListingOrder.Holds(scope))

@@ -39,15 +39,15 @@ public sealed partial class Listing
     }
 
     /// <summary>
-    /// A scope's chip or its key, the person's choice (G4): while a search has words and starts in the scope, another
-    /// scope keeps the words and lists that scope's matches first; the scope already lit, or a search looking in the
-    /// whole stash, clears the search and shows the scope (<see cref="ShowScope(Scope, bool)"/>).
+    /// A scope's chip or its key, the person's choice (G4, G5): while a search or Untagged is active and starts in the
+    /// scope, another scope keeps it and lists that scope's matches first; the scope already lit, or a search looking in
+    /// the whole stash, clears the search and Untagged and shows the scope (<see cref="ShowScope(Scope, bool)"/>).
     /// </summary>
     public Task ChooseScope(Scope scope) => ChooseScope(scope, input: null);
 
     internal Task ChooseScope(Scope scope, long? input)
     {
-        if (!IsSearch || !SearchStartsInScope || scope == Scope)
+        if (!ShowingSearch || !SearchStartsInScope || scope == Scope)
         {
             return ShowScope(scope, byPerson: true, input);
         }
@@ -64,17 +64,17 @@ public sealed partial class Listing
     }
 
     /// <summary>
-    /// Settings changed where a search looks (G32): a search showing is listed again at once under the choice in effect,
-    /// its order, where the matches from elsewhere begin, its lit chip and its chips, a row a chip's use holds keeping its
-    /// places; the selection kept where it is still listed, as the window left it (G1); with no search, nothing shown
-    /// depends on it.
+    /// Settings changed where a search looks (G32): a search or Untagged filter showing is listed again at once under the
+    /// choice in effect, its order, where the matches from elsewhere begin, its lit chip and its chips, a row a chip's use
+    /// holds keeping its places; the selection kept where it is still listed, as the window left it (G1); with no search
+    /// and Untagged off, nothing shown depends on it.
     /// </summary>
     public Task SearchLooksInChanged()
     {
         using var acting = UserAct.Begin(SearchAct);
         lock (gate)
         {
-            if (!IsSearch)
+            if (!ShowingSearch)
             {
                 return Task.CompletedTask;
             }
