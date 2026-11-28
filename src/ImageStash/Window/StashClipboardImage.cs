@@ -7,7 +7,7 @@ namespace ImageStash.Window;
 /// <summary>
 /// Stash clipboard image (G13), the clipboard's third and last reader (N9, R5): without opening a window, the clipboard
 /// read once per act, image-only through the seam, so files on it do not count, and its image saved as one still PNG
-/// item named like a screenshot at the moment of the act (F12, F3), through the one home of a picture's steps and the
+/// item named <c>Pasted …</c> at the moment of the act (F12, F3), through the one home of a picture's steps and the
 /// import commit, so a kill leaves it absent or complete (G28); then the capture notification above the tray. The item
 /// gets no tag and records no use, and the window's scope, query and selection are left as the listing's refresh keeps
 /// them (G10, G11). No image, an unreadable picture, and a stash still opening or that did not open, which is refused
@@ -73,7 +73,7 @@ public sealed class StashClipboardImage(Listing listing, Notices notifications, 
             return;
         }
 
-        var saved = await pictures.Save(listing.Store!, new PastedPicture(AutoName.Screenshot(at), image.Png, image.Frame), tags: [], byCapture: true);
+        var saved = await pictures.Save(listing.Store!, new PastedPicture(AutoName.Pasted(at), image.Png, image.Frame), tags: [], ArrivalKind.StashClipboardImage);
         // After any outcome: a row committed before a later step failed is listed or not as Store recorded it.
         await listing.Refresh();
         switch (saved)

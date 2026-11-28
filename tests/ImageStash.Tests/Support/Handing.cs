@@ -70,7 +70,8 @@ public sealed class Handing : IDisposable
         await handing.Listing.StashOpened(handing.Stash.Store!);
         if (fixtures.Length > 0)
         {
-            var results = await handing.Import.Drop(new DropContents(fixtures.Select(MediaFixtures.Path).Select(File).ToList(), false, false, []));
+            var paths = fixtures.Select(MediaFixtures.Path).ToList();
+            var results = await handing.Import.Pick(_ => Task.FromResult<IReadOnlyList<string>?>(paths), _ => { });
             Assert.IsTrue(results.All(file => file.Result == ImportResultKind.Added), $"{Import.NoticeWords(results)}");
             handing.Items = results.Select(file => file.Item!).ToList();
         }

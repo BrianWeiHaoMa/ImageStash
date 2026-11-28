@@ -59,15 +59,29 @@ public sealed class ListedStash : IDisposable
         Import.FollowScopeChoices(SelectionKeys);
         // As the window: an import's result, at its end or its Show, closes the preview unless an edit covers it (G12, G26).
         Import.Finishing += () => PreviewOpen &= Editing.IsOpen;
-        // As the window: a batch shown selected takes focus to the grid from the box or the grid alone (G12, G7).
-        Import.BatchShown += () =>
+        // As the window: a batch shown selected moves focus to the grid or opens a pasted image's name in edit (G12, G13, G7).
+        Import.BatchShown += end =>
         {
             var place = StashKeys.PlaceOf(FocusedAt == KeyPlace.SearchBox, FocusedAt == KeyPlace.Field, PreviewOpen, onPreviewButton: false, Editing.IsOpen);
-            if (ImportEnd.TakesFocusFrom(place))
-            {
-                FocusedAt = KeyPlace.Grid;
-                GridFocusRequests++;
-            }
+            ImportEnd.ApplyBatchShown(end, place,
+                () =>
+                {
+                    FocusedAt = KeyPlace.Grid;
+                    GridFocusRequests++;
+                },
+                item =>
+                {
+                    if (RenamePastedImage is { } open)
+                    {
+                        open(item);
+                    }
+                    else
+                    {
+                        PreviewItem = item;
+                        PreviewOpen = true;
+                        FocusedAt = KeyPlace.PreviewName;
+                    }
+                });
         };
         OpenWith = new OpenWith(Listing, Notifications, Editing, Dialogs, OpenWithClock, action => action());
         ItemMenu = new ItemMenu(Listing, Notices, Handoff, Organising, Deletion, Editing, OpenWith, Dialogs, saveACopyRetry ?? TestStash.ShortRetry);
@@ -360,6 +374,9 @@ public sealed class ListedStash : IDisposable
 
     /// <summary>How often the window was asked to move focus to the grid, as Tab would (G12).</summary>
     public int GridFocusRequests { get; private set; }
+
+    /// <summary>Opens a real preview with the pasted image's name in edit when attached (<see cref="PreviewRunHost"/>).</summary>
+    public Action<StashItem>? RenamePastedImage { get; set; }
 
     /// <summary>
     /// A key pressed at <paramref name="place"/> as the window takes it: routed by <see cref="StashKeys.Route"/>, held to

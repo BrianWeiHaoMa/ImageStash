@@ -47,7 +47,7 @@ public sealed class ClipboardPasteTests
         });
         await Eventually(() => TrayDesktop.Get(() => shown.Listing.Items.Count == 2 && shown.Import.Busy is null));
 
-        var name = AutoName.Screenshot(shown.Notices.Clock.GetLocalNow());
+        var name = AutoName.Pasted(shown.Notices.Clock.GetLocalNow());
         TrayDesktop.Run(() =>
         {
             var pasted = shown.Listing.Items[0];
@@ -79,6 +79,11 @@ public sealed class ClipboardPasteTests
 
         TrayDesktop.Run(() =>
         {
+            if (shown.Preview.IsOpen)
+            {
+                shown.Preview.Close();
+            }
+
             shown.RightClick(item.Id);
             shown.ClickMenuEntry("Add tags…");
             shown.CloseMenu();
@@ -123,7 +128,9 @@ public sealed class ClipboardPasteTests
 
         TrayDesktop.Run(() =>
         {
-            Assert.IsFalse(shown.Preview.IsOpen, "an import's end closes the preview, so All shows the new item (G12)");
+            Assert.IsTrue(shown.Preview.IsOpen, "pasting a picture opens the preview on the pasted item with its name in edit (G13)");
+            Assert.AreEqual(shown.Listing.Items[0].Id, shown.Preview.Item?.Id);
+            Assert.IsTrue(shown.Preview.EditingName);
             CollectionAssert.AreEqual(new[] { shown.Listing.Items[0].Id }, shown.Listing.Selection.ToList());
             Assert.AreNotEqual(item.Id, shown.Listing.Items[0].Id);
         });
@@ -244,7 +251,7 @@ public sealed class ClipboardPasteTests
 
         CollectionAssert.AreEqual(new[] { "Import files… Ctrl+O", "Paste image Ctrl+V", $"Take a screenshot {new KeyGesture(Key.PrintScreen, KeyModifiers.Control)}", $"Record a clip {new KeyGesture(Key.PrintScreen, KeyModifiers.Control | KeyModifiers.Shift)}" }, entries,
             "the ways in, the captures' shortcuts as the settings read them, and nothing that does not work (R10)");
-        TrayDesktop.Run(() => Assert.AreEqual(AutoName.Screenshot(shown.Notices.Clock.GetLocalNow()), shown.Listing.Items.Single().Name));
+        TrayDesktop.Run(() => Assert.AreEqual(AutoName.Pasted(shown.Notices.Clock.GetLocalNow()), shown.Listing.Items.Single().Name));
     }
 
     [TestMethod]
@@ -318,13 +325,15 @@ public sealed class ClipboardPasteTests
         using var shown = Open();
         await shown.OpenStash();
         await PasteFrom(shown, () => shown.Search, 1);
+        TrayDesktop.Run(shown.Preview.Close);
         // The grid takes the empty stash's place once the window has laid out its first item.
         await Eventually(() => TrayDesktop.Get(() => shown.Window.GetVisualDescendants().OfType<ThumbnailGrid>().Any()));
         await PasteFrom(shown, () => shown.Grid, 2);
+        TrayDesktop.Run(shown.Preview.Close);
         TrayDesktop.Run(() => shown.AddMenu().Single(entry => (string)entry.Header! == "Paste image").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)));
         await Eventually(() => TrayDesktop.Get(() => shown.Listing.Items.Count == 3 && shown.Import.Busy is null));
 
-        var name = AutoName.Screenshot(shown.Notices.Clock.GetLocalNow());
+        var name = AutoName.Pasted(shown.Notices.Clock.GetLocalNow());
         var items = TrayDesktop.Get(() => shown.Listing.Items.ToList());
         CollectionAssert.AreEqual(new[] { $"{name} 3.png", $"{name} 2.png", $"{name}.png" }, items.Select(item => item.FileName).ToList(),
             "newest first, each named like a screenshot at its paste, a later one in the same second taking \" 2\" on its file (F12, G12)");
@@ -366,7 +375,7 @@ public sealed class ClipboardPasteTests
         await PasteFrom(shown, () => shown.Search, 2);
 
         var pasted = TrayDesktop.Get(() => shown.Listing.Items[0]);
-        Assert.AreEqual(AutoName.Screenshot(shown.Notices.Clock.GetLocalNow()), pasted.Name);
+        Assert.AreEqual(AutoName.Pasted(shown.Notices.Clock.GetLocalNow()), pasted.Name);
         CollectionAssert.AreEqual(new[] { "reaction" }, shown.TagsOf(pasted.Id), "the tag lit at the paste (G11)");
     }
 

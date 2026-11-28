@@ -8,11 +8,12 @@ namespace ImageStash.Tests.Window;
 
 /// <summary>
 /// Paste image and <c>Ctrl+V</c> over a real stash, the clipboard preset (G13): its files imported as a drop's would be
-/// (G12, N4); else its picture one still PNG item named like a screenshot in local time (F12, F3), saved even when equal
-/// to an item, with G13's sentence and Undo; else, from the search box, its words into the box; else a notice for nothing
-/// and a refusal for a link (N2); the tag lit at the paste (G11); the clipboard read once per paste and, but for the
-/// box's, never while the stash cannot take it (N9, G35); a held clipboard
-/// and an unreadable picture named (E3, G35); an import's end announced only when the paste imported (G12).
+/// (G12, N4); else its picture one still PNG item named <c>Pasted …</c> in local time (F12, F3), listed in Recent until
+/// used (G4), saved even when equal to an item, with G13's sentence and Undo, and its name opened in edit where focus
+/// would move to the grid (G13, G17); else, from the search box, its words into the box; else a notice for nothing and
+/// a refusal for a link (N2); the tag lit at the paste (G11); the clipboard read once per paste and, but for the box's,
+/// never while the stash cannot take it (N9, G35); a held clipboard and an unreadable picture named (E3, G35); an
+/// import's end announced only when the paste imported (G12).
 /// </summary>
 [TestClass]
 public sealed class ClipboardPasteTests
@@ -20,7 +21,7 @@ public sealed class ClipboardPasteTests
     private const string StillOnly = "A pasted picture is always a still; to add an animated one, drag its file in.";
 
     [TestMethod]
-    public async Task APastedPngIsOneItemNamedLikeAScreenshotInLocalTimeKeepingTheClipboardsBytes()
+    public async Task APastedPngIsOneItemNamedPastedInLocalTimeKeepingTheClipboardsBytes()
     {
         using var pasting = await ListedStash.Open(SetClock.Ahead);
         var older = await pasting.Stash.Import("older");
@@ -31,8 +32,8 @@ public sealed class ClipboardPasteTests
         await pasting.Paste.Paste();
 
         var item = (await pasting.Stash.All()).Single(each => each.Id != older.Id);
-        Assert.AreEqual("Screenshot 2026-10-16 17.30.00", item.Name, "12:00 UTC in local time, no extension in the name (F12)");
-        Assert.AreEqual("Screenshot 2026-10-16 17.30.00.png", item.FileName);
+        Assert.AreEqual("Pasted 2026-10-16 17.30.00", item.Name, "12:00 UTC in local time, no extension in the name (F12)");
+        Assert.AreEqual("Pasted 2026-10-16 17.30.00.png", item.FileName);
         CollectionAssert.AreEqual(png, File.ReadAllBytes(item.FilePath), "a PNG's bytes as they are");
         Assert.AreEqual(new MediaFacts(ImageFormat.Png, 8, 6, false, 1, 0), item.Facts);
         Assert.AreEqual("", pasting.Listing.Query, "the search cleared (G12)");
@@ -40,7 +41,7 @@ public sealed class ClipboardPasteTests
         CollectionAssert.AreEqual(new[] { item.Id, older.Id }, pasting.Listing.Items.Select(each => each.Id).ToList(), "the new item first");
         CollectionAssert.AreEqual(new[] { item.Id }, pasting.Listing.Selection.ToList(), "and selected");
         var notice = pasting.Notices.Shown.Single();
-        Assert.AreEqual(("Added 1 to your stash", $"Added “Screenshot 2026-10-16 17.30.00”. {StillOnly}"), (notice.Heading, notice.Text));
+        Assert.AreEqual(("Added 1 to your stash", $"Added “Pasted 2026-10-16 17.30.00”. {StillOnly}"), (notice.Heading, notice.Text));
         Assert.AreEqual("Undo", notice.UndoLabel);
         Assert.IsEmpty(pasting.Stash.WorkFiles());
         Assert.AreEqual(1, pasting.Clipboard.Reads, "one read for one paste");
@@ -48,18 +49,28 @@ public sealed class ClipboardPasteTests
     }
 
     [TestMethod]
-    public async Task APastedPictureAndAPastedFileNamedLikeAScreenshotAreNotInRecentUntilUsed()
+    public async Task APastedPictureAndASmallFilePasteAreInRecentUntilUsedAndPlacedByUseOnceUsed()
     {
         using var pasting = await ListedStash.Open(SetClock.Ahead);
-        var named = pasting.Stash.Outside("Screenshot 2026-10-16 17.29.00.png");
+        var named = pasting.Stash.Outside("pasted file.png");
         File.Copy(MediaFixtures.Path("still.png"), named);
         pasting.Clipboard.Reading = Picture(MediaFixtures.Bytes("transparent.png"), null);
         await pasting.Paste.Paste();
+        pasting.Stash.Clock.Now += TimeSpan.FromSeconds(5);
         pasting.Clipboard.Reading = Files(named);
         await pasting.Paste.Paste();
 
-        Assert.HasCount(2, await pasting.Stash.All());
-        Assert.IsEmpty((await pasting.Stash.Store!.Recent()).Value!, "G4: Recent lists what a screenshot, a recording or Stash clipboard image added, not a paste or an import");
+        var all = (await pasting.Stash.All()).OrderBy(item => item.Id).ToList();
+        Assert.HasCount(2, all);
+        await pasting.Listing.ShowScope(Scope.Recent);
+        CollectionAssert.AreEqual(new[] { all[1].Id, all[0].Id }, pasting.Listing.Items.Select(item => item.Id).ToList(),
+            "G4: a pasted picture and a small paste of files are listed in Recent while unused, newest-added first");
+
+        pasting.Stash.Clock.Now += TimeSpan.FromSeconds(5);
+        Assert.IsTrue((await pasting.Stash.Store!.RecordUses([all[0]], pasting.Stash.Clock.Now)).Succeeded);
+        await pasting.Listing.ShowScope(Scope.Recent);
+        CollectionAssert.AreEqual(new[] { all[0].Id, all[1].Id }, pasting.Listing.Items.Select(item => item.Id).ToList(),
+            "G4: once used, placed by that use like any other");
     }
 
     [TestMethod]
@@ -72,8 +83,8 @@ public sealed class ClipboardPasteTests
         await pasting.Paste.Paste();
 
         var both = (await pasting.Stash.All()).OrderBy(item => item.Id).ToList();
-        CollectionAssert.AreEqual(new[] { "Screenshot 2026-10-16 17.30.00", "Screenshot 2026-10-16 17.30.00" }, both.Select(item => item.Name).ToList(), "saved even though its bytes equal an item's");
-        CollectionAssert.AreEqual(new[] { "Screenshot 2026-10-16 17.30.00.png", "Screenshot 2026-10-16 17.30.00 2.png" }, both.Select(item => item.FileName).ToList());
+        CollectionAssert.AreEqual(new[] { "Pasted 2026-10-16 17.30.00", "Pasted 2026-10-16 17.30.00" }, both.Select(item => item.Name).ToList(), "saved even though its bytes equal an item's");
+        CollectionAssert.AreEqual(new[] { "Pasted 2026-10-16 17.30.00.png", "Pasted 2026-10-16 17.30.00 2.png" }, both.Select(item => item.FileName).ToList());
 
         await pasting.Notices.Undo(pasting.Notices.Shown[^1]);
 
@@ -94,10 +105,10 @@ public sealed class ClipboardPasteTests
         await pasting.Paste.Paste();
 
         var both = (await pasting.Stash.All()).OrderBy(item => item.Id).ToList();
-        CollectionAssert.AreEqual(new[] { "Screenshot 2026-10-16 17.30.00.png", "Screenshot 2026-10-16 17.30.00 2.png" }, both.Select(item => item.FileName).ToList());
+        CollectionAssert.AreEqual(new[] { "Pasted 2026-10-16 17.30.00.png", "Pasted 2026-10-16 17.30.00 2.png" }, both.Select(item => item.FileName).ToList());
         Assert.AreEqual(new MediaFacts(ImageFormat.Png, 3, 2, false, 1, 0), both[0].Facts);
         CollectionAssert.AreEqual(pixels, MediaFixtures.FirstFrame(both[0].FilePath).Pixels, "the stored PNG holds the bitmap's pixels, alpha included");
-        Assert.AreEqual(("Added 1 to your stash", $"Added “Screenshot 2026-10-16 17.30.00”. {StillOnly}"), (pasting.Notices.Shown[^1].Heading, pasting.Notices.Shown[^1].Text));
+        Assert.AreEqual(("Added 1 to your stash", $"Added “Pasted 2026-10-16 17.30.00”. {StillOnly}"), (pasting.Notices.Shown[^1].Heading, pasting.Notices.Shown[^1].Text));
 
         await pasting.Notices.Undo(pasting.Notices.Shown[^1]);
 
@@ -113,12 +124,12 @@ public sealed class ClipboardPasteTests
         await pasting.Paste.Paste();
 
         var item = (await pasting.Stash.All()).Single();
-        Assert.AreEqual("Screenshot 2026-10-16 17.30.00.png", item.FileName, "a still PNG whatever the label (G13, F3)");
+        Assert.AreEqual("Pasted 2026-10-16 17.30.00.png", item.FileName, "a still PNG whatever the label (G13, F3)");
         Assert.AreEqual(ImageFormat.Png, item.Facts.Format);
         Assert.IsFalse(item.Facts.Animated);
         CollectionAssert.AreEqual(MediaFixtures.FirstFrame(MediaFixtures.Path("animated.gif")).Pixels, MediaFixtures.FirstFrame(item.FilePath).Pixels, "the GIF's first frame");
         Assert.IsEmpty(pasting.Stash.WorkFiles(), "neither staged copy is left");
-        Assert.AreEqual(("Added 1 to your stash", $"Added “Screenshot 2026-10-16 17.30.00”. {StillOnly}"), (pasting.Notices.Shown.Single().Heading, pasting.Notices.Shown.Single().Text));
+        Assert.AreEqual(("Added 1 to your stash", $"Added “Pasted 2026-10-16 17.30.00”. {StillOnly}"), (pasting.Notices.Shown.Single().Heading, pasting.Notices.Shown.Single().Text));
     }
 
     [TestMethod]
@@ -130,7 +141,7 @@ public sealed class ClipboardPasteTests
 
         await pasting.Paste.Paste();
 
-        Assert.AreEqual(("Nothing was added · 1 unreadable", $"Screenshot 2026-10-16 17.30.00 is unreadable. {StillOnly}"), (pasting.Notices.Shown.Single().Heading, pasting.Notices.Shown.Single().Text));
+        Assert.AreEqual(("Nothing was added · 1 unreadable", $"Pasted 2026-10-16 17.30.00 is unreadable. {StillOnly}"), (pasting.Notices.Shown.Single().Heading, pasting.Notices.Shown.Single().Text));
         Assert.IsNull(pasting.Notices.Shown.Single().UndoLabel);
         Assert.IsEmpty(pasting.Stash.RootFiles());
         Assert.IsEmpty(pasting.Stash.WorkFiles());
@@ -211,7 +222,7 @@ public sealed class ClipboardPasteTests
         var paste = pasting.Paste.Paste();
         await Task.WhenAll(batch, paste);
 
-        var pasted = (await pasting.Stash.All()).Single(item => item.Name.StartsWith("Screenshot ", StringComparison.Ordinal));
+        var pasted = (await pasting.Stash.All()).Single(item => item.Name.StartsWith("Pasted ", StringComparison.Ordinal));
         CollectionAssert.AreEqual(new[] { "reaction" }, pasted.Tags.ToList(), "the tag lit at the press (G11)");
         Assert.AreEqual(pasted.Id, pasting.Listing.Items[0].Id, "the paste's batch ran after the drop's");
     }

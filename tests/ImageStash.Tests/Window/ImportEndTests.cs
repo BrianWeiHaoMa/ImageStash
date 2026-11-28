@@ -489,23 +489,35 @@ public sealed class ImportEndTests
 
     /// <summary>The import's result as shown: no search, All lit, exactly <paramref name="items"/> selected, the first of them in order focused.</summary>
     [TestMethod]
-    public async Task APicturePastedFromTheBoxGivesTheGridFocusWhereCtrlZRunsTheNoticesUndo()
+    public async Task AFilePastedFromTheBoxGivesTheGridFocusWhereCtrlZRunsTheNoticesUndoAndAPastedImageOpensItsName()
     {
         using var listed = await ListedStash.Open();
         await listed.Stash.ImportFixture("older", "still.png");
         await listed.Summon();
         Assert.AreEqual(KeyAction.None, StashKeys.Route(Key.Z, KeyModifiers.Control, KeyPlace.SearchBox), "in the box Ctrl+Z is the box's own (G7)");
-        listed.Clipboard.Reading = Outcome<ClipboardReading>.Of(new ClipboardReading([], MediaFixtures.Bytes("transparent.png"), null, false));
+        listed.Clipboard.Reading = Outcome<ClipboardReading>.Of(new ClipboardReading([ListedStash.File(MediaFixtures.Path("photo.jpg"))], null, null, false));
 
         await listed.Press(Key.V, KeyModifiers.Control, listed.FocusedAt);
         await listed.Listing.Settle();
 
         var added = (await listed.Stash.All()).Single(item => item.Name != "older");
-        AssertShown(listed, [added.Id], "a paste from the box");
+        AssertShown(listed, [added.Id], "a file paste from the box");
         Assert.AreEqual((1, KeyPlace.Grid), (listed.GridFocusRequests, listed.FocusedAt), "focus moved to the grid, as Tab moves it");
+        Assert.IsFalse(listed.PreviewOpen, "a file paste does not open the name");
         Assert.AreEqual(KeyAction.UndoNotice, await listed.Press(Key.Z, KeyModifiers.Control, listed.FocusedAt));
         Assert.IsFalse((await listed.Stash.All()).Any(item => item.Id == added.Id), "the batch is gone");
         Assert.IsTrue(StashKeys.TypesIntoSearch("c"), "a letter typed in the grid still goes to the box and searches (G7)");
+
+        listed.Keys.Released(Key.V);
+        listed.FocusedAt = KeyPlace.SearchBox;
+        listed.Clipboard.Reading = Outcome<ClipboardReading>.Of(new ClipboardReading([], MediaFixtures.Bytes("transparent.png"), null, false));
+        await listed.Press(Key.V, KeyModifiers.Control, listed.FocusedAt);
+        await listed.Listing.Settle();
+        var pasted = (await listed.Stash.All()).Single(item => item.Name != "older");
+        AssertShown(listed, [pasted.Id], "a pasted image from the box");
+        Assert.IsTrue(listed.PreviewOpen, "a pasted image opens its name in edit (G13)");
+        Assert.AreEqual(KeyPlace.PreviewName, listed.FocusedAt);
+        Assert.AreEqual(1, listed.GridFocusRequests, "the pasted image opened the name instead of focusing the grid");
     }
 
     [TestMethod]
@@ -541,6 +553,7 @@ public sealed class ImportEndTests
         AssertShown(listed, [(await listed.Import.Drop(first.Drop)).Single().Item!.Id], "a field's typing changes no view");
         Assert.AreEqual((0, KeyPlace.Field), (listed.GridFocusRequests, listed.FocusedAt), "a name or tag field keeps focus");
 
+        listed.Keys.Released(Key.V);
         listed.FocusedAt = KeyPlace.SearchBox;
         await listed.Editing.Open(older, EditOrigin.Grid);
         var second = new HeldBackFile(MediaFixtures.Path("animated.gif"));

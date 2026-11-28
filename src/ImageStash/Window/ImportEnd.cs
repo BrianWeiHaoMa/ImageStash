@@ -1,4 +1,28 @@
+using ImageStash.Store;
+
 namespace ImageStash.Window;
+
+/// <summary>What an import's end gives keyboard focus to once its batch shows selected (G12, G13).</summary>
+public enum BatchFocus
+{
+    Keep,
+    Grid,
+    RenamePastedImage,
+}
+
+/// <summary>
+/// What an import's end hands to the window once its batch shows selected: <paramref name="PastedImage"/> is the item a
+/// window paste of the clipboard's image just added, whose name stands open for renaming where focus would otherwise
+/// move to the grid (G13, G17); null for a drop, Import files…, a paste of files, a failed paste, or a notice's Show.
+/// </summary>
+public readonly record struct BatchEnd(StashItem? PastedImage)
+{
+    /// <summary>Whether focus stays where it is, moves to the grid, or opens the pasted image's name in edit.</summary>
+    public BatchFocus FocusFor(KeyPlace place) =>
+        !ImportEnd.TakesFocusFrom(place) ? BatchFocus.Keep
+        : PastedImage is not null ? BatchFocus.RenamePastedImage
+        : BatchFocus.Grid;
+}
 
 /// <summary>
 /// The moment the person's act began an import (G12): the drop, the files chosen with Import files…, the paste, read
@@ -40,4 +64,24 @@ public static class ImportEnd
     /// from the search box or the grid. A name or tag field being typed in, the preview, the editor and Settings keep it.
     /// </summary>
     public static bool TakesFocusFrom(KeyPlace place) => place is KeyPlace.SearchBox or KeyPlace.Grid;
+
+    /// <summary>
+    /// The one home of what <see cref="Import.BatchShown"/> does with focus at <paramref name="place"/>: leaves it where
+    /// it is, moves it to the grid, or opens the pasted image's name in edit as F2 opens it (G12, G13, G17).
+    /// </summary>
+    public static BatchFocus ApplyBatchShown(BatchEnd end, KeyPlace place, Action focusGrid, Action<StashItem> renamePastedImage)
+    {
+        var action = end.FocusFor(place);
+        switch (action)
+        {
+            case BatchFocus.Grid:
+                focusGrid();
+                break;
+            case BatchFocus.RenamePastedImage:
+                renamePastedImage(end.PastedImage!);
+                break;
+        }
+
+        return action;
+    }
 }

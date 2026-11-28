@@ -131,9 +131,9 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
 
     /// <summary>
     /// Raised once the window shows a batch's result with its items selected, at its end or at its notice's Show, so the
-    /// keys that act on the selection reach them from where focus is (<see cref="ImportEnd.TakesFocusFrom"/>, G12, G7).
+    /// keys that act on the selection reach them from where focus is (<see cref="ImportEnd.ApplyBatchShown"/>, G12, G13, G7).
     /// </summary>
-    public event Action? BatchShown;
+    public event Action<BatchEnd>? BatchShown;
 
     internal Func<Task>? FinishPreview { get; set; }
 
@@ -169,7 +169,7 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
             return Task.FromResult<IReadOnlyList<ImportedFile>>([]);
         }
 
-        return Run(contents.Items, contents, litTags, began);
+        return Run(contents.Items, contents, litTags, began, ArrivalKind.Drop);
     }
 
     /// <summary>
@@ -218,7 +218,7 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
             return [];
         }
 
-        return await Run(chosen, null, litTags, began);
+        return await Run(chosen, null, litTags, began, ArrivalKind.ImportFiles);
     }
 
     /// <summary>
@@ -226,17 +226,18 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
     /// running, each item added, or already in the stash, getting <paramref name="litTags"/>, the tags lit when the user
     /// pasted, its end judged from <paramref name="began"/>, read then too.
     /// </summary>
-    public Task<IReadOnlyList<ImportedFile>> Paste(IReadOnlyList<DroppedItem> files, IReadOnlyList<string> litTags, ImportBegan began) => Run(files, null, litTags, began);
+    public Task<IReadOnlyList<ImportedFile>> Paste(IReadOnlyList<DroppedItem> files, IReadOnlyList<string> litTags, ImportBegan began) => Run(files, null, litTags, began, ArrivalKind.WindowPasteFiles);
 
     /// <summary>
     /// The picture a paste found on the clipboard, saved after any batch already running as one still PNG item, even
     /// when its bytes equal an item's original, getting <paramref name="litTags"/>: the PNG bytes as they are when they
     /// are a PNG, else the first frame they or the bitmap give, encoded as PNG (G13, F3). Its notice says that an
     /// animated picture is added by dragging its file in, and offers Undo as a drop's does (G12); its end is judged from
-    /// <paramref name="began"/>, read at the paste.
+    /// <paramref name="began"/>, read at the paste, and offers the new item's name for renaming where focus would move to
+    /// the grid (G13, G17).
     /// </summary>
     public Task<IReadOnlyList<ImportedFile>> Paste(PastedPicture picture, IReadOnlyList<string> litTags, ImportBegan began) =>
-        Batch(async store => [await pictures.Save(store, picture, litTags, byCapture: false)], StillOnly, began);
+        Batch(async store => [await pictures.Save(store, picture, litTags, ArrivalKind.WindowPasteImage)], StillOnly, began, offerPastedName: true);
 
     /// <summary>
     /// The refusal of an import while the stash cannot take one: it is still opening, or did not open, or a Move is asked
@@ -354,8 +355,10 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
 
     /// <param name="litTags">The tags lit at the user's act, read then, which every item added or already in the stash gets.</param>
     /// <param name="began">Read at the user's act, which the batch's end is judged from.</param>
-    private Task<IReadOnlyList<ImportedFile>> Run(IReadOnlyList<DroppedItem> items, IDisposable? held, IReadOnlyList<string> litTags, ImportBegan began) =>
-        Batch(async store =>
+    private Task<IReadOnlyList<ImportedFile>> Run(IReadOnlyList<DroppedItem> items, IDisposable? held, IReadOnlyList<string> litTags, ImportBegan began, ArrivalKind arrival)
+    {
+        var listedInRecent = RecentArrival.ListedUntilUsed(arrival, items);
+        return Batch(async store =>
         {
             try
             {
@@ -364,7 +367,7 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
                 for (var i = 0; i < files.Count; i++)
                 {
                     SetBusy($"Adding {i + 1} of {files.Count} to your stash…");
-                    results.Add(await One(store, files[i], litTags));
+                    results.Add(await One(store, files[i], litTags, listedInRecent));
                 }
 
                 return results;
@@ -375,6 +378,7 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
                 held?.Dispose();
             }
         }, also: null, began);
+    }
 
     /// <summary>
     /// One batch, after any already running: its busy state while <paramref name="steps"/> run, then its result shown
@@ -384,7 +388,7 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
     /// <paramref name="also"/> when given, with an Undo, offered when the batch put an item in the stash or gave a tag to
     /// one already there, that takes back both, and Show when the window was kept (G12, R9).
     /// </summary>
-    private async Task<IReadOnlyList<ImportedFile>> Batch(Func<StashStore, Task<List<ImportedFile>>> steps, string? also, ImportBegan began)
+    private async Task<IReadOnlyList<ImportedFile>> Batch(Func<StashStore, Task<List<ImportedFile>>> steps, string? also, ImportBegan began, bool offerPastedName = false)
     {
         await oneBatchAtATime.WaitAsync();
         try
@@ -393,6 +397,7 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
             SetBusy("Adding to your stash…");
             var results = await steps(store);
             var shown = ImportEnd.ItemsShown(results);
+            var pastedImage = offerPastedName && results is [{ Result: ImportResultKind.Added, Item: { } added }] ? added : null;
             var batch = results.Where(file => file.PutInStash).Select(file => file.Item!.Id).ToList();
             IReadOnlyList<(long Item, IReadOnlyList<string> Tags)> given = results.Where(file => file.Result == ImportResultKind.AlreadyInStash && file.GainedTags.Count > 0)
                 .Select(file => (file.Item!.Id, file.GainedTags)).ToList();
@@ -408,7 +413,7 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
             }
             else
             {
-                Shown(shown);
+                Shown(shown, pastedImage);
             }
 
             var show = kept ? new NoticeButton(ImportEnd.Show, () => ShowAgain(shown, replacements)) : null;
@@ -458,16 +463,16 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
 
         if (await listing.ShowNewItems(items, ImportBegan.In(listing), replacements, SettleScopeAndTagChoices, FinishView, byPerson: true))
         {
-            Shown(items);
+            Shown(items, pastedImage: null);
         }
     }
 
     /// <summary>The batch's result shown: told when it selected any of <paramref name="items"/>, none being left to act on otherwise.</summary>
-    private void Shown(IReadOnlyList<long> items)
+    private void Shown(IReadOnlyList<long> items, StashItem? pastedImage)
     {
         if (listing.Selection.Overlaps(items))
         {
-            BatchShown?.Invoke();
+            BatchShown?.Invoke(new BatchEnd(pastedImage));
         }
     }
 
@@ -475,7 +480,7 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
     /// One file through the import's steps: format by name, or for a name with no extension by its first bytes, stage,
     /// read, then Store's duplicate question and commit.
     /// </summary>
-    private async Task<ImportedFile> One(StashStore store, DroppedItem file, IReadOnlyList<string> litTags)
+    private async Task<ImportedFile> One(StashStore store, DroppedItem file, IReadOnlyList<string> litTags, bool listedInRecent)
     {
         var verdict = FormatByName.Judge(file.Name);
         var staged = verdict switch
@@ -502,7 +507,7 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
         }
 
         // F12: the item carries its file's name without the extension, empty when that is all the name was (G17).
-        var candidate = new ImportCandidate(staged.Value!, Path.GetFileNameWithoutExtension(file.Name), read.Value!.Facts, read.Value.Sha256, litTags);
+        var candidate = new ImportCandidate(staged.Value!, Path.GetFileNameWithoutExtension(file.Name), read.Value!.Facts, read.Value.Sha256, litTags, AddedByCapture: listedInRecent);
         return ImportedFile.FromCommit(file.Name, await store.CommitImport(candidate));
     }
 

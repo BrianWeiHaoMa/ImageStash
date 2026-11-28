@@ -31,14 +31,14 @@ public sealed class StashClipboardImageTests
         await stashing.StashClipboardImage.Stash();
 
         var item = (await stashing.Stash.All()).Single();
-        Assert.AreEqual("Screenshot 2026-10-16 17.30.00", item.Name, "12:00 UTC in local time, no extension in the name (F12)");
-        Assert.AreEqual("Screenshot 2026-10-16 17.30.00.png", item.FileName);
+        Assert.AreEqual("Pasted 2026-10-16 17.30.00", item.Name, "12:00 UTC in local time, no extension in the name (F12)");
+        Assert.AreEqual("Pasted 2026-10-16 17.30.00.png", item.FileName);
         CollectionAssert.AreEqual(png, File.ReadAllBytes(item.FilePath), "a PNG's bytes as they are");
         Assert.AreEqual(new MediaFacts(ImageFormat.Png, 8, 6, false, 1, 0), item.Facts);
         Assert.IsEmpty(item.Tags);
         Assert.AreEqual(0, (await stashing.Stash.Store!.UseHistory(item.Id)).Value!.Count, "a capture is no use (G10)");
         var notification = stashing.Notifications.Shown.Single();
-        Assert.AreEqual($"Clipboard image stashed: “Screenshot 2026-10-16 17.30.00”. {StillOnly}", notification.Text, "G16 \"says it is in the stash\", nothing of the clipboard; G13 \"the result says that an animated image is added by dragging its file in\"");
+        Assert.AreEqual($"Clipboard image stashed: “Pasted 2026-10-16 17.30.00”. {StillOnly}", notification.Text, "G16 \"says it is in the stash\", nothing of the clipboard; G13 \"the result says that an animated image is added by dragging its file in\"");
         Assert.AreEqual("Undo", notification.UndoLabel);
         Assert.IsEmpty(stashing.Notices.Shown, "nothing in the window, which the act does not open");
         Assert.AreEqual((1, 0), (stashing.Clipboard.ImageReads, stashing.Clipboard.Reads), "one image-only read, never the paste's (G13, N9)");
@@ -167,10 +167,10 @@ public sealed class StashClipboardImageTests
         await stashing.StashClipboardImage.Stash();
 
         var item = (await stashing.Stash.All()).Single();
-        Assert.AreEqual("Screenshot 2026-10-16 17.30.00.png", item.FileName);
+        Assert.AreEqual("Pasted 2026-10-16 17.30.00.png", item.FileName);
         Assert.AreEqual(new MediaFacts(ImageFormat.Png, 3, 2, false, 1, 0), item.Facts);
         CollectionAssert.AreEqual(pixels, MediaFixtures.FirstFrame(item.FilePath).Pixels, "the stored PNG holds the bitmap's pixels, alpha included (F3)");
-        Assert.StartsWith("Clipboard image stashed: “Screenshot 2026-10-16 17.30.00”.", stashing.Notifications.Shown.Single().Text);
+        Assert.StartsWith("Clipboard image stashed: “Pasted 2026-10-16 17.30.00”.", stashing.Notifications.Shown.Single().Text);
     }
 
     [TestMethod]
@@ -182,7 +182,7 @@ public sealed class StashClipboardImageTests
         await stashing.StashClipboardImage.Stash();
 
         var item = (await stashing.Stash.All()).Single();
-        Assert.AreEqual("Screenshot 2026-10-16 17.30.00.png", item.FileName, "a still PNG whatever the label (G13, F3)");
+        Assert.AreEqual("Pasted 2026-10-16 17.30.00.png", item.FileName, "a still PNG whatever the label (G13, F3)");
         Assert.IsFalse(item.Facts.Animated);
         CollectionAssert.AreEqual(MediaFixtures.FirstFrame(MediaFixtures.Path("animated.gif")).Pixels, MediaFixtures.FirstFrame(item.FilePath).Pixels, "the GIF's first frame");
         CollectionAssert.AreEqual(new[] { item.FileName }, stashing.Stash.RootFiles(), "no .gif in the stash");
@@ -199,8 +199,8 @@ public sealed class StashClipboardImageTests
         await stashing.StashClipboardImage.Stash();
 
         var both = (await stashing.Stash.All()).OrderBy(item => item.Id).ToList();
-        CollectionAssert.AreEqual(new[] { "Screenshot 2026-10-16 17.30.00", "Screenshot 2026-10-16 17.30.00" }, both.Select(item => item.Name).ToList(), "saved though its bytes equal an item's, never \"already in the stash\" (G12)");
-        CollectionAssert.AreEqual(new[] { "Screenshot 2026-10-16 17.30.00.png", "Screenshot 2026-10-16 17.30.00 2.png" }, both.Select(item => item.FileName).ToList(), "P1");
+        CollectionAssert.AreEqual(new[] { "Pasted 2026-10-16 17.30.00", "Pasted 2026-10-16 17.30.00" }, both.Select(item => item.Name).ToList(), "saved though its bytes equal an item's, never \"already in the stash\" (G12)");
+        CollectionAssert.AreEqual(new[] { "Pasted 2026-10-16 17.30.00.png", "Pasted 2026-10-16 17.30.00 2.png" }, both.Select(item => item.FileName).ToList(), "P1");
         Assert.HasCount(2, stashing.Notifications.Shown);
     }
 
@@ -262,7 +262,7 @@ public sealed class StashClipboardImageTests
 
         await stashing.StashClipboardImage.Stash();
 
-        Assert.AreEqual("Can't stash clipboard image: Screenshot 2026-10-16 17.30.00 is unreadable.", stashing.Notifications.Shown.Single().Text);
+        Assert.AreEqual("Can't stash clipboard image: Pasted 2026-10-16 17.30.00 is unreadable.", stashing.Notifications.Shown.Single().Text);
         Assert.IsEmpty(await stashing.Stash.All());
         Assert.IsEmpty(stashing.Stash.RootFiles());
         Assert.IsEmpty(stashing.Stash.WorkFiles());
@@ -347,7 +347,7 @@ public sealed class StashClipboardImageTests
             await stashed;
 
             var notification = stashing.Notifications.Shown.Single();
-            Assert.AreEqual("Couldn't add to the stash: Screenshot 2026-10-16 17.30.00.png is held open by another program. Try again in a moment.", notification.Text, "the file step's failure, unchanged");
+            Assert.AreEqual("Couldn't add to the stash: Pasted 2026-10-16 17.30.00.png is held open by another program. Try again in a moment.", notification.Text, "the file step's failure, unchanged");
             Assert.IsNull(notification.UndoLabel, "no capture notification before the file is in place (R9)");
             Assert.IsEmpty(await stashing.Stash.All(), "the row is committed but no query returns it");
             Assert.HasCount(1, stashing.Stash.WorkFiles(), "its copy is left for the next start, which the pending step names");

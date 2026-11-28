@@ -281,6 +281,7 @@ public sealed class ListingSelectionTests
         CollectionAssert.AreEqual(new[] { listed.Listing.Items[0].Id }, listed.Listing.Selection.ToList());
         CollectionAssert.Contains(added.ToList(), listed.Listing.Items[0].Id);
 
+        listed.Stash.Clock.Now += TimeSpan.FromSeconds(1);
         await listed.PasteIntoTarget([cat]);
         await listed.Summon();
 

@@ -34,7 +34,7 @@ public sealed class StashClipboardImageTests
         var windowNotices = TrayDesktop.Get(() => shown.Notices.Shown.Count);
         var clock = new StoppedClock();
         var act = Act(shown, clock);
-        var name = AutoName.Screenshot(clock.GetLocalNow());
+        var name = AutoName.Pasted(clock.GetLocalNow());
         var png = File.ReadAllBytes(shown.Picture("stash copied.png"));
         var listed = shown.Picture("stash listed.png");
         var listedBytes = File.ReadAllBytes(listed);
@@ -90,7 +90,7 @@ public sealed class StashClipboardImageTests
             Assert.AreEqual("kept", shown.Search.Text);
             Assert.AreEqual("kept", shown.Listing.Query, "a capture resets nothing of the window");
             CollectionAssert.AreEqual(new[] { kept.Id }, shown.Listing.Selection.ToList());
-            Assert.StartsWith("Clipboard image stashed: “Screenshot ", shown.Notifications.Shown.Single().Text);
+            Assert.StartsWith("Clipboard image stashed: “Pasted ", shown.Notifications.Shown.Single().Text);
         });
         Assert.HasCount(2, TrayDesktop.Get(() => shown.Listing.Store!.All()).GetAwaiter().GetResult().Value!);
     }
@@ -198,7 +198,7 @@ public sealed class StashClipboardImageTests
             Assert.IsLessThan(1000, took, "saved and announced within a second of the press");
             Assert.IsTrue(onUiThread, "the act runs on the UI thread");
             var item = TrayDesktop.Get(() => shown.Listing.Store!.All()).GetAwaiter().GetResult().Value!.Single();
-            var atThePress = Enumerable.Range(0, (int)Math.Ceiling((after - before).TotalSeconds) + 1).Select(second => AutoName.Screenshot(before.AddSeconds(second))).ToList();
+            var atThePress = Enumerable.Range(0, (int)Math.Ceiling((after - before).TotalSeconds) + 1).Select(second => AutoName.Pasted(before.AddSeconds(second))).ToList();
             CollectionAssert.Contains(atThePress, item.Name, "named by the local time at the press (F12)");
             Assert.AreEqual(ImageFormat.Png, item.Facts.Format);
             CollectionAssert.AreEqual(png, File.ReadAllBytes(item.FilePath), "the clipboard's PNG as it is");

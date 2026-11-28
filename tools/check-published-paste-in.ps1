@@ -5,7 +5,7 @@ check-published-paste.ps1 (it uses that script's PasteDesk and stash-windows.ps1
 picture placed on the clipboard as a browser's Copy image places it, "PNG" and then CF_DIBV5, and no file list; the copy
 started afresh over the check's own stash, so the real Ctrl+Alt+Space is its own again; the flyout the shortcut
 summons, two real letters typed into its search box and the real Ctrl+V: the stash root then holds one new
-"Screenshot YYYY-MM-DD HH.MM.SS.png" at the paste's local time, the clipboard's PNG as it was, which the store lists; the
+"Pasted YYYY-MM-DD HH.MM.SS.png" at the paste's local time, the clipboard's PNG as it was, which the store lists; the
 notice says so with the still-only sentence; the search box is empty again; and a real Ctrl+C copies that item, so it
 is the one selected. Exits with the number of checks that failed.
 
@@ -188,8 +188,8 @@ try {
         $name = [CopyReadBack]::Query($Store, 'SELECT name FROM items ORDER BY added_at DESC, id DESC LIMIT 1')
         $file = [CopyReadBack]::Query($Store, 'SELECT finished_file FROM items ORDER BY added_at DESC, id DESC LIMIT 1')
         $format = [CopyReadBack]::Query($Store, 'SELECT format FROM items ORDER BY added_at DESC, id DESC LIMIT 1')
-        $named = @($before.AddSeconds(-1), $before, $after) | ForEach-Object { 'Screenshot ' + $_.ToString('yyyy-MM-dd HH.mm.ss') }
-        Check (($named -contains $name) -and ($file -eq "$name.png") -and ($format -eq 'png')) "it is a PNG named like a screenshot at the paste's local time, its file named for it (F12, F3): '$name', '$file', $format, pasted between $($before.ToString('HH:mm:ss.fff')) and $($after.ToString('HH:mm:ss.fff'))"
+        $named = @($before.AddSeconds(-1), $before, $after) | ForEach-Object { 'Pasted ' + $_.ToString('yyyy-MM-dd HH.mm.ss') }
+        Check (($named -contains $name) -and ($file -eq "$name.png") -and ($format -eq 'png')) "it is a PNG named Pasted at the paste's local time, its file named for it (F12, F3): '$name', '$file', $format, pasted between $($before.ToString('HH:mm:ss.fff')) and $($after.ToString('HH:mm:ss.fff'))"
         $path = Join-Path $stash $file
         $newInRoot = @(Get-ChildItem -Path $stash -File -Force | ForEach-Object { $_.Name } | Where-Object { $root -notcontains $_ })
         Check ((($newInRoot -join '|') -eq $file) -and (Test-Path $path)) "the stash root holds that one new file and nothing else new (R2): $($newInRoot -join ', ')"
@@ -203,13 +203,18 @@ try {
         $counted = Named $flyout 'Added 1 to your stash'
         $notice = Named $flyout "Added $([char]0x201C)*"
         Check (($counted -eq 'Added 1 to your stash') -and ($notice -eq "Added $([char]0x201C)$name$([char]0x201D). $stillOnly")) "the notice counts the one added, names it and says that an animated picture is added by dragging its file in (G12, G13): '$counted' over '$notice'"
+        # G13, G17: the pasted image opens its preview with its name in edit; Esc ends the rename, Esc again closes the preview.
+        Start-Sleep -Milliseconds 300
+        $null = [PasteDesk]::Press([uint16[]]@(0x1B))
+        Start-Sleep -Milliseconds 150
+        $null = [PasteDesk]::Press([uint16[]]@(0x1B))
+        Start-Sleep -Milliseconds 150
         Check ((SearchText $flyout) -eq '') "the paste's import cleared the search (G12): '$(SearchText $flyout)'"
         # Recent lists only the few items used so far; All lists every item, the pasted one newest-added and so first (G4).
         $count = Named $flyout '* items*'
         Check ($count -eq "$($items + 1) items") "the window shows All, every item counted, not Recent or the search's matches (G12): '$count'"
 
         # G12, G9: the pasted item is the one selected, so Ctrl+C copies it, and the window stays.
-        Start-Sleep -Milliseconds 300
         $null = [PasteDesk]::Press([uint16[]]@(0x11, 0x43))
         $copied = WaitFor { [CopyReadBack]::Clipboard() -eq "files=$path png=True dibv5=True effect=1" } 3000
         Check $copied "Ctrl+C then copied the pasted item, so it is the one selected (G12, G9): $([CopyReadBack]::Clipboard())"

@@ -17,7 +17,6 @@ public sealed class PreviewRunHost
 {
     private readonly ListedStash listed;
     private readonly ItemMenu itemMenu;
-    private KeyPlace place = KeyPlace.Grid;
 
     public PreviewRunHost(ListedStash listed)
     {
@@ -30,10 +29,25 @@ public sealed class PreviewRunHost
         Stepping = new PreviewStepping(listed.Listing, () => Preview.Item, item =>
         {
             Preview.Open(item);
-            place = KeyPlace.Preview;
+            SetPlace(KeyPlace.Preview);
         });
         Preview.Steps = Stepping;
         Preview.Changed += Stepping.Observe;
+        Preview.Changed += () =>
+        {
+            listed.PreviewOpen = Preview.IsOpen;
+            listed.PreviewItem = Preview.Item;
+            if (!Preview.IsOpen && Place is KeyPlace.Preview or KeyPlace.PreviewName or KeyPlace.PreviewTags)
+            {
+                SetPlace(KeyPlace.Grid);
+            }
+        };
+        listed.Import.FinishPreview = () => listed.Editing.IsOpen ? Task.CompletedTask : Preview.DismissWhenCommitted(commitDraft: true);
+        listed.RenamePastedImage = item =>
+        {
+            Preview.Open(item, editingName: true, byPerson: false);
+            SetPlace(KeyPlace.PreviewName);
+        };
         StepClicks = new PreviewStepClicks(Stepping, () => Preview.Item, () => Preview.ClosingAfterCommit, listed.Editing);
         StepFromField = new PreviewStepFromField(StepClicks, Preview.CommitDraft, () => ActiveField, RestoreField);
         Preview.StepButtons.Clicked += way => LastStep = StepFromField.Step(way);
@@ -42,8 +56,9 @@ public sealed class PreviewRunHost
         NameField = Preview.GetVisualDescendants().OfType<NameField>().Single();
         NameBox = NameField.GetVisualDescendants().OfType<TextBox>().Single();
         TagBox = Preview.TagField.GetVisualDescendants().OfType<TextBox>().Single();
-        Preview.TagField.Cancelled += () => place = KeyPlace.Preview;
-        NameField.Cancelled += () => place = KeyPlace.Preview;
+        Preview.TagField.Cancelled += () => SetPlace(KeyPlace.Preview);
+        NameField.Committed += _ => SetPlace(KeyPlace.Preview);
+        NameField.Cancelled += () => SetPlace(KeyPlace.Preview);
     }
 
     public ChipRow ChipRow { get; }
@@ -65,11 +80,14 @@ public sealed class PreviewRunHost
     /// <summary>The field currently active in the off-screen preview, tracked alongside <see cref="Place"/>.</summary>
     public PreviewField ActiveField =>
         Preview.EditingName ? PreviewField.Name
-        : place == KeyPlace.PreviewTags ? PreviewField.Tags
+        : Place == KeyPlace.PreviewTags ? PreviewField.Tags
         : PreviewField.None;
 
     /// <summary>Where keys are routed now, mirroring <see cref="StashWindow"/>'s focus place.</summary>
-    public KeyPlace Place => place;
+    public KeyPlace Place => listed.FocusedAt;
+
+    /// <summary>Moves focus to <paramref name="next"/> on the shared <see cref="ListedStash.FocusedAt"/>.</summary>
+    public void SetPlace(KeyPlace next) => listed.FocusedAt = next;
 
     /// <summary>The last field/button step started, so checks can await its commit and move.</summary>
     public Task LastStep { get; private set; } = Task.CompletedTask;
@@ -84,7 +102,7 @@ public sealed class PreviewRunHost
     public async Task OpenPreview(StashItem item, bool editingName = false)
     {
         Preview.Open(item, editingName);
-        place = editingName ? KeyPlace.PreviewName : KeyPlace.Preview;
+        SetPlace(editingName ? KeyPlace.PreviewName : KeyPlace.Preview);
         await Preview.Refresh();
     }
 
@@ -92,20 +110,20 @@ public sealed class PreviewRunHost
     public void FocusTagBox()
     {
         Preview.FocusTags();
-        place = KeyPlace.PreviewTags;
+        SetPlace(KeyPlace.PreviewTags);
     }
 
     /// <summary>Puts the preview's name in edit (F2).</summary>
     public void FocusNameField()
     {
         Preview.EditName();
-        place = KeyPlace.PreviewName;
+        SetPlace(KeyPlace.PreviewName);
     }
 
     /// <summary>Routes <paramref name="key"/> through <see cref="StashKeys"/> and dispatches it as <see cref="StashWindow"/> does.</summary>
     public async Task<KeyAction> Press(Key key, KeyModifiers modifiers = KeyModifiers.None, bool pinned = false, string searchText = "")
     {
-        var routed = StashKeys.Route(key, modifiers, place);
+        var routed = StashKeys.Route(key, modifiers, Place);
         var openPickers = OpenPickers();
         var action = openPickers.Count > 0 ? StashKeys.WithTagListOpen(key, modifiers, routed) : routed;
         switch (action)
@@ -113,7 +131,7 @@ public sealed class PreviewRunHost
             case KeyAction.StepBack:
             case KeyAction.StepOn:
                 var way = action == KeyAction.StepBack ? StepWay.Back : StepWay.On;
-                var field = PreviewStepFromField.FieldFor(place);
+                var field = PreviewStepFromField.FieldFor(Place);
                 if (field != PreviewField.None || StepFromField.InFlight)
                 {
                     LastStep = StepFromField.Step(way, field != PreviewField.None ? field : null);
@@ -131,14 +149,23 @@ public sealed class PreviewRunHost
             case KeyAction.Rename when Preview.IsOpen:
                 FocusNameField();
                 break;
+            case KeyAction.Paste:
+                await listed.Paste.Paste();
+                break;
+            case KeyAction.UndoNotice:
+                await listed.Notices.UndoNewest();
+                break;
+            case KeyAction.Handoff when Preview.IsOpen:
+                await Preview.HandOver(null!, listed.PasteTarget.Current, new PasteHide(() => listed.PasteHidesFlyout, listed.Keys).ForEnterPress());
+                break;
             case KeyAction.Escape:
                 RunEscape(pinned, searchText, openPickers);
                 await listed.Listing.Settle();
                 break;
-            case KeyAction.None when place == KeyPlace.PreviewTags:
+            case KeyAction.None when Place == KeyPlace.PreviewTags:
                 TagBox.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key, KeyModifiers = modifiers, Source = TagBox });
                 break;
-            case KeyAction.None when place == KeyPlace.PreviewName:
+            case KeyAction.None when Place == KeyPlace.PreviewName:
                 NameBox.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key, KeyModifiers = modifiers, Source = NameBox });
                 break;
         }
@@ -160,17 +187,17 @@ public sealed class PreviewRunHost
     {
         LastRestoredField = field;
         Preview.FocusField(field);
-        place = field switch
+        SetPlace(field switch
         {
             PreviewField.Name => KeyPlace.PreviewName,
             PreviewField.Tags => KeyPlace.PreviewTags,
             _ => KeyPlace.Preview,
-        };
+        });
     }
 
     private void RunEscape(bool pinned, string searchText, List<TagPicker> openPickers)
     {
-        var tagFieldFocused = place == KeyPlace.PreviewTags;
+        var tagFieldFocused = Place == KeyPlace.PreviewTags;
         _ = Summon.RunEscape(
             listed.Listing,
             pinned,
@@ -188,7 +215,7 @@ public sealed class PreviewRunHost
                 Preview.Dismiss();
                 if (!Preview.IsOpen)
                 {
-                    place = KeyPlace.Grid;
+                    SetPlace(KeyPlace.Grid);
                 }
             },
             () => Hid = true,

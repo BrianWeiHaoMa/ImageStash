@@ -399,13 +399,10 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         // for the edit to return to (G26).
         import.FinishPreview = () => editing.IsOpen ? Task.CompletedTask : preview.DismissWhenCommitted(commitDraft: true);
         // Read where focus is once the batch shows: anything but the box or the grid itself counts as another field.
-        import.BatchShown += () =>
+        import.BatchShown += end =>
         {
             var place = StashKeys.PlaceOf(search.IsFocused, inOtherField: !search.IsFocused && !grid.IsFocused, preview.IsOpen, preview.ButtonFocused, editing.IsOpen);
-            if (ImportEnd.TakesFocusFrom(place))
-            {
-                grid.Focus(NavigationMethod.Tab);
-            }
+            ImportEnd.ApplyBatchShown(end, place, () => grid.Focus(NavigationMethod.Tab), item => preview.Open(item, editingName: true, byPerson: false));
         };
         // The preview's buttons are Enter's and Ctrl+C's own path on its item (G19, G8, G9).
         preview.HandOverRequested += () => _ = preview.HandOver(this, activation.TargetNow(), activation.ForPaste);

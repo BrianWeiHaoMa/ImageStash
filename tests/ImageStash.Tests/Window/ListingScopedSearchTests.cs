@@ -106,6 +106,23 @@ public sealed class ListingScopedSearchTests
     }
 
     [TestMethod]
+    public async Task InRecentASearchMatchingAPastedUnusedPictureListsItAboveElsewhereInYourStash()
+    {
+        using var listed = await ListedStash.Open(SetClock.Ahead);
+        var imported = await listed.Stash.Import("Pasted older import");
+        listed.Clipboard.Reading = Outcome<ClipboardReading>.Of(new ClipboardReading([], MediaFixtures.Bytes("transparent.png"), null, false));
+        await listed.Paste.Paste();
+        var pasted = (await listed.Stash.All()).Single(item => item.Id != imported.Id);
+        await listed.Listing.ShowScope(Scope.Recent);
+
+        await listed.Listing.SetQuery("Pasted");
+
+        CollectionAssert.AreEqual(new[] { pasted.Id, imported.Id }, Ids(listed),
+            "G4: the unused pasted picture is in Recent's matches above Elsewhere in your stash");
+        Assert.AreEqual((1, 1), (listed.Listing.ElsewhereStart, listed.Listing.ElsewhereCount));
+    }
+
+    [TestMethod]
     public async Task EnterPressedBeforeTheChosenScopesRowsHaveComeHandsOverItsFirstMatchNotTheFirstOfTheScopeLeft()
     {
         using var listed = await ListedStash.Open();

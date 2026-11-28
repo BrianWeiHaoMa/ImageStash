@@ -425,7 +425,7 @@ public sealed class ListingUntaggedSearchLifecycleTests
         await listed.Listing.SetQuery("reaction");
         listed.Clipboard.Reading = Outcome<ClipboardReading>.Of(new ClipboardReading([], MediaFixtures.Bytes("still.png"), null, false));
         await listed.Paste.Paste();
-        var pasted = (await stash.All()).Single(item => item.Name.StartsWith("Screenshot ", StringComparison.Ordinal));
+        var pasted = (await stash.All()).Single(item => item.Name.StartsWith("Pasted ", StringComparison.Ordinal));
         Assert.IsEmpty((await stash.Store.Item(pasted.Id)).Value!.Tags, "pasted picture gets no tag under Untagged");
         var pasteNotice = listed.Notices.Shown[^1];
         Assert.DoesNotContain("tag", pasteNotice.Heading ?? "", StringComparison.OrdinalIgnoreCase);

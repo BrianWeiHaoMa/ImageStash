@@ -5,7 +5,7 @@ The captures on the published copy, run by check-published.ps1 inside its sessio
 check-published-screenshot.ps1's ScreenshotDesk and stash-windows.ps1's StashWindows and check-published.ps1's CopyReadBack): Record a clip
 from the tray menu, listed third, from the flyout's + menu, listed after Take a screenshot, and from the real
 Ctrl+Shift+PrtScn, each showing the overlay in record mode, closed again, so it adds nothing. Then, over the check's own
-stash: a picture on the clipboard as a browser's Copy image places it and the real Win+Alt+V add one "Screenshot
+stash: a picture on the clipboard as a browser's Copy image places it and the real Win+Alt+V add one "Pasted
 YYYY-MM-DD HH.MM.SS" PNG of its size, announced; the real Ctrl+PrtScn and a real drag add one PNG of the dragged size,
 on the clipboard as a file, "PNG" and CF_DIBV5, announced; the real Ctrl+Shift+PrtScn and a real drag select a region
 waiting under the frame and the bar with Record, .work\ empty and the tray menu reading Start recording. After a wait,
@@ -358,7 +358,7 @@ try {
     Check $added "the real Win+Alt+V added one item to the stash of $items (F5, G13)"
     $name = Newest 'name'
     $file = Newest 'finished_file'
-    Check (((NamedBetween 'Screenshot' $before $after) -contains $name) -and (FileOf $name 'png' $file) -and ((Newest 'format') -eq 'png') -and ((Newest 'width') -eq "$width") -and ((Newest 'height') -eq "$height")) "it is a $width by $height PNG named like a screenshot at the press's local time (F12, F3, G13): '$name', '$file'"
+    Check (((NamedBetween 'Pasted' $before $after) -contains $name) -and (FileOf $name 'png' $file) -and ((Newest 'format') -eq 'png') -and ((Newest 'width') -eq "$width") -and ((Newest 'height') -eq "$height")) "it is a $width by $height PNG named Pasted at the press's local time (F12, F3, G13): '$name', '$file'"
     $saved = "Clipboard image stashed: $([char]0x201C)$name$([char]0x201D)."
     $announced = WaitFor { [CaptureDesk]::TitledFrom($running, $saved) -ne [IntPtr]::Zero } 3000
     $took = $clock.ElapsedMilliseconds

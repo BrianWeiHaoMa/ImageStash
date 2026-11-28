@@ -8,7 +8,8 @@ namespace ImageStash.Store;
 /// new item gets, the lit chip's (G11). <paramref name="SavedEvenIfInStash"/> marks a picture ImageStash saves from
 /// the clipboard rather than a file the user brings: G12's question whether it is already in the stash is asked of a
 /// file only, so a pasted picture whose bytes equal an item's original is a second item. <paramref name="AddedByCapture"/>
-/// marks the picture of a screenshot, a recording or Stash clipboard image, which Recent lists while it has no use (G4, F9).
+/// marks an arrival Recent lists while it has no use: a screenshot, a recording, Stash clipboard image, or a small paste
+/// or drop into the window (G4, F9).
 /// </summary>
 public sealed record ImportCandidate(string StagedPath, string Name, MediaFacts Facts, byte[] Sha256, IReadOnlyList<string>? Tags = null, bool SavedEvenIfInStash = false, bool AddedByCapture = false);
 

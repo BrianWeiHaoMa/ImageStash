@@ -6,7 +6,7 @@ namespace ImageStash.Window;
 /// <summary>
 /// Paste image and <c>Ctrl+V</c> in the window (G13), the window's one reader of the clipboard (N9, R5): the clipboard
 /// read once per act, files first, through the seam, and what it holds decides. Its files are
-/// imported as a drop's would be (G12); else its picture is saved as one still PNG item named like a screenshot at the
+/// imported as a drop's would be (G12); else its picture is saved as one still PNG item named <c>Pasted …</c> at the
 /// moment of the paste (F12, F3); else, from the search box or a tag field, its words go into that box; else a notice
 /// says it holds no picture or file, or that a link is not taken and nothing is downloaded (N2). The tags lit at the
 /// paste go on every item it adds (G11). While the stash cannot take an import nothing is read, unless the paste is the
@@ -63,7 +63,7 @@ public sealed class ClipboardPaste(Listing listing, Notices notices, Import impo
         }
         else if (read.Value is { Png: not null } or { Image: not null })
         {
-            await import.Paste(new PastedPicture(AutoName.Screenshot(at), read.Value.Png, read.Value.Image), litTags, began);
+            await import.Paste(new PastedPicture(AutoName.Pasted(at), read.Value.Png, read.Value.Image), litTags, began);
         }
         else if (read.Value!.OnlyLink)
         {

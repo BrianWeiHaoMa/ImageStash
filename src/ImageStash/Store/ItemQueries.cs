@@ -61,8 +61,9 @@ internal static class ItemQueries
         Listed(store, "List favorites", $"SELECT {StashItem.Columns} FROM items i WHERE {StashItem.NotDeleted} AND i.favorite = 1 ORDER BY {NewestAdded}");
 
     /// <summary>
-    /// Every item with at least one use, by its latest use, and every item a capture added that has none, by when it was
-    /// added, newest first in one order; equal times put the later identity first (G4). One statement over the whole stash (E4).
+    /// Every item with at least one use, by its latest use, and every unused arrival marked for Recent (a capture,
+    /// Stash clipboard image, or a small paste or drop into the window), by when it was added, newest first in one
+    /// order; equal times put the later identity first (G4). One statement over the whole stash (E4).
     /// </summary>
     public static Outcome<IReadOnlyList<StashItem>> Recent(StoreContext store) =>
         Listed(store, "List recent items", $"""
@@ -74,8 +75,8 @@ internal static class ItemQueries
 
     /// <summary>
     /// The one home of Recent's membership and order (G4), for its list and for a search's matches in it: an item's time
-    /// there, given <paramref name="latestUse"/>, the SQL of its latest use, is that use, or, while it has none and a capture
-    /// added it, when it was added; null while Recent does not list it.
+    /// there, given <paramref name="latestUse"/>, the SQL of its latest use, is that use, or, while it has none and it
+    /// arrived marked for Recent, when it was added; null while Recent does not list it.
     /// </summary>
     private static string RecentAt(string latestUse) => $"COALESCE({latestUse}, CASE WHEN i.added_by_capture = 1 THEN i.added_at END)";
 
