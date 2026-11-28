@@ -351,6 +351,7 @@ public sealed partial class Listing
     {
         order.Tags.ForgetRead();
         ClearUntaggedCount();
+        ClearPinnedChips();
         searchRead = null;
         Chips = [];
         tagsVersion = null;
@@ -471,13 +472,7 @@ public sealed partial class Listing
             read = store is not null && (judge || loadFailed || !Settled || ListingOrder.Holds(Scope) || tagsVersion != store.ListingVersion);
             if (store is not null && !read)
             {
-                order.Tags.Counted(Tags);
-                var next = order.Tags.Shown(Query, IsSearch);
-                chipsChanged = !Chips.SequenceEqual(next);
-                if (chipsChanged)
-                {
-                    Chips = next;
-                }
+                chipsChanged = RefreshShownChips();
             }
 
             collapsed = flyout && selectionByImport && selection.Count > 1;

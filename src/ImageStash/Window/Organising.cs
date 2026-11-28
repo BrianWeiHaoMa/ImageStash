@@ -138,6 +138,36 @@ public sealed class Organising(Listing listing, Notices notices)
         });
     }
 
+    /// <summary>Pins a live tag in the issuing stash, shown at once without reordering other chips (G4, G35, G36).</summary>
+    internal Task<Outcome> PinTag(StashStore issuer, string tag) =>
+        ChangePin(PinnedTags.PinAction, issuer, tag, (store, word) => store.PinTag(word));
+
+    /// <summary>Unpins a live tag in the issuing stash, shown at once without reordering other chips (G4, G35, G36).</summary>
+    internal Task<Outcome> UnpinTag(StashStore issuer, string tag) =>
+        ChangePin(PinnedTags.UnpinAction, issuer, tag, (store, word) => store.UnpinTag(word));
+
+    private Task<Outcome> ChangePin(string action, StashStore issuer, string tag, Func<StashStore, string, Task<Outcome>> write)
+    {
+        if (RefuseTagChange(action, issuer, tag) is { } refusal)
+        {
+            return Task.FromResult<Outcome>(refusal);
+        }
+
+        return OneAtATime(action, async () =>
+        {
+            var outcome = await write(issuer, tag);
+            await listing.Refresh();
+            if (outcome.Failure is { } failure)
+            {
+                var named = failure with { Subject = $"#{tag}" };
+                notices.Raise(named);
+                return named;
+            }
+
+            return outcome;
+        });
+    }
+
     private Failure? RefuseTagChange(string action, StashStore issuer, string tag)
     {
         var reason = listing.CannotStartReason ?? (listing.Store != issuer ? Listing.ReplacedSinceReason : null);

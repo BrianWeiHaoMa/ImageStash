@@ -8,7 +8,12 @@ internal sealed class TagChipOrder
     private static readonly StringComparer SameTag = StringComparer.OrdinalIgnoreCase;
     private IReadOnlyList<TagCount> unfiltered = [];
     private IReadOnlyList<TagCount>? typed;
+    private IReadOnlyList<TagCount> pinnedPlaces = [];
+    private IReadOnlyList<string> livePinned = [];
+    private HashSet<string> pinnedSet = new(SameTag);
+    private readonly List<string> newlyUnpinned = [];
     private bool takeUnfilteredOrder = true;
+    private bool takePinnedOrder = true;
     private Dictionary<string, TagCount> live = new(SameTag);
     private Dictionary<string, int> carried = new(SameTag);
     private readonly HashSet<string> carriedAnywhere = new(SameTag);
@@ -16,12 +21,19 @@ internal sealed class TagChipOrder
     private int matchCount;
 
     public IReadOnlyList<TagCount> Live { get; private set; } = [];
+    public IReadOnlyList<string> LivePinned => livePinned;
     public int Revision { get; private set; }
     public Task PendingChoice { get; set; } = Task.CompletedTask;
+
+    public bool IsPinned(string tag) => pinnedSet.Contains(tag);
+
+    public IReadOnlyList<TagCount> ShownPinned() => pinnedPlaces;
 
     public void Edited()
     {
         typed = null;
+        takePinnedOrder = true;
+        newlyUnpinned.Clear();
         ClearPendingChoices();
     }
 
@@ -38,6 +50,9 @@ internal sealed class TagChipOrder
     {
         Live = [];
         live.Clear();
+        livePinned = [];
+        pinnedSet.Clear();
+        newlyUnpinned.Clear();
         matchedQuery = null;
         carried.Clear();
         carriedAnywhere.Clear();
@@ -48,16 +63,38 @@ internal sealed class TagChipOrder
     /// <summary>
     /// A tag renamed to another word (G4, G5): in the unfiltered order and the search row, its place takes
     /// the new name where it stands; a merged tag's place stays, to show grey once it has lost its last item, and the
-    /// destination's own place counts, the destination joining the end of a row that had none.
+    /// destination's own place counts, the destination joining the end of a row that had none. A pinned tag keeps its
+    /// pinned place under the new word, or takes the source's pinned place when merged from a pinned tag into an
+    /// unpinned one, leaving the other chips; merging a pinned tag into a pinned one leaves the source's dead place.
     /// </summary>
     public void Renamed(string from, string to, bool merged)
     {
-        unfiltered = Renamed(unfiltered, from, to, merged);
-        typed = typed is null ? null : Renamed(typed, from, to, merged);
+        var fromPinned = pinnedSet.Contains(from);
+        var toPinned = pinnedSet.Contains(to);
+        var destinationPinned = fromPinned || toPinned;
+
+        if (fromPinned)
+        {
+            pinnedSet.Remove(from);
+            if (!toPinned || !merged)
+            {
+                pinnedSet.Add(to);
+                pinnedPlaces = HeldOrder.Renamed(pinnedPlaces, place => place.Tag, from, to, (place, tag) => place with { Tag = tag }, SameTag);
+            }
+        }
+
+        unfiltered = RenamedUnpinned(unfiltered, from, to, merged, destinationPinned);
+        typed = typed is null ? null : RenamedUnpinned(typed, from, to, merged, destinationPinned);
     }
 
-    private static IReadOnlyList<TagCount> Renamed(IReadOnlyList<TagCount> places, string from, string to, bool merged)
+    private static IReadOnlyList<TagCount> RenamedUnpinned(
+        IReadOnlyList<TagCount> places, string from, string to, bool merged, bool destinationPinned)
     {
+        if (destinationPinned)
+        {
+            return places.Where(place => !SameTag.Equals(place.Tag, to)).ToList();
+        }
+
         if (merged)
         {
             return places.Any(place => SameTag.Equals(place.Tag, to)) ? places : [.. places, new TagCount(to, 0)];
@@ -90,18 +127,48 @@ internal sealed class TagChipOrder
         return matchedQuery == query ? carriedAnywhere.Contains(tag) : null;
     }
 
-    public void Counted(IReadOnlyList<TagCount> counts)
+    public void Counted(IReadOnlyList<TagCount> counts, IReadOnlyList<string>? pinned = null)
     {
         Live = counts;
         live = counts.ToDictionary(count => count.Tag, SameTag);
+        livePinned = pinned ?? [];
+        var livePinnedCounts = livePinned.Where(live.ContainsKey).Select(tag => live[tag]).ToList();
+        pinnedSet = livePinnedCounts.Select(tag => tag.Tag).ToHashSet(SameTag);
+
+        // Compare against pinnedPlaces (which survives ForgetRead across Move/Withdraw) so an unpin whose refresh failed still reaches the search row.
+        foreach (var place in pinnedPlaces)
+        {
+            if (live.ContainsKey(place.Tag) && !pinnedSet.Contains(place.Tag)
+                && !newlyUnpinned.Contains(place.Tag, SameTag))
+            {
+                newlyUnpinned.Add(place.Tag);
+            }
+        }
+
+        if (takePinnedOrder)
+        {
+            pinnedPlaces = livePinnedCounts;
+            takePinnedOrder = false;
+        }
+        else
+        {
+            pinnedPlaces = ReconcilePinnedPlaces(pinnedPlaces, livePinnedCounts);
+        }
+
+        var unpinnedCounts = counts.Where(count => !pinnedSet.Contains(count.Tag)).ToList();
         if (takeUnfilteredOrder)
         {
-            unfiltered = counts;
+            unfiltered = unpinnedCounts;
             takeUnfilteredOrder = false;
         }
         else
         {
-            unfiltered = KeepPlaces(unfiltered, counts);
+            unfiltered = KeepPlaces(unfiltered.Where(place => !pinnedSet.Contains(place.Tag)), unpinnedCounts);
+        }
+
+        if (typed is not null)
+        {
+            typed = typed.Where(place => !pinnedSet.Contains(place.Tag)).ToList();
         }
     }
 
@@ -126,20 +193,38 @@ internal sealed class TagChipOrder
     }
 
     /// <summary>Ranks the search row afresh at its next showing without cancelling queued chip clicks (G5).</summary>
-    public void Rerank() => typed = null;
+    public void Rerank()
+    {
+        typed = null;
+        takePinnedOrder = true;
+        newlyUnpinned.Clear();
+    }
 
     public IReadOnlyList<TagCount> Shown(string query, bool searching, bool rank = true)
     {
         if (!searching)
         {
+            newlyUnpinned.Clear();
             return unfiltered;
         }
 
         if (typed is not null)
         {
+            if (newlyUnpinned.Count > 0)
+            {
+                var rankedNow = Ranked(query);
+                var additions = rankedNow.Where(count => newlyUnpinned.Contains(count.Tag, SameTag)).ToList();
+                newlyUnpinned.Clear();
+                if (additions.Count > 0)
+                {
+                    typed = KeepPlaces(typed, additions);
+                }
+            }
+
             return KeepPlaces(typed);
         }
 
+        newlyUnpinned.Clear();
         var ranked = Ranked(query);
         if (rank)
         {
@@ -155,11 +240,66 @@ internal sealed class TagChipOrder
         PendingChoice = Task.CompletedTask;
     }
 
-    private IReadOnlyList<TagCount> KeepPlaces(IReadOnlyList<TagCount> places, IEnumerable<TagCount>? arrivals = null)
+    private IReadOnlyList<TagCount> KeepPlaces(IEnumerable<TagCount> places, IEnumerable<TagCount>? arrivals = null)
     {
         // Keep the old spelling as well as the position, so a revival cannot change the slot's width.
         var kept = places.Select(place => place with { Items = LiveTag(place.Tag)?.Items ?? 0 });
         return HeldOrder.Kept(kept, arrivals ?? [], place => place.Tag, SameTag);
+    }
+
+    private IReadOnlyList<TagCount> ReconcilePinnedPlaces(IReadOnlyList<TagCount> held, IReadOnlyList<TagCount> livePinnedCounts)
+    {
+        List<TagCount>? leadingDead = null;
+        Dictionary<string, List<TagCount>>? trailingDead = null;
+        string? anchor = null;
+
+        foreach (var place in held)
+        {
+            if (pinnedSet.Contains(place.Tag))
+            {
+                anchor = place.Tag;
+            }
+            else if (!live.ContainsKey(place.Tag))
+            {
+                var dead = place with { Items = 0 };
+                if (anchor is null)
+                {
+                    (leadingDead ??= []).Add(dead);
+                }
+                else
+                {
+                    trailingDead ??= new Dictionary<string, List<TagCount>>(SameTag);
+                    if (!trailingDead.TryGetValue(anchor, out var list))
+                    {
+                        trailingDead[anchor] = list = [];
+                    }
+
+                    list.Add(dead);
+                }
+            }
+        }
+
+        if (leadingDead is null && trailingDead is null)
+        {
+            return livePinnedCounts;
+        }
+
+        var result = new List<TagCount>(livePinnedCounts.Count + (leadingDead?.Count ?? 0));
+        if (leadingDead is not null)
+        {
+            result.AddRange(leadingDead);
+        }
+
+        foreach (var livePin in livePinnedCounts)
+        {
+            result.Add(livePin);
+            if (trailingDead is not null && trailingDead.TryGetValue(livePin.Tag, out var after))
+            {
+                result.AddRange(after);
+            }
+        }
+
+        return result;
     }
 
     private IReadOnlyList<TagCount> Ranked(string query)
@@ -175,6 +315,6 @@ internal sealed class TagChipOrder
                 .ThenBy(count => count.Tag, SameTag)
                 .Select(count => count with { Items = carried[count.Tag] })
             : Enumerable.Empty<TagCount>();
-        return [.. lit.Select(tag => live[tag]), .. completing, .. narrowing];
+        return [.. lit.Select(tag => live[tag]).Concat(completing).Concat(narrowing).Where(count => !pinnedSet.Contains(count.Tag))];
     }
 }

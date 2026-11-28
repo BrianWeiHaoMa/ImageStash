@@ -29,10 +29,11 @@ public sealed partial class Listing
         {
             tagsVersion = version;
             ApplyUntaggedCount(catalogue.Untagged);
-            order.Tags.Counted(catalogue.Tags);
+            order.Tags.Counted(catalogue.Tags, catalogue.Pinned);
         }
 
         Chips = order.Tags.Shown(query, searching, rank: itemsLoaded && counted.Succeeded);
+        PinnedChips = order.Tags.ShownPinned();
     }
 
     /// <summary>Chooses a visible chip or a live tag from Every tag. A lit chip can be removed while its read is pending.</summary>
