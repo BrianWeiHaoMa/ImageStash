@@ -69,6 +69,7 @@ public sealed class ChipRow : Panel
     private readonly (Button Chip, Scope Scope)[] scopes;
     private readonly Border separator;
     private readonly Button untaggedChip;
+    private readonly PinnedChipSection pinnedSection = new();
     private readonly List<(Button Chip, string Tag)> tagChips = [];
 
     /// <summary>The chip that lists every tag anchors its popup at the row's right edge.</summary>
@@ -135,13 +136,13 @@ public sealed class ChipRow : Panel
         }
 
         // Wider than the chips were made for, with tags left: more are made after this pass, never during it.
-        if (tagChips.Count < chipTags.Count && widest > madeFor && !makingMore)
+        if ((pinnedSection.NeedsMore || tagChips.Count < chipTags.Count) && widest > madeFor && !makingMore)
         {
             makingMore = true;
             Dispatcher.UIThread.Post(() =>
             {
                 makingMore = false;
-                if (tagChips.Count < chipTags.Count && Widest() > madeFor)
+                if ((pinnedSection.NeedsMore || tagChips.Count < chipTags.Count) && Widest() > madeFor)
                 {
                     MakeTagChips();
                 }
@@ -190,16 +191,16 @@ public sealed class ChipRow : Panel
         // Reserve the picker even before it first appears, so adding a tag never evicts an existing target.
         var besidePicker = width - Spacing - everyTag.DesiredSize.Width;
         fitting = Fitting(besidePicker);
-        var shownTagChips = Math.Max(0, fitting - scopes.Length - 1 - (listing.UntaggedOnly ? 1 : 0));
-        var selectable = tagChips.Take(shownTagChips)
-            .Count(entry => !entry.Chip.Classes.Contains(LookStyles.FilterUnavailable));
+        var selectable = Children.Take(fitting).OfType<Button>().Count(chip =>
+            chip != untaggedChip && chip.Classes.Contains(LookStyles.TagChip)
+            && chip.IsEnabled && !chip.Classes.Contains(LookStyles.FilterUnavailable));
         everyTagShown = UntaggedChip.ShouldShowEveryTag(picker.IsOpen, listing, selectable);
     }
 
     /// <summary>
-    /// How many children before the last chip show, in order: the three scopes always, then the separator and the tag
-    /// chips up to the first that does not fit whole, so a lesser tag never shows where a greater one is missing (G4);
-    /// the separator only beside a tag chip.
+    /// How many children before the last chip show, in order: the four scopes always, then the separator, Untagged when
+    /// on, the pinned section, and the other tag chips up to the first that does not fit whole, so a lesser tag never
+    /// shows where a greater one is missing (G4); a divider only beside a chip that follows it.
     /// </summary>
     private int Fitting(double width)
     {
@@ -217,7 +218,9 @@ public sealed class ChipRow : Panel
             count++;
         }
 
-        return count == scopes.Length + 1 ? scopes.Length : count;
+        return count > 0 && (Children[count - 1] == separator || Children[count - 1] == pinnedSection.Divider)
+            ? count - 1
+            : count;
     }
 
     /// <summary>Updates the tag places, their availability and the open list of live tags (G4, G17).</summary>
@@ -228,9 +231,10 @@ public sealed class ChipRow : Panel
             chip.Classes.Set("accent", listing.LitChip == scope);
         }
 
+        var pinnedChanged = pinnedSection.UpdateTags(listing.PinnedChips);
         var tags = listing.Chips.Select(count => count.Tag).ToList();
         SyncUntaggedChip();
-        if (!tags.SequenceEqual(chipTags))
+        if (pinnedChanged || !tags.SequenceEqual(chipTags))
         {
             chipTags = tags;
             MakeTagChips();
@@ -266,7 +270,7 @@ public sealed class ChipRow : Panel
         else if (!show && present)
         {
             Children.Remove(untaggedChip);
-            if (tagChips.Count == 0 && Children.Contains(separator))
+            if (pinnedSection.Chips.Count == 0 && tagChips.Count == 0 && Children.Contains(separator))
             {
                 Children.Remove(separator);
             }
@@ -282,10 +286,16 @@ public sealed class ChipRow : Panel
     {
         var lit = listing.LitTags.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var searching = listing.IsSearch;
-        for (var i = 0; i < tagChips.Count; i++)
+        LightChips(pinnedSection.Chips, listing.PinnedChips, lit, searching);
+        LightChips(tagChips, listing.Chips, lit, searching);
+    }
+
+    private void LightChips(IReadOnlyList<(Button Chip, string Tag)> chips, IReadOnlyList<TagCount> places, HashSet<string> lit, bool searching)
+    {
+        for (var i = 0; i < chips.Count; i++)
         {
-            var (chip, tag) = tagChips[i];
-            var live = listing.Chips[i].Items > 0;
+            var (chip, tag) = chips[i];
+            var live = places[i].Items > 0;
             var marked = lit.Contains(tag);
             var available = listing.CanFilterTag(tag, searching, marked);
             // A live chip keeps receiving drags even while its filter action is unavailable.
@@ -384,14 +394,24 @@ public sealed class ChipRow : Panel
     private void MakeTagChips()
     {
         madeFor = Widest();
-        var made = Math.Min(chipTags.Count, (int)(madeFor / (NarrowestChip + Spacing)) + 1);
+        var maxMade = (int)(madeFor / (NarrowestChip + Spacing)) + 1;
+        var made = Math.Min(chipTags.Count, maxMade);
+        var needSeparator = pinnedSection.HasPlaces || made > 0 || listing.UntaggedOnly;
+        if (needSeparator && !Children.Contains(separator))
+        {
+            Children.Insert(scopes.Length, separator);
+        }
+
+        var pinnedStart = scopes.Length + 1 + (listing.UntaggedOnly ? 1 : 0);
+        pinnedSection.Sync(Children, pinnedStart, maxMade, hasOtherChips: made > 0, tag => TagChip(tag, pinned: true), EndRing);
+
+        var tagStart = pinnedStart + pinnedSection.Chips.Count + (Children.Contains(pinnedSection.Divider) ? 1 : 0);
         var keep = 0;
         while (keep < made && keep < tagChips.Count && tagChips[keep].Tag == chipTags[keep])
         {
             keep++;
         }
 
-        var tagStart = scopes.Length + 1 + (listing.UntaggedOnly ? 1 : 0);
         if (tagChips.Count > keep)
         {
             foreach (var (chip, _) in tagChips.Skip(keep))
@@ -403,22 +423,16 @@ public sealed class ChipRow : Panel
             tagChips.RemoveRange(keep, tagChips.Count - keep);
         }
 
-        var needSeparator = made > 0 || listing.UntaggedOnly;
-        var hasSeparator = Children.Contains(separator);
-        if (!needSeparator && hasSeparator)
-        {
-            Children.Remove(separator);
-        }
-        else if (needSeparator && !hasSeparator)
-        {
-            Children.Insert(scopes.Length, separator);
-        }
-
         foreach (var tag in chipTags.Skip(keep).Take(made - keep))
         {
-            var chip = TagChip(tag);
+            var chip = TagChip(tag, pinned: false);
             tagChips.Add((chip, tag));
             Children.Insert(Children.Count - 1, chip);
+        }
+
+        if (!needSeparator && Children.Contains(separator))
+        {
+            Children.Remove(separator);
         }
 
         LightTagChips();
@@ -457,22 +471,24 @@ public sealed class ChipRow : Panel
     }
 
     /// <summary>A tag chip: its click adds the tag as stored to the search, and a lit chip's click takes its word out (G4).</summary>
-    private Button TagChip(string tag)
+    private Button TagChip(string tag, bool pinned)
     {
         var chip = Chip("#" + tag, LookStyles.TagChip, TagChipPadding);
         AutomationProperties.SetName(chip, "#" + tag);
-        chip.ContentTemplate = new FuncDataTemplate<object>((content, _) =>
-        {
-            // A presenter's explicit template also handles control content, including the focused editor.
-            if (content is not string label)
+        chip.ContentTemplate = pinned
+            ? PinnedChipSection.CreateContentTemplate(chip)
+            : new FuncDataTemplate<object>((content, _) =>
             {
-                return content as Control;
-            }
+                // A presenter's explicit template also handles control content, including the focused editor.
+                if (content is not string label)
+                {
+                    return content as Control;
+                }
 
-            var words = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis };
-            ToolTipRule.ShowWhenTrimmed(chip, words, label);
-            return words;
-        });
+                var words = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis };
+                ToolTipRule.ShowWhenTrimmed(chip, words, label);
+                return words;
+            });
         chip.PropertyChanged += (_, e) =>
         {
             if (e.Property == ContentControl.ContentProperty)

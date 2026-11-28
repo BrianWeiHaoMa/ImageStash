@@ -361,6 +361,107 @@ public sealed class TagManagementTests
         }));
     }
 
+    [TestMethod]
+    [DataRow("chip")]
+    [DataRow("chip picker")]
+    [DataRow("selection picker")]
+    [DataRow("preview picker")]
+    public async Task TheTagMenuOffersPinTagAndUnpinTagLiveFromEveryOriginAndNeverBareUnpin(string origin)
+    {
+        using var listed = await ListedStash.Open();
+        var item = await listed.Stash.Import("picture");
+        var other = await listed.Stash.Import("other");
+        listed.Stash.Tag(item.Id, "shared");
+        listed.Stash.Tag(other.Id, "other");
+
+        ControlThread.Run(() => ControlThread.FinishOnDispatcher(async () =>
+        {
+            await listed.Listing.ShowScope(Scope.All);
+            listed.Listing.Select([item.Id], item.Id);
+            var source = await OpenOrigin(listed, origin, item);
+
+            Assert.IsTrue(RequestMenu(source).Handled);
+            var headers = source.ContextMenu!.Items.OfType<MenuItem>().Select(i => i.Header as string).ToArray();
+            CollectionAssert.AreEqual(new[] { "Pin tag", "Rename tag…", "Remove from all 1 item" }, headers);
+            Assert.IsFalse(headers.Contains("Unpin"), "menu never uses bare Unpin (collides with window pin)");
+            var pin = source.ContextMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Pin tag"));
+
+            await listed.WaitForOrganising(() => Click(pin));
+            Assert.IsTrue(listed.Listing.IsPinned("shared"));
+            CollectionAssert.AreEqual(new[] { "shared" }, listed.Listing.PinnedChips.Select(c => c.Tag).ToArray());
+            CollectionAssert.AreEqual(new[] { "other" }, listed.Listing.Chips.Select(c => c.Tag).ToArray());
+            Assert.IsEmpty(listed.Notices.Shown, "pinning raises no notice");
+
+            // Re-open the menu on the same tag from this origin: it now reads Unpin tag live.
+            var afterPin = await OpenOrigin(listed, origin, item);
+            Assert.IsTrue(RequestMenu(afterPin).Handled);
+            var pinnedHeaders = afterPin.ContextMenu!.Items.OfType<MenuItem>().Select(i => i.Header as string).ToArray();
+            CollectionAssert.AreEqual(new[] { "Unpin tag", "Rename tag…", "Remove from all 1 item" }, pinnedHeaders);
+            Assert.IsFalse(pinnedHeaders.Contains("Unpin"), "menu never uses bare Unpin");
+            var unpin = afterPin.ContextMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Unpin tag"));
+
+            await listed.WaitForOrganising(() => Click(unpin));
+            Assert.IsFalse(listed.Listing.IsPinned("shared"));
+            Assert.IsEmpty(listed.Listing.PinnedChips);
+            CollectionAssert.AreEqual(new[] { "other", "shared" }, listed.Listing.Chips.Select(c => c.Tag).ToArray());
+            Assert.IsEmpty(listed.Notices.Shown, "unpinning raises no notice");
+        }));
+    }
+
+    [TestMethod]
+    public async Task TheTagMenuReadsPinStateWhenOpenedRatherThanWhenConstructed()
+    {
+        using var listed = await ListedStash.Open();
+        var item = await listed.Stash.Import("picture");
+        listed.Stash.Tag(item.Id, "shared");
+
+        ControlThread.Run(() => ControlThread.FinishOnDispatcher(async () =>
+        {
+            await listed.Listing.ShowScope(Scope.All);
+            // Build a picker row (and its TagManagementMenu) while unpinned, then pin before opening the menu.
+            var unpinnedRow = await OpenOrigin(listed, "chip picker", item);
+            Assert.IsTrue((await listed.Organising.PinTag(listed.Listing.Store!, "shared")).Succeeded);
+            Assert.IsTrue(RequestMenu(unpinnedRow).Handled);
+            Assert.AreEqual("Unpin tag", unpinnedRow.ContextMenu!.Items.OfType<MenuItem>().First().Header,
+                "menu constructed before pinning reads Unpin tag when opened after pinning");
+
+            // Build a picker row while pinned, then unpin before opening the menu.
+            var pinnedRow = await OpenOrigin(listed, "chip picker", item);
+            Assert.IsTrue((await listed.Organising.UnpinTag(listed.Listing.Store!, "shared")).Succeeded);
+            Assert.IsTrue(RequestMenu(pinnedRow).Handled);
+            Assert.AreEqual("Pin tag", pinnedRow.ContextMenu!.Items.OfType<MenuItem>().First().Header,
+                "menu constructed while pinned reads Pin tag when opened after unpinning");
+        }));
+    }
+
+    [TestMethod]
+    public async Task AMenuOpenedBeforeImportStashPinsNothingOnTheReplacedStash()
+    {
+        using var listed = await ListedStash.Open();
+        using var replacement = await ListedStash.Open();
+        var before = await listed.Stash.ImportFixture("old carrier", "still.png");
+        var after = await replacement.Stash.ImportFixture("replacement carrier", "still.png");
+        listed.Stash.Tag(before.Id, "shared");
+        replacement.Stash.Tag(after.Id, "shared");
+        var archive = replacement.Stash.Outside("replacement.zip");
+        replacement.Dialogs.SaveAnswer = () => Task.FromResult<string?>(archive);
+        Assert.IsTrue((await replacement.Transferring.Export(null!)).Succeeded);
+
+        ControlThread.Run(() => ControlThread.FinishOnDispatcher(async () =>
+        {
+            await listed.Listing.ShowScope(Scope.All);
+            var chip = Chip(Chips(listed), "shared");
+            Assert.IsTrue(RequestMenu(chip).Handled);
+            var pin = chip.ContextMenu!.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Pin tag"));
+            Assert.IsTrue((await listed.ImportStash(archive)).Succeeded);
+
+            Click(pin);
+            Assert.IsFalse(listed.Organising.Changing, "stale menu from replaced stash starts no pin");
+            Assert.IsFalse(listed.Listing.IsPinned("shared"), "replacement stash stays unpinned");
+            Assert.IsEmpty(listed.Listing.PinnedChips);
+        }));
+    }
+
     private static MenuItem RemoveCommand(Button source, string label)
     {
         Assert.IsTrue(RequestMenu(source).Handled, "the requested tag has a context menu");

@@ -72,8 +72,11 @@ further, matching what typing in the search box shows. Click a lit chip to remov
 the last one restores the unfiltered chip row. A chip can complete
 the unfinished last word, as in `cat jo` becoming `cat joy`. Every tag lets you pick existing tags that are missing
 from the row. The Every tag lists in the chip row and tag field, as well as the tag chips in Add tags… and the preview,
-show how many pictures in the whole stash carry each tag. Right-click a live tag chip or an entry in Every tag and choose Rename tag… to edit it in place.
-Enter saves one word and merges into an existing tag if you type its name. Esc cancels. The same menu can remove
+show how many pictures in the whole stash carry each tag. Right-click a live tag chip or an entry in Every tag to pin
+or unpin it (Pin tag / Unpin tag), or choose Rename tag… to edit it in place. Pinned tags stand in their own section
+ahead of the other tag chips while at least one is pinned, staying in reach across restarts; when a pinned tag cannot
+filter the current search its chip is grey, still taking dropped tiles and its menu. Enter saves one word and merges
+into an existing tag if you type its name. Esc cancels. The same menu can remove
 the tag from all its pictures, with Undo in the notice. Drop tiles onto a tag chip to give them that tag, or onto
 Favorites to star them. Drop files or a folder onto the window to add them. Apply a tag or favorite change to a
 selection of two or more pictures, or drop tiles onto a tag chip or Favorites, and a notice tells you how many

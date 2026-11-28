@@ -17,6 +17,7 @@ internal sealed class TagManagementMenu : ContextMenu
     private readonly ClipboardPaste? paste;
     private readonly Func<bool> originInView;
     private StashStore? issuer;
+    private bool offeredPinned;
     private IInputElement? returnFocus;
     private bool restoreFocus;
     private TagRenameBox? renameBox;
@@ -65,6 +66,17 @@ internal sealed class TagManagementMenu : ContextMenu
 
         returnFocus = TopLevel.GetTopLevel(anchor)?.FocusManager.GetFocusedElement();
         issuer = store;
+        var pinned = listing.IsPinned(tag.Tag);
+        offeredPinned = pinned;
+        var pin = new MenuItem { Header = pinned ? "Unpin tag" : "Pin tag" };
+        pin.Click += (_, _) =>
+        {
+            if (issuer == store && Items.Contains(pin))
+            {
+                ForgetOffer();
+                _ = pinned ? organising.UnpinTag(store, tag.Tag) : organising.PinTag(store, tag.Tag);
+            }
+        };
         var rename = new MenuItem { Header = "Rename tag…" };
         rename.Click += (_, _) =>
         {
@@ -86,6 +98,7 @@ internal sealed class TagManagementMenu : ContextMenu
             }
         };
         Items.Clear();
+        Items.Add(pin);
         Items.Add(rename);
         Items.Add(remove);
         listing.Changed += CheckOffer;
@@ -94,7 +107,7 @@ internal sealed class TagManagementMenu : ContextMenu
 
     private void CheckOffer()
     {
-        if (listing.Store != issuer || countAtOrigin() is not { Items: > 0 })
+        if (listing.Store != issuer || countAtOrigin() is not { Items: > 0 } current || listing.IsPinned(current.Tag) != offeredPinned)
         {
             InvalidateOffer();
         }
