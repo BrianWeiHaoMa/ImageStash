@@ -81,6 +81,9 @@ internal static class StoreSchema
 
         // Version 5 keeps the two saved layer lists' text apart (G5).
         SavedLayerText.Migration,
+
+        // Version 6 keeps pinned tags in pin order.
+        PinnedTags.Migration,
     ];
 
     public static int CurrentVersion => Steps.Length;

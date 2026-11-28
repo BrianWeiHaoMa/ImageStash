@@ -11,7 +11,7 @@ pictures of the phase's own with a real Ctrl+V of the files, tags two "mood" thr
 tag..., makes one a favorite with Ctrl+D, copies one with Ctrl+C (a use), steps the thumbnails up with Ctrl and +, and
 has its pinned window moved and resized; then Quit ImageStash from its tray menu. Its stash.db reads its own user version,
 below this build's, in its header and its settings.json version 1 with the thumbnail size, the pinned size and the pinned
-position off their defaults. The copy started again over them: the store is migrated to version 5, every column of every item, every
+position off their defaults. The copy started again over them: the store is migrated to version 6, every column of every item, every
 tag, use and picture file and every value of settings.json as the earlier build wrote them, the three items are found by
 name, the tag's chip and its search find the two, Favorites
 the one, Recent the used one, and pinning the window puts it at the saved size and place (G31, F11, Done when 4).
@@ -22,7 +22,7 @@ Exits with the number of checks that failed.
 With -Store, the stash and settings are the check's own and every step runs; without it they are the user's, and the
 phase is skipped, since it replaces them. Without -EarlierCommit, a commit this repository holds whose store is at a
 lower version than this build's, it is skipped as well: there is no earlier build to run. Any commit of this history from
-before the store reached version 5 serves.
+before the store reached version 6 serves.
 
 Stops the copy, empties the check's own %LOCALAPPDATA%\ImageStash, publishes -EarlierCommit under -Work, runs that build and
 quits it, writes three pictures under -Work, replaces the clipboard, sends real keystrokes (Ctrl+Alt+Space, Ctrl+V,
@@ -133,7 +133,7 @@ function StoreVersion {
 function Settings { Get-Content -Raw -LiteralPath $settingsFile | ConvertFrom-Json }
 
 # The version a store this build creates carries: StoreSchema.CurrentVersion.
-$storeVersion = 5
+$storeVersion = 6
 
 function StashWindow { @([ScreenshotDesk]::Titled($running, 'ImageStash')) | Select-Object -First 1 }
 

@@ -6,6 +6,7 @@ namespace ImageStash.Tests.Support;
 public static class VersionFourStore
 {
     public const string WithoutFifthStep =
+        VersionFiveStore.WithoutSixthStep + "\n" +
         """
         DROP TRIGGER IF EXISTS items_insert_layer_text;
         DROP TRIGGER IF EXISTS items_update_layer_text;

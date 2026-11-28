@@ -293,6 +293,14 @@ public sealed class StashStore : IDisposable
     internal Task<Outcome<TagRename>> RenameTag(string tag, string text) =>
         thread.Run(() => ItemTags.Rename(store, tag, text));
 
+    /// <summary>Pins a live tag in one transaction, refused by name when no listed item carries it.</summary>
+    internal Task<Outcome> PinTag(string tag) =>
+        thread.Run(() => ItemTags.Pin(store, tag));
+
+    /// <summary>Unpins a live tag in one transaction, refused by name when no listed item carries it.</summary>
+    internal Task<Outcome> UnpinTag(string tag) =>
+        thread.Run(() => ItemTags.Unpin(store, tag));
+
     /// <summary>Sets the favorite flag on each item as given, never toggling it; one outcome per item, in order.</summary>
     public async Task<IReadOnlyList<Outcome>> SetFavorite(IReadOnlyList<StashItem> items, bool favorite) =>
         (await SetFavoriteWithChanges(items, favorite).ConfigureAwait(false)).Outcomes;
@@ -329,12 +337,24 @@ public sealed class StashStore : IDisposable
 
         var byId = result.Changes.ToDictionary(change => change.Item.Id);
         var targets = result.Changes.Select(change => change.Item).ToArray();
-        return ItemFactChange.Apply(store, result.UndoAction, result.UndoAction, targets, listed =>
+        var pinsRestored = false;
+        var reversed = ItemFactChange.Apply(store, result.UndoAction, result.UndoAction, targets, listed =>
         {
+            pinsRestored = false;
             var restoring = listed.SelectMany(item => byId[item.Id].RemovedTags).ToArray();
             var spellings = ItemTags.Spellings(store, restoring);
-            return [.. listed.Select(item => Reverse(item, byId[item.Id], spellings)).OfType<ItemFactDelta>()];
+            System.Collections.Immutable.ImmutableArray<ItemFactDelta> changes = [.. listed.Select(item => Reverse(item, byId[item.Id], spellings)).OfType<ItemFactDelta>()];
+            if (result.PinRenameUndo is { } pinUndo && !changes.IsEmpty)
+            {
+                var pinSpellings = ItemTags.Spellings(store, [pinUndo.Source, pinUndo.Destination]);
+                pinsRestored = PinnedTags.UndoRename(store, pinUndo, pinSpellings);
+            }
+
+            return changes;
         });
+        return pinsRestored && !reversed.Changes.IsEmpty
+            ? new ItemFactResult(store, reversed.UndoAction, reversed.Outcomes, reversed.Changes) { PinsRestored = true }
+            : reversed;
 
         ItemFactDelta? Reverse(ItemFactTarget item, ItemFactDelta change, IReadOnlyDictionary<string, string> spellings) =>
             change.PreviousFavorite is { } favorite

@@ -20,7 +20,9 @@ internal sealed class ItemFactResult(
 {
     public ImmutableArray<Outcome> Outcomes { get; } = outcomes;
     public ImmutableArray<ItemFactDelta> Changes { get; } = changes;
+    public bool PinsRestored { get; init; }
     internal string UndoAction { get; } = undoAction;
+    internal PinRenameUndo? PinRenameUndo { get; init; }
 
     internal bool IssuedBy(StoreContext store) => ReferenceEquals(issuer, store);
 

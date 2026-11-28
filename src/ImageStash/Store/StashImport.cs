@@ -262,7 +262,7 @@ public static class StashImport
     {
         public static StagedStore Read(StoreContext staged, long? originalVersion)
         {
-            if (!SavedLayerText.HasSchema(staged))
+            if (!SavedLayerText.HasSchema(staged) || !PinnedTags.HasSchema(staged) || !PinnedTags.HasValidRows(staged))
             {
                 return Undecodable;
             }
@@ -285,9 +285,9 @@ public static class StashImport
                 // missing throws as no such table or column, and the count is the one the export's manifest gives (G36).
                 var listed = StashItem.CountListed(staged);
                 staged.Scalar("SELECT COUNT(item_id) + COUNT(used_at) FROM uses");
-                // Older stores already got their strings in the migration. In a current archive the layer lists alone
-                // determine the text we carry into the replacement.
-                if (originalVersion is null || originalVersion >= StoreSchema.CurrentVersion)
+                // Stores below version 5 got their strings in step 5's migration. In a version-5 or newer archive the
+                // layer lists alone determine the text we carry into the replacement.
+                if (originalVersion is null || originalVersion >= SavedLayerText.SchemaVersion)
                 {
                     SavedLayerText.RefreshStaged(staged);
                 }

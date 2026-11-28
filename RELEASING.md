@@ -123,11 +123,11 @@ To build the assets without the suite: `powershell.exe -NoProfile -File tools/bu
 and save settings, and opens them with the current build. The suite never passes `-EarlierCommit`, so every run prints
 `skipped: no -EarlierCommit ...`, and that one `skipped:` line is allowed. The phase needs an earlier build whose store
 is at a lower user version than the current build's, which it reads from the stash that build made: any commit of this
-history from before the store reached version 5 (the one that stores saved layer text for search), and any release since,
+history from before the store reached version 6 (the one that stores pinned tags), and any release since,
 once a later version step follows it.
 
 Add `-EarlierCaption` if that earlier build has the editor. The phase saves a Caption bar in the earlier build,
-then searches by its text and pastes the finished file after upgrading. For the version 5 upgrade, use
+then searches by its text and pastes the finished file after upgrading. For the version 6 upgrade, use
 `powershell.exe -NoProfile -File tools/check-published.ps1 -EarlierCommit 08a3651 -EarlierCaption`.
 
 ## When a run fails

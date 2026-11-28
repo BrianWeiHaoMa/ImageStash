@@ -38,7 +38,7 @@ public sealed class SavedLayerTextMigrationTests
         CollectionAssert.AreEqual(schema, Schema(stash), "the failed step added neither a table nor triggers");
 
         var reopened = await stash.OpenCleanly();
-        Assert.AreEqual(5L, StoreVersion(stash.Folder.StoreFile));
+        Assert.AreEqual((long)StoreSchema.CurrentVersion, StoreVersion(stash.Folder.StoreFile));
         await HasText(reopened, first.Id, ["first caption"], []);
         await HasText(reopened, second.Id, ["second caption"], []);
         var found = (await Finds(reopened, "first caption", first.Id)).Single();
@@ -214,16 +214,24 @@ public sealed class SavedLayerTextMigrationTests
     }
 
     [TestMethod]
-    public async Task ImportDerivesTextFromTheSourceListsEvenIfTheArchiveHasStaleText()
+    [DataRow(5)]
+    [DataRow(6)]
+    public async Task ImportDerivesTextFromTheSourceListsEvenIfTheArchiveHasStaleText(int archiveVersion)
     {
         using var source = new TestStash();
         await source.OpenCleanly();
         var edited = await Save(source, await source.ImportFixture("edited", "still.png"), Caption("source text"));
         var damaged = await Save(source, await source.ImportFixture("damaged", "transparent.png"), Caption("discarded text"));
-        var archive = WithStore(await Export(source, MovingStash.Keeper(source, [])), source.Outside("stale.zip"), $$"""
-            UPDATE items SET layers = '{' WHERE id = {{damaged.Id}};
+        var rewind = archiveVersion == 5 ? $"{VersionFiveStore.WithoutSixthStep}\nPRAGMA user_version = 5;\n" : "";
+        var exported = await Export(source, MovingStash.Keeper(source, []));
+        var archive = WithStore(exported, source.Outside($"stale-v{archiveVersion}.zip"), $$"""
+            {{rewind}}UPDATE items SET layers = '{' WHERE id = {{damaged.Id}};
             UPDATE saved_layer_text SET strings = '["stale text"]';
             """);
+        if (archiveVersion == 5)
+        {
+            archive = Rewritten(archive, source.Outside("stale-v5-manifest.zip"), ("manifest.json", Manifest(storeVersion: 5, items: 2)));
+        }
         using var target = new TestStash();
         var store = await target.OpenCleanly();
 

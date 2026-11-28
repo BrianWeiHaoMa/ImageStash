@@ -21,8 +21,8 @@ public enum SearchFirst
 /// </summary>
 public sealed record SearchMatches(IReadOnlyList<StashItem> Items, int? ElsewhereStart);
 
-/// <summary>The stash-wide tag catalogue and the number of listed items that carry no tag, read together (G4).</summary>
-internal sealed record TagCatalogue(IReadOnlyList<TagCount> Tags, int Untagged);
+/// <summary>The stash-wide tag catalogue, untagged item count, and live pinned tags in pin order, read together (G4).</summary>
+internal sealed record TagCatalogue(IReadOnlyList<TagCount> Tags, int Untagged, IReadOnlyList<string> Pinned);
 
 /// <summary>
 /// The visible rows and the stash-wide tag catalogue (with the untagged item count) as of the same store read; a search's

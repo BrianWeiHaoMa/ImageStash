@@ -8,6 +8,8 @@ namespace ImageStash.Store;
 /// <summary>Whole strings from each of an item's two saved layer lists, in list order (G5, State: The store).</summary>
 internal readonly record struct SavedLayerText(IReadOnlyList<string> Current, IReadOnlyList<string> Previous)
 {
+    internal const int SchemaVersion = 5;
+
     // The current source comes first, then the previous one. Both joins use the projection's primary key.
     internal const string Columns = "committed.strings, previous.strings";
 

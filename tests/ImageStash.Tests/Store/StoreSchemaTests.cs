@@ -10,7 +10,7 @@ namespace ImageStash.Tests.Store;
 [TestClass]
 public sealed class StoreSchemaTests
 {
-    private static readonly string[] Tables = ["items", "tags", "uses", "saved_layer_text"];
+    private static readonly string[] Tables = ["items", "tags", "uses", "saved_layer_text", "pinned_tags"];
 
     private static readonly string[] FinishedFacts = VersionOneStore.SecondStepColumns;
 

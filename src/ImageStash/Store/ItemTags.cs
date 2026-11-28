@@ -54,8 +54,7 @@ internal static class ItemTags
 
     /// <summary>Assigns a picked or dropped tag only while it still has a carrier at the tagging write (G17).</summary>
     public static ItemFactResult AddExisting(StoreContext store, IReadOnlyList<StashItem> items, string tag) =>
-        Add(store, items, [tag], () => ListedRows(store, TagRows(store)).Any(row => SameWord(row.Tag, tag))
-            ? null : NoCarrier(tag));
+        Add(store, items, [tag], () => TryFindListedSpelling(store, tag, out _) ? null : NoCarrier(tag));
 
     /// <summary>Whether every item carries the tag, as both the menu's mark and its toggle decide.</summary>
     public static bool AllCarry(IReadOnlyList<StashItem> items, string tag) =>
@@ -191,6 +190,7 @@ internal static class ItemTags
             if (correctingSpelling)
             {
                 var wrote = CorrectSpelling(store, tag, requested, rows);
+                wrote |= PinnedTags.CorrectSpelling(store, tag, requested);
                 var changedItems = Carriers(listed.Where(row => row.Tag != requested), tag).Count;
                 var recased = new TagRename(requested, changedItems, false);
                 return (Outcome<TagRename>.Of(recased), wrote);
@@ -202,7 +202,11 @@ internal static class ItemTags
             CorrectSpelling(store, requested, destination, rows);
             var changes = carriers.Select(carrier => ChangeMemberships(store, carrier.Item, [destination], [tag]))
                 .OfType<ItemFactDelta>().ToImmutableArray();
-            var receipt = new ItemFactResult(store, UndoRenameAction, [.. changes.Select(_ => Outcome.Done)], changes);
+            var pinUndo = PinnedTags.Rename(store, tag, destination);
+            var receipt = new ItemFactResult(store, UndoRenameAction, [.. changes.Select(_ => Outcome.Done)], changes)
+            {
+                PinRenameUndo = pinUndo,
+            };
             var renamed = new TagRename(destination, carriers.Count, liveDestination is not null, receipt);
             return (Outcome<TagRename>.Of(renamed), true);
         });
@@ -236,6 +240,41 @@ internal static class ItemTags
 
     private static List<TagMembership> Carriers(IEnumerable<TagMembership> listed, string tag) =>
         listed.Where(row => SameWord(row.Tag, tag)).DistinctBy(row => row.Id).ToList();
+
+    /// <summary>Pins a live tag in one transaction, refused by name when no listed item carries it.</summary>
+    public static Outcome Pin(StoreContext store, string tag)
+    {
+        var committed = store.Change<(Outcome Result, bool Wrote)>(PinnedTags.PinAction, () =>
+            TryFindListedSpelling(store, tag, out var spelling)
+                ? (Outcome.Done, PinnedTags.Pin(store, spelling))
+                : (Outcome.Fail(Failure.Refusal(PinnedTags.PinAction, $"#{tag}", NoCarrier(tag))), false),
+            result => result.Wrote);
+        return committed.Succeeded ? committed.Value.Result : committed.Failure;
+    }
+
+    /// <summary>Unpins a live tag in one transaction, refused by name when no listed item carries it.</summary>
+    public static Outcome Unpin(StoreContext store, string tag)
+    {
+        var committed = store.Change<(Outcome Result, bool Wrote)>(PinnedTags.UnpinAction, () =>
+            TryFindListedSpelling(store, tag, out _)
+                ? (Outcome.Done, PinnedTags.Unpin(store, tag))
+                : (Outcome.Fail(Failure.Refusal(PinnedTags.UnpinAction, $"#{tag}", NoCarrier(tag))), false),
+            result => result.Wrote);
+        return committed.Succeeded ? committed.Value.Result : committed.Failure;
+    }
+
+    private static bool TryFindListedSpelling(StoreContext store, string tag, out string spelling)
+    {
+        var match = ListedRows(store, TagRows(store)).FirstOrDefault(row => SameWord(row.Tag, tag));
+        if (match is null)
+        {
+            spelling = "";
+            return false;
+        }
+
+        spelling = match.Tag;
+        return true;
+    }
 
     private static bool SameWord(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
@@ -304,7 +343,9 @@ internal static class ItemTags
                 $"SELECT i.pending_steps FROM items i WHERE {StashItem.NotDeleted} AND NOT EXISTS (SELECT 1 FROM tags t WHERE t.item_id = i.id)",
                 row => row.IsDBNull(0) ? null : row.GetString(0))
                 .Count(steps => StashItem.IsListed(store.Folder, steps));
-            return new TagCatalogue(tags, untagged);
+            var liveByWord = tags.ToDictionary(count => count.Tag, count => count.Tag, StringComparer.OrdinalIgnoreCase);
+            var pinned = PinnedTags.Live(store, liveByWord);
+            return new TagCatalogue(tags, untagged, pinned);
         });
 
     private static IReadOnlyList<TagCount> CountListedTags(StoreContext store, IReadOnlyList<TagMembership> rows)
