@@ -237,10 +237,10 @@ public sealed class StashStore : IDisposable
 
     internal Task<StoreListing> ListFavorites() => ListWithTags(() => ItemQueries.Favorites(store));
 
-    /// <summary>A search's matches, those of the scope <paramref name="first"/> first, with the tag counts of the same read (G4).</summary>
-    internal Task<StoreListing> ListSearch(string query, SearchFirst first) => thread.Read(() =>
+    /// <summary>A search's matches, those of the scope <paramref name="first"/> first, with the tag counts of the same read (G4, G5).</summary>
+    internal Task<StoreListing> ListSearch(string query, SearchFirst first, bool untaggedOnly = false) => thread.Read(() =>
     {
-        var found = ItemQueries.Search(store, query, first);
+        var found = ItemQueries.Search(store, query, first, untaggedOnly);
         var items = found.Succeeded ? Outcome<IReadOnlyList<StashItem>>.Of(found.Value!.Items) : found.Failure!;
         return ReadWithTags(items) with { ElsewhereStart = found.Value?.ElsewhereStart };
     });
@@ -257,7 +257,7 @@ public sealed class StashStore : IDisposable
         thread.Read(() => ReadWithTags(read()));
 
     private StoreListing ReadWithTags(Outcome<IReadOnlyList<StashItem>> items) =>
-        new(items, ItemTags.Counts(store), ListingVersion);
+        new(items, ItemTags.Catalogue(store), ListingVersion);
 
     /// <summary>How many items the whole stash holds, counted as an export's manifest counts them, whatever the window shows (G36).</summary>
     public Task<Outcome<int>> Count() => thread.Read(() => store.Read("Count the stash", () => StashItem.CountListed(store)));

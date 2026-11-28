@@ -14,8 +14,8 @@ public sealed partial class Listing
     /// <summary>A search starts in the chosen scope: Settings has it look there first (G4, G32).</summary>
     public bool SearchStartsInScope => searchLooksIn() == SearchLooksIn.ChosenScopeFirst;
 
-    /// <summary>The chip that is lit: the scope, or All while a query has words and the search looks in the whole stash (G5).</summary>
-    public Scope LitChip => IsSearch && !SearchStartsInScope ? Scope.All : Scope;
+    /// <summary>The chip that is lit: the scope, or All while a search or Untagged is active and the search looks in the whole stash (G5).</summary>
+    public Scope LitChip => ShowingSearch && !SearchStartsInScope ? Scope.All : Scope;
 
     /// <summary>
     /// Where in <see cref="Items"/> the matches from elsewhere in the stash begin, after the chosen scope's (G4); null while
@@ -95,9 +95,12 @@ public sealed partial class Listing
     };
 
     /// <summary>
-    /// What the rows of <paramref name="scope"/> and <paramref name="query"/> are read as: a search is one view per scope
-    /// it lists first, every search in the whole stash one with All's, so keys wait for the rows asked (G8).
+    /// What the rows of <paramref name="scope"/>, <paramref name="query"/> and <paramref name="untaggedOnly"/> are read as:
+    /// a search or Untagged filter is one view per scope it lists first, every search in the whole stash one with All's,
+    /// so keys wait for the rows asked (G8).
     /// </summary>
-    private (Scope Scope, string Query) ListingView(Scope scope, string query) =>
-        !ItemSearch.IsSearch(query) ? (scope, "") : (SearchFirstIn(scope) == SearchFirst.WholeStash ? Scope.All : scope, query);
+    private (Scope Scope, string Query, bool UntaggedOnly) ListingView(Scope scope, string query, bool untaggedOnly) =>
+        !IsSearchOrUntagged(query, untaggedOnly)
+            ? (scope, "", false)
+            : (SearchFirstIn(scope) == SearchFirst.WholeStash ? Scope.All : scope, query, untaggedOnly);
 }

@@ -35,10 +35,10 @@ public static class StashStateView
         StashState.Failed => "failed",
         StashState.Replacing => "replacing",
         _ when listing.IsEmptyStash => "empty",
-        _ when listing.NoMatch => "no match " + listing.Query,
-        _ when listing.Settled && !listing.IsSearch && listing.Items.Count == 0 && listing.Scope == Scope.Favorites => "no favorites",
-        _ when listing.Settled && !listing.IsSearch && listing.Items.Count == 0 && listing.Scope == Scope.Hot => "nothing hot",
-        _ when listing.Settled && !listing.IsSearch && listing.Items.Count == 0 => "nothing recent",
+        _ when listing.NoMatch => listing.UntaggedOnly ? "no match:untagged:" + listing.Query : "no match:query:" + listing.Query,
+        _ when listing.Settled && !listing.ShowingSearch && listing.Items.Count == 0 && listing.Scope == Scope.Favorites => "no favorites",
+        _ when listing.Settled && !listing.ShowingSearch && listing.Items.Count == 0 && listing.Scope == Scope.Hot => "nothing hot",
+        _ when listing.Settled && !listing.ShowingSearch && listing.Items.Count == 0 => "nothing recent",
         _ => null,
     };
 
@@ -82,8 +82,21 @@ public static class StashStateView
             var clear = new Button { Content = "Clear search", HorizontalAlignment = HorizontalAlignment.Center, Focusable = false };
             clear.Click += (_, _) => clearSearch();
             view.Children.Add(IconGlyph.Of("", 28));
-            view.Children.Add(Line($"Nothing matches “{listing.Query}”", 16, FontWeight.SemiBold));
-            view.Children.Add(Line("Every word has to appear in a name, tag or saved caption. Try fewer words.", 12.5));
+            if (listing.UntaggedOnly && !listing.IsSearch)
+            {
+                view.Children.Add(Line($"Nothing in {Listing.UntaggedLabel}", 16, FontWeight.SemiBold));
+                view.Children.Add(Line("Every picture in your stash already has a tag.", 12.5));
+            }
+            else if (listing.UntaggedOnly)
+            {
+                view.Children.Add(Line($"Nothing in {Listing.UntaggedLabel} matches “{listing.Query}”", 16, FontWeight.SemiBold));
+                view.Children.Add(Line("Every word has to appear in an untagged picture's name or saved caption. Try fewer words.", 12.5));
+            }
+            else
+            {
+                view.Children.Add(Line($"Nothing matches “{listing.Query}”", 16, FontWeight.SemiBold));
+                view.Children.Add(Line("Every word has to appear in a name, tag or saved caption. Try fewer words.", 12.5));
+            }
             view.Children.Add(clear);
         }
         else if (listing.Scope == Scope.Favorites)

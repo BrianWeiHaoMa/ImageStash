@@ -28,6 +28,9 @@ internal sealed class TagChipOrder
         ClearPendingChoices();
     }
 
+    /// <summary>Cancels queued tag-chip clicks without discarding held chip places (G5).</summary>
+    public void CancelPendingChoices() => ClearPendingChoices();
+
     public void RequestOrder()
     {
         takeUnfilteredOrder = true;

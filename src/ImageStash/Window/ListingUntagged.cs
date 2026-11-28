@@ -1,0 +1,55 @@
+using ImageStash.Store;
+
+namespace ImageStash.Window;
+
+/// <summary>
+/// The Untagged filter beside the search (G4, G5): one piece of listing state, never a tag, never a word of the query,
+/// and never stored (G31, G36). While it is on, the listing behaves as a search listing only items that carry no tag
+/// (narrowed by any words in the box), and <see cref="UntaggedCount"/> carries the stash-wide count read with the tag
+/// catalogue in the listing's one store read.
+/// </summary>
+public sealed partial class Listing
+{
+    /// <summary>The label for the Untagged filter, defined once for the no-match state, its entry, and its chip (G4, G5).</summary>
+    public const string UntaggedLabel = "Untagged";
+
+    /// <summary>Whether the listing is filtered to pictures that carry no tag (G5).</summary>
+    public bool UntaggedOnly { get; private set; }
+
+    /// <summary>How many listed items in the whole stash carry no tag, read with the tag catalogue (G4).</summary>
+    public int UntaggedCount { get; private set; }
+
+    /// <summary>Whether the listing is a search's: the search box has words, or Untagged is on (G4, G5).</summary>
+    public bool ShowingSearch => IsSearchOrUntagged(Query, UntaggedOnly);
+
+    /// <summary>Turns the Untagged filter on or off, counting the change at once as the person's (G5, G8, G12).</summary>
+    public Task SetUntaggedOnly(bool on) => SetUntaggedOnly(on, input: null);
+
+    /// <summary>Toggles the Untagged filter on or off (G5).</summary>
+    public Task ToggleUntagged() => SetUntaggedOnly(!UntaggedOnly, input: null);
+
+    internal Task SetUntaggedOnly(bool on, long? input)
+    {
+        using var acting = UserAct.Begin(SearchAct);
+        lock (gate)
+        {
+            if (UntaggedOnly == on)
+            {
+                return Task.CompletedTask;
+            }
+
+            UntaggedOnly = on;
+            order.Tags.CancelPendingChoices();
+        }
+
+        CountChange(true, input);
+        return Load(keepSelection: false, showPendingQuery: true, selectionAt: input);
+    }
+
+    private static bool IsSearchOrUntagged(string query, bool untaggedOnly) =>
+        ItemSearch.IsSearch(query) || untaggedOnly;
+
+    private void ClearUntaggedCount() => UntaggedCount = 0;
+
+    private void ApplyUntaggedCount(int count) => UntaggedCount = count;
+}

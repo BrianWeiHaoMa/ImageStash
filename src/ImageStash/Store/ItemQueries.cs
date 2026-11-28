@@ -21,11 +21,14 @@ public enum SearchFirst
 /// </summary>
 public sealed record SearchMatches(IReadOnlyList<StashItem> Items, int? ElsewhereStart);
 
+/// <summary>The stash-wide tag catalogue and the number of listed items that carry no tag, read together (G4).</summary>
+internal sealed record TagCatalogue(IReadOnlyList<TagCount> Tags, int Untagged);
+
 /// <summary>
-/// The visible rows and the stash-wide tag catalogue as of the same store read; a search's rows carry where its matches
-/// from elsewhere begin (<see cref="SearchMatches"/>), every other read's null.
+/// The visible rows and the stash-wide tag catalogue (with the untagged item count) as of the same store read; a search's
+/// rows carry where its matches from elsewhere begin (<see cref="SearchMatches"/>), every other read's null.
 /// </summary>
-internal sealed record StoreListing(Outcome<IReadOnlyList<StashItem>> Items, Outcome<IReadOnlyList<TagCount>> Tags,
+internal sealed record StoreListing(Outcome<IReadOnlyList<StashItem>> Items, Outcome<TagCatalogue> Catalogue,
     (long Commits, long FileSteps) Version)
 {
     public int? ElsewhereStart { get; init; }
@@ -105,23 +108,24 @@ internal static class ItemQueries
     }
 
     /// <summary>
-    /// The items matching every word of <paramref name="query"/> (G5), found across the whole stash: those the scope
-    /// <paramref name="first"/> lists, then the others, each list ordered as G4 says (<see cref="SearchMatches"/>). With no
-    /// words, every item as <see cref="All"/> lists them, as one list.
+    /// The items matching every word of <paramref name="query"/> (G5), found across the whole stash, restricted to items
+    /// carrying no tag when <paramref name="untaggedOnly"/>: those the scope <paramref name="first"/> lists, then the
+    /// others, each list ordered as G4 says (<see cref="SearchMatches"/>). With no words and <paramref name="untaggedOnly"/>
+    /// false, every item as <see cref="All"/> lists them, as one list.
     /// </summary>
-    public static Outcome<SearchMatches> Search(StoreContext store, string query, SearchFirst first)
+    public static Outcome<SearchMatches> Search(StoreContext store, string query, SearchFirst first, bool untaggedOnly = false)
     {
         var words = ItemSearch.Words(query);
-        if (words.Count > 0)
+        if (words.Count > 0 || untaggedOnly)
         {
-            return store.Read("List the stash", () => SearchListed(store, words, first));
+            return store.Read("List the stash", () => SearchListed(store, words, first, untaggedOnly));
         }
 
         var all = All(store);
         return all.Succeeded ? Outcome<SearchMatches>.Of(new SearchMatches(all.Value!, null)) : all.Failure!;
     }
 
-    private static SearchMatches SearchListed(StoreContext store, IReadOnlyList<string> words, SearchFirst first)
+    private static SearchMatches SearchListed(StoreContext store, IReadOnlyList<string> words, SearchFirst first, bool untaggedOnly)
     {
         var tags = StashItem.AllTags(store);
         const int latestUseColumn = StashItem.ColumnCount;
@@ -136,12 +140,18 @@ internal static class ItemQueries
             WHERE {StashItem.NotDeleted}
             """, row =>
             {
-                if (StashItem.ListedFromRow(row, store, tags.GetValueOrDefault(row.GetInt64(0)) ?? []) is not { } item)
+                var itemTags = tags.GetValueOrDefault(row.GetInt64(0)) ?? [];
+                if (untaggedOnly && itemTags.Count > 0)
                 {
                     return null;
                 }
 
-                var atWordStarts = ItemSearch.MatchesAtWordStarts(item, words);
+                if (StashItem.ListedFromRow(row, store, itemTags) is not { } item)
+                {
+                    return null;
+                }
+
+                var atWordStarts = words.Count == 0 || ItemSearch.MatchesAtWordStarts(item, words);
                 if (!atWordStarts)
                 {
                     // The text of the picture on disk, which differs from the committed layers while a Save has not caught up:

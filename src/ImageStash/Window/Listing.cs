@@ -72,7 +72,7 @@ public sealed partial class Listing
     /// <summary>A refresh asked to keep the person's place (<see cref="ItemAtPlaceLeft"/>), and no load has applied since.</summary>
     private bool placeAsked;
     private bool loadFailed;
-    private (Scope Scope, string Query)? displayedView;
+    private (Scope Scope, string Query, bool UntaggedOnly)? displayedView;
     private bool stashEmpty;
     private int started;
     private int applied;
@@ -228,7 +228,7 @@ public sealed partial class Listing
 
     // A refresh failure can leave an unchanged, already-listed item usable for G8.
     // Rows belonging to a different query or scope cannot answer a keyboard command.
-    internal bool ShowsRequestedView => displayedView == ListingView(Scope, Query);
+    internal bool ShowsRequestedView => displayedView == ListingView(Scope, Query, UntaggedOnly);
     internal bool ShowsPriorViewAfterFailure => Settled && loadFailed && displayedView is not null && !ShowsRequestedView;
     internal bool SelectionReadPending => !Settled && selectionResetWaiting;
     // Reaffirming a tile or opening an overlay can supersede keys without changing the import's selection count.
@@ -242,8 +242,8 @@ public sealed partial class Listing
     /// <summary>The stash is open, nothing is searched, and it holds no item at all: the empty state (G2).</summary>
     public bool IsEmptyStash => State == StashState.Open && Settled && !IsSearch && Items.Count == 0 && stashEmpty;
 
-    /// <summary>A query with words matched nothing: the no-match state, which names the query (G5).</summary>
-    public bool NoMatch => State == StashState.Open && Settled && IsSearch && Items.Count == 0;
+    /// <summary>A search or Untagged filter matched nothing in a non-empty stash: the no-match state (G5).</summary>
+    public bool NoMatch => State == StashState.Open && Settled && ShowingSearch && ShowsRequestedView && Items.Count == 0 && !IsEmptyStash;
 
     /// <summary>
     /// The stash opened, at start or at the folder a Move switched to: every part reads it from here on, and a load of
@@ -350,6 +350,7 @@ public sealed partial class Listing
     private void ClearTagCounts()
     {
         order.Tags.ForgetRead();
+        ClearUntaggedCount();
         searchRead = null;
         Chips = [];
         tagsVersion = null;
@@ -712,6 +713,8 @@ public sealed partial class Listing
         string query;
         Scope scope;
         bool reset;
+        bool hasWords;
+        bool untaggedOnly;
         bool searching;
         bool readCoveredHeld;
         SearchFirst first;
@@ -724,8 +727,9 @@ public sealed partial class Listing
                 LastSelectionReset = Math.Max(LastSelectionReset, selectionAt ?? NextInput());
                 keyboardRangeAnchor = null;
             }
-            (query, scope, reset) = (Query, Scope, resetPending);
-            searching = ItemSearch.IsSearch(query);
+            (query, scope, reset, untaggedOnly) = (Query, Scope, resetPending, UntaggedOnly);
+            hasWords = ItemSearch.IsSearch(query);
+            searching = IsSearchOrUntagged(query, untaggedOnly);
             first = SearchFirstIn(scope);
             // Search can cover Hot or Recent. Read its membership on refresh so successive arrivals still join in order.
             readCoveredHeld = ListingOrder.Holds(scope) && searching && order.HeldReadPending;
@@ -745,8 +749,8 @@ public sealed partial class Listing
         }
 
         // Keep the search read available to a click that follows it, even if toggling a lit chip supersedes the display.
-        var reading = Run(opened, query, scope, first, reset, () => ReferenceEquals(store, opened));
-        searchRead = searching ? (query, reading) : null;
+        var reading = Run(opened, query, untaggedOnly, scope, first, reset, () => ReferenceEquals(store, opened));
+        searchRead = hasWords ? (query, reading) : null;
         if (showPendingQuery)
         {
             Raise();
@@ -794,7 +798,7 @@ public sealed partial class Listing
                 if (loaded.Items.Succeeded)
                 {
                     ApplyLoadedItems(loaded, searching, reset, keepSelection);
-                    if (searching)
+                    if (hasWords)
                     {
                         order.Tags.Matched(query, Items, ElsewhereStart);
                     }
@@ -805,7 +809,7 @@ public sealed partial class Listing
                     order.Held(scope, held);
                 }
 
-                ApplyListingTags(counted, version, query, searching, loaded.Items.Succeeded);
+                ApplyListingTags(counted, version, query, hasWords, loaded.Items.Succeeded);
             }
         }
 
@@ -859,8 +863,8 @@ public sealed partial class Listing
         }
 
         // A refresh that supersedes a search or first-show reset keeps its move to the first item.
-        var sameView = displayedView == ListingView(Scope, Query);
-        displayedView = ListingView(Scope, Query);
+        var sameView = displayedView == ListingView(Scope, Query, UntaggedOnly);
+        displayedView = ListingView(Scope, Query, UntaggedOnly);
         ElsewhereStart = searching ? loaded.Read.ElsewhereStart : null;
         // A newer personal selection on a displayed tile survives a pending reset if that tile is still listed.
         var choseSinceReset = selectionResetWaiting && Math.Max(LastPersonChange, LastSelectionInput) > LastSelectionReset;
@@ -934,12 +938,15 @@ public sealed partial class Listing
     /// twice; null once <paramref name="current"/> says that store is no longer the listing's, so no second call reaches
     /// a store a Move has closed (G30).
     /// </summary>
-    private static async Task<Loaded?> Run(StashStore store, string query, Scope scope, SearchFirst first, bool reset, Func<bool> current)
+    private static async Task<Loaded?> Run(StashStore store, string query, bool untaggedOnly, Scope scope, SearchFirst first, bool reset, Func<bool> current)
     {
-        if (ItemSearch.IsSearch(query))
+        if (IsSearchOrUntagged(query, untaggedOnly))
         {
-            var matches = await store.ListSearch(query, first);
-            return new Loaded(matches, scope, matches.Items.Value is { Count: > 0 } ? false : null);
+            var matches = await store.ListSearch(query, first, untaggedOnly);
+            bool? empty = matches.Items.Value is { Count: > 0 } ? false
+                : matches.Catalogue.Value is { } catalogue ? catalogue.Tags.Count == 0 && catalogue.Untagged == 0
+                : null;
+            return new Loaded(matches, scope, empty);
         }
 
         if (reset)

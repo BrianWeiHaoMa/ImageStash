@@ -289,13 +289,28 @@ internal static class ItemTags
     public static Outcome<IReadOnlyList<TagCount>> Counts(StoreContext store)
     {
         var rows = store.Read(CountAction, () => TagRows(store));
-        if (!rows.Succeeded)
-        {
-            return rows.Failure;
-        }
+        return rows.Succeeded ? Outcome<IReadOnlyList<TagCount>>.Of(CountListedTags(store, rows.Value!)) : rows.Failure;
+    }
 
+    /// <summary>
+    /// The stash-wide tag counts (<see cref="Counts"/>) together with the number of listed items that carry no tag (G4),
+    /// read in one store read and a fixed number of statements over the stash (E4).
+    /// </summary>
+    public static Outcome<TagCatalogue> Catalogue(StoreContext store) =>
+        store.Read(CountAction, () =>
+        {
+            var tags = CountListedTags(store, TagRows(store));
+            var untagged = store.Query(
+                $"SELECT i.pending_steps FROM items i WHERE {StashItem.NotDeleted} AND NOT EXISTS (SELECT 1 FROM tags t WHERE t.item_id = i.id)",
+                row => row.IsDBNull(0) ? null : row.GetString(0))
+                .Count(steps => StashItem.IsListed(store.Folder, steps));
+            return new TagCatalogue(tags, untagged);
+        });
+
+    private static IReadOnlyList<TagCount> CountListedTags(StoreContext store, IReadOnlyList<TagMembership> rows)
+    {
         var carriers = new Dictionary<string, (string Spelling, HashSet<long> Items)>(StringComparer.OrdinalIgnoreCase);
-        foreach (var row in ListedRows(store, rows.Value!))
+        foreach (var row in ListedRows(store, rows))
         {
             if (!carriers.TryGetValue(row.Tag, out var carrier))
             {
@@ -305,11 +320,11 @@ internal static class ItemTags
             carrier.Items.Add(row.Id);
         }
 
-        return Outcome<IReadOnlyList<TagCount>>.Of(carriers.Values
+        return carriers.Values
             .Select(carrier => new TagCount(carrier.Spelling, carrier.Items.Count))
             .OrderByDescending(count => count.Items)
             .ThenBy(count => count.Tag, StringComparer.OrdinalIgnoreCase)
-            .ToList());
+            .ToList();
     }
 
     private sealed record TagMembership(long Id, string Tag, string? PendingSteps, bool Deleted, string Name, string FileName)

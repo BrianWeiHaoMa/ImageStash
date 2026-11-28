@@ -17,16 +17,19 @@ public sealed partial class Listing
 
     internal TagCount? LiveTag(string tag) => order.Tags.LiveTag(tag);
 
-    internal bool CanFilterTag(string tag, bool searching, bool lit) =>
-        order.Tags.FilterAvailability(tag, Query, searching, lit) ?? !Settled;
+    private bool BlockedByUntagged(bool lit, bool fromPicker = false) => !fromPicker && UntaggedOnly && !lit;
 
-    private void ApplyListingTags(Outcome<IReadOnlyList<TagCount>> counted, (long Commits, long FileSteps) version,
+    internal bool CanFilterTag(string tag, bool searching, bool lit) =>
+        !BlockedByUntagged(lit) && (order.Tags.FilterAvailability(tag, Query, searching, lit) ?? !Settled);
+
+    private void ApplyListingTags(Outcome<TagCatalogue> counted, (long Commits, long FileSteps) version,
         string query, bool searching, bool itemsLoaded)
     {
-        if (counted.Value is { } currentTags)
+        if (counted.Value is { } catalogue)
         {
             tagsVersion = version;
-            order.Tags.Counted(currentTags);
+            ApplyUntaggedCount(catalogue.Untagged);
+            order.Tags.Counted(catalogue.Tags);
         }
 
         Chips = order.Tags.Shown(query, searching, rank: itemsLoaded && counted.Succeeded);
@@ -38,6 +41,11 @@ public sealed partial class Listing
         var chips = order.Tags;
         var revision = chips.Revision;
         var lit = LitTags.Contains(tag, StringComparer.OrdinalIgnoreCase);
+        if (BlockedByUntagged(lit, fromPicker))
+        {
+            return Task.CompletedTask;
+        }
+
         if (lit || !(TagChoicePending || (!fromPicker && IsSearch && !Settled)))
         {
             return ApplyTagChoice(tag, chips, revision, fromPicker, pending: null);
@@ -95,8 +103,9 @@ public sealed partial class Listing
             }
 
             var lit = LitTags.Contains(live.Tag);
-            if (!fromPicker && (chips.FilterAvailability(tag, Query, IsSearch, lit) != true
-                || (pending is not null && !Chips.Any(place => string.Equals(place.Tag, tag, StringComparison.OrdinalIgnoreCase)))))
+            if (BlockedByUntagged(lit, fromPicker)
+                || (!fromPicker && (chips.FilterAvailability(tag, Query, IsSearch, lit) != true
+                    || (pending is not null && !Chips.Any(place => string.Equals(place.Tag, tag, StringComparison.OrdinalIgnoreCase))))))
             {
                 return Task.CompletedTask;
             }
