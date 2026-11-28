@@ -72,6 +72,8 @@ public sealed class TagPicker : Popup
     private UntaggedPickerHeader? headerView;
     private TagManagementMenu? renaming;
     private IDisposable? windowPresses;
+    private Control? trackedAnchor;
+    private TopLevel? trackedHost;
 
     /// <summary>The window the list shows in while it is open, whose scaling its width follows; null otherwise.</summary>
     private TopLevel? openIn;
@@ -165,6 +167,7 @@ public sealed class TagPicker : Popup
             // Closed by any way: a row's draft has ended with its row, and no later press keeps it.
             windowPresses?.Dispose();
             windowPresses = null;
+            StopFollowingAnchor();
             renaming = null;
         }
     }
@@ -197,7 +200,20 @@ public sealed class TagPicker : Popup
         TagPickerHeader? header = null, Action? onPickHeader = null)
     {
         picked = onPick;
-        PlacementTarget = anchor;
+        var host = TopLevel.GetTopLevel(anchor);
+        // Anchor through the host window's coordinates so PlacementRect changes whenever an ancestor (such as
+        // TagField's WrapPanel or ScrollViewer) moves the button; Avalonia's Popup only watches PlacementTarget.Bounds.
+        if (host is not null && AnchorRect(anchor, host) is { } rect)
+        {
+            PlacementTarget = host;
+            PlacementRect = rect;
+        }
+        else
+        {
+            PlacementTarget = anchor;
+            PlacementRect = null;
+        }
+
         OverlayInputPassThroughElement = anchor;
         list.MaxHeight = Math.Max(0, TagListHeight.For(anchor) - (header is null ? 0 : UntaggedPickerHeader.ReservedHeight));
         measuredText.Clear();
@@ -213,7 +229,7 @@ public sealed class TagPicker : Popup
             headerView?.Detach(card, list);
         }
 
-        if (TopLevel.GetTopLevel(anchor) is { } host)
+        if (host is not null)
         {
             MeasureEntries(entries, header, host.RenderScaling);
         }
@@ -224,10 +240,58 @@ public sealed class TagPicker : Popup
         windowPresses = anchor.GetSelfAndVisualAncestors().OfType<Interactive>().Last()
             .AddDisposableHandler(PointerPressedEvent, PressedInWindow, RoutingStrategies.Tunnel, handledEventsToo: true);
         SetCurrentValue(IsOpenProperty, true);
+        FollowAnchor(anchor, host);
         // The list shows in a window of its own beside its anchor, which may lie on another display than the opener's
         // window, at another scaling: its width follows that window's.
         FollowScaling(TopLevel.GetTopLevel(card));
     }
+
+    private void FollowAnchor(Control anchor, TopLevel? host)
+    {
+        StopFollowingAnchor();
+        if (host is null)
+        {
+            return;
+        }
+
+        trackedAnchor = anchor;
+        trackedHost = host;
+        anchor.LayoutUpdated += AnchorLayoutUpdated;
+    }
+
+    private void StopFollowingAnchor()
+    {
+        if (trackedAnchor is not null)
+        {
+            trackedAnchor.LayoutUpdated -= AnchorLayoutUpdated;
+            trackedAnchor = null;
+        }
+
+        trackedHost = null;
+        PlacementRect = null;
+    }
+
+    private void AnchorLayoutUpdated(object? sender, EventArgs e)
+    {
+        if (!IsOpen || trackedAnchor is not { } anchor || trackedHost is not { } host)
+        {
+            return;
+        }
+
+        if (!anchor.IsEffectivelyVisible || TopLevel.GetTopLevel(anchor) != host)
+        {
+            Close();
+            return;
+        }
+
+        if (AnchorRect(anchor, host) is { } rect && PlacementRect != rect)
+        {
+            PlacementRect = rect;
+        }
+    }
+
+    private static Rect? AnchorRect(Control anchor, TopLevel host) =>
+        anchor.TranslatePoint(default, host) is { } at ? new Rect(at, anchor.Bounds.Size) : null;
 
     /// <summary>From now on the card's width is made for <paramref name="window"/>'s scaling, now and whenever it changes; none for null.</summary>
     private void FollowScaling(TopLevel? window)

@@ -511,4 +511,31 @@ public sealed class TagFieldTests
         Assert.IsFalse(overlayField.SuggestionRowVisible);
         Assert.AreEqual(0d, overlayField.SuggestionRowMinHeight);
     });
+
+    [TestMethod]
+    public void TheTagBoxAndEveryTagButtonShareOneWrapPanelItemSoTheyWrapTogether() => ControlThread.Run(() =>
+    {
+        foreach (var field in new[] { new TagField(), new PreviewTags().Field })
+        {
+            field.Show(["cat", "dog"], [new("cat", 1), new("dog", 1), new("extra", 1)], ["cat", "dog"]);
+            var wrap = field.Children.OfType<WrapPanel>().First();
+            var box = field.GetVisualDescendants().OfType<TextBox>().Single();
+            var everyTag = field.GetVisualDescendants().OfType<Button>()
+                .Single(button => AutomationProperties.GetName(button) == "Every tag");
+
+            Assert.HasCount(3, wrap.Children, "two tag chips plus one combined input unit");
+            var inputUnit = wrap.Children[^1];
+            Assert.IsTrue(inputUnit.IsVisualAncestorOf(box), "the text box belongs to the combined unit");
+            Assert.IsTrue(inputUnit.IsVisualAncestorOf(everyTag), "the Every tag button belongs to the same unit so it cannot wrap alone");
+            Assert.IsTrue(inputUnit.IsVisualAncestorOf(field.Picker), "the picker stays under the chevron anchor so routed keys still reach the field");
+
+            field.Show(["cat", "dog", "bird"], [new("cat", 1), new("dog", 1), new("bird", 1)], ["cat", "dog", "bird"]);
+            Assert.HasCount(4, wrap.Children, "refreshing tags replaces only the chips");
+            Assert.AreSame(inputUnit, wrap.Children[^1]);
+
+            field.Show([], [new("extra", 1)], []);
+            Assert.HasCount(1, wrap.Children, "clearing all tags leaves the combined input unit intact");
+            Assert.AreSame(inputUnit, wrap.Children[^1]);
+        }
+    });
 }

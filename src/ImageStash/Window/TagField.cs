@@ -98,7 +98,7 @@ public sealed class TagField : StackPanel
         everyTag.Click += (_, _) => ToggleList();
         // A native popup routes keys to its Popup control. Keeping that control in the visual tree gives those keys
         // the same window and field handlers as keys from the box.
-        pickerAnchor = new Grid { IsVisible = false, Children = { everyTag, Picker } };
+        pickerAnchor = new Grid { IsVisible = false, Margin = new Thickness(6, 0, 0, 0), Children = { everyTag, Picker } };
         // A list kept open on tags that lost their last items leaves nothing to offer once it closes.
         Picker.PropertyChanged += (_, e) =>
         {
@@ -107,7 +107,8 @@ public sealed class TagField : StackPanel
                 ShowEveryTag();
             }
         };
-        tagsAndBox = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6, Children = { box, pickerAnchor } };
+        // One WrapPanel child holds the box and chevron so wrapping moves them together instead of stranding the chevron on the next row.
+        tagsAndBox = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6, Children = { new InputPair(box, pickerAnchor, box.MinWidth) } };
         suggestionRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 4, LineSpacing = 4, IsVisible = false };
         Children.Add(tagsAndBox);
         Children.Add(suggestionRow);
@@ -214,7 +215,7 @@ public sealed class TagField : StackPanel
             }
 
             Tags = tags;
-            tagsAndBox.Children.RemoveRange(0, tagsAndBox.Children.Count - 2);
+            tagsAndBox.Children.RemoveRange(0, tagsAndBox.Children.Count - 1);
             tagsAndBox.Children.InsertRange(0, tags.Select(TagWithRemove));
             if (focusedTag is not null)
             {
@@ -586,6 +587,44 @@ public sealed class TagField : StackPanel
         chip.Classes.Add(LookStyles.TagFieldChip);
         chip.Bind(Border.CornerRadiusProperty, chip.GetResourceObservable(LookKeys.ControlRadius));
         return chip;
+    }
+
+    /// <summary>
+    /// Keeps the tag text box and its Every tag chevron as one wrapping unit: at normal widths the box keeps its
+    /// preferred minimum so the pair wraps cleanly beside chips, while in a very narrow field the box yields room to the
+    /// chevron instead of overflowing or overlapping it.
+    /// </summary>
+    private sealed class InputPair : Grid
+    {
+        private readonly TextBox box;
+        private readonly Control pickerAnchor;
+        private readonly double preferredBoxMinWidth;
+
+        public InputPair(TextBox box, Control pickerAnchor, double preferredBoxMinWidth)
+        {
+            this.box = box;
+            this.pickerAnchor = pickerAnchor;
+            this.preferredBoxMinWidth = preferredBoxMinWidth;
+            ColumnDefinitions = new ColumnDefinitions("*,Auto");
+            Children.Add(box);
+            Children.Add(pickerAnchor);
+            SetColumn(pickerAnchor, 1);
+        }
+
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            var reserved = 0d;
+            if (pickerAnchor.IsVisible)
+            {
+                pickerAnchor.Measure(availableSize);
+                reserved = pickerAnchor.DesiredSize.Width;
+            }
+
+            box.MinWidth = double.IsInfinity(availableSize.Width)
+                ? preferredBoxMinWidth
+                : Math.Min(preferredBoxMinWidth, Math.Max(0, availableSize.Width - reserved));
+            return base.MeasureOverride(availableSize);
+        }
     }
 }
 
