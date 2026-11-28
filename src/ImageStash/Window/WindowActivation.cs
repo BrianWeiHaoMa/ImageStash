@@ -40,6 +40,13 @@ public sealed class WindowActivation
     private readonly PasteHide forPaste;
 
     /// <summary>
+    /// Raised at the end of the window's one hide, but a capture's, which the capture puts back (G3), and when a summon
+    /// meanwhile means a capture will not put the flyout back: true when it hid as a flyout, false for the pinned window's
+    /// Close; the next summon's clean start after a use is taken here (G1).
+    /// </summary>
+    public event Action<bool>? Hidden;
+
+    /// <summary>
     /// Follows <paramref name="window"/>'s activation, deactivation and Close from now on; <paramref name="dialogUp"/> and
     /// <paramref name="dragInProgress"/> say whether a dialog the window opened is up and a drag it started is in progress;
     /// <paramref name="preview"/> is the preview a hide closes (G1); <paramref name="heldKeys"/> are the keys the window
@@ -315,7 +322,12 @@ public sealed class WindowActivation
     /// A capture's hide that nothing will put back, since a summon showed the window meanwhile: the preview it kept closes
     /// as at any other hide, so that summon lands in the search box (G1, G3).
     /// </summary>
-    public void CaptureHideForgotten() => ClosePreviewAtHide(chrome.Pinned, forCapture: false);
+    public void CaptureHideForgotten()
+    {
+        ClosePreviewAtHide(chrome.Pinned, forCapture: false);
+        // Not put back, the capture's hide of the flyout was its first hide after any use (G1).
+        Hidden?.Invoke(true);
+    }
 
     private void Hide(bool pinnedAfter, bool forCapture)
     {
@@ -329,7 +341,12 @@ public sealed class WindowActivation
             open.Close();
         }
 
+        var flyout = !chrome.Pinned;
         window.Hide();
+        if (!forCapture)
+        {
+            Hidden?.Invoke(flyout);
+        }
     }
 
     private void ClosePreviewAtHide(bool pinnedAfter, bool forCapture)

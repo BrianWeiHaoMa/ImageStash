@@ -27,7 +27,8 @@ public sealed partial class Handoff
     /// the window would wait for the next summon (G8, G35). One use is recorded after the keystroke, or once the copy alone is made (G10).
     /// The notification stands on the display <paramref name="hide"/> says the stash window stood on as the paste was
     /// asked (G16). A paste that hid the flyout starts the next summon on Recent once its use is recorded, unless the
-    /// window was shown again meanwhile, whose search and selection are the person's (G1). The one-at-a-time gate is held
+    /// window was shown again meanwhile, whose search and selection are the person's; one the flyout stayed up through
+    /// leaves that start to its next hide (G1, <c>HandoffEnding.cs</c>). The one-at-a-time gate is held
     /// from the write through the keystroke, so nothing else ImageStash writes lands on the clipboard before the target
     /// pastes it, and so are the items' file names, so no other item comes under them before then.
     /// </summary>
@@ -64,7 +65,7 @@ public sealed partial class Handoff
             var writing = WriteCurrent(owner, current.Value!);
             if (await Kept(hide) is { } kept)
             {
-                // The flyout stays, so a held Enter's repeats stay with ImageStash, and nothing starts the next summon anew (G1).
+                // The flyout stays, so a held Enter's repeats stay with ImageStash; its next hide starts the next summon clean, as a copy's does (G1).
                 var copied = await writing;
                 if (!copied.Succeeded)
                 {
@@ -72,6 +73,7 @@ public sealed partial class Handoff
                 }
 
                 fallback.Raise(kept, target.AppName, stoodOn);
+                CleanStartAtNextHide();
                 await Record(items);
                 return NotPasted(kept, target);
             }
@@ -154,26 +156,11 @@ public sealed partial class Handoff
         await bound.CancelAsync();
         return first == letGo;
     }
-
-    /// <summary>
-    /// The paste's use, then, when it left the flyout <paramref name="hidden"/> and nothing has shown the window since
-    /// <paramref name="shownBefore"/>, Recent with no search and its first item, the one just handed over, selected alone,
-    /// for the next summon (G1, G4); the pinned window, a flyout a dialog or drag of its own kept up, or one the person
-    /// summoned meanwhile, as it is.
-    /// </summary>
-    private async Task Recorded(IReadOnlyList<StashItem> items, bool hidden, int shownBefore, PasteHide hide)
-    {
-        await Record(items);
-        if (hidden && hide.TimesShown() == shownBefore)
-        {
-            await listing.ShowScope(Scope.Recent, byPerson: false);
-        }
-    }
 }
 
 /// <summary>
-/// The window's part in a paste into a target (G8): <see cref="Hide"/> hides the flyout as the paste hides it and answers
-/// whether it is hidden after (G1, G2); <see cref="HeldKeys"/> are the keys the window holds down, an Enter among which the
+/// The window's part in a paste into a target (G8), and in a drag-out whose drop landed (G2): <see cref="Hide"/> hides the
+/// flyout as the paste hides it and answers whether it is hidden after (G1, G2); <see cref="HeldKeys"/> are the keys the window holds down, an Enter among which the
 /// paste waits to be let go before any other app is given the front (N3); with none, nothing is held.
 /// </summary>
 public sealed record PasteHide(Func<bool> Hide, PressOnce? HeldKeys = null)

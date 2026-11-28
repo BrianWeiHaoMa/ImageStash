@@ -105,7 +105,7 @@ public sealed class HandoffFileNamesTests
             replacement = handing.Import.Drop(new DropContents([Handing.File(source)], false, false, [])).Result.Single().Item!;
         };
 
-        await handing.Handoff.DragOut([selected], handing.Drag, _ => { }, () => { });
+        await handing.Handoff.DragOut([selected], handing.Drag, _ => { }, () => { }, handing.Hide);
 
         Assert.AreNotEqual(replacement!.FilePath, handing.Clipboard.Dragged.Single().Single(), "the drop never hands over a new item under the dragged one's file name (G9)");
     }
@@ -125,7 +125,7 @@ public sealed class HandoffFileNamesTests
         }
 
         var dragging = 0;
-        var dragged = await handing.Handoff.DragOut([shown], handing.Drag, _ => dragging++, () => dragging++);
+        var dragged = await handing.Handoff.DragOut([shown], handing.Drag, _ => dragging++, () => dragging++, handing.Hide);
 
         Assert.AreEqual("Can't drag out: animated changed in the stash since it was shown.", dragged.Failure?.Sentence);
         Assert.AreEqual(dragged.Failure!.Sentence, handing.Notices.Shown.Single().Text);
@@ -190,7 +190,7 @@ public sealed class HandoffFileNamesTests
             replacement = handing.Import.Drop(new DropContents([Handing.File(source)], false, false, [])).Result.Single().Item!;
         };
 
-        await handing.Handoff.DragOut([waiting], handing.Drag, _ => { }, () => { });
+        await handing.Handoff.DragOut([waiting], handing.Drag, _ => { }, () => { }, handing.Hide);
 
         Assert.AreNotEqual(replacement!.FilePath, handing.Clipboard.Dragged.Single().Single(), "the drop never hands over the new item's file (G9)");
     }

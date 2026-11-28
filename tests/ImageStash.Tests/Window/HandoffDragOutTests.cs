@@ -22,7 +22,7 @@ public sealed class HandoffDragOutTests
         var dragging = false;
         handing.Clipboard.DuringDrag = () => steps.Add($"drag, in progress {dragging}, uses {handing.Stash.Store!.Recent().Result.Value!.Count}");
 
-        var dragged = await handing.Handoff.DragOut(three, handing.Drag, now => steps.Add($"in progress {dragging = now}"), () => steps.Add($"ended, in progress {dragging}"));
+        var dragged = await handing.Handoff.DragOut(three, handing.Drag, now => steps.Add($"in progress {dragging = now}"), () => steps.Add($"ended, in progress {dragging}"), handing.Hide);
 
         Assert.IsTrue(dragged.Succeeded, dragged.Failure?.Sentence);
         CollectionAssert.AreEqual(three.Select(item => item.FilePath).ToList(), handing.Clipboard.Dragged.Single().ToList(), "the selection's files, in order (G9)");
@@ -44,9 +44,11 @@ public sealed class HandoffDragOutTests
         await handing.Copy([second]);
         await handing.Listing.ShowScope(Scope.Recent);
         handing.Listing.Focus(first.Id);
+        // A window the drop leaves up: pinned, or held by a dialog of its own (G2).
+        handing.PasteHidesFlyout = false;
         handing.Stash.Clock.Now += TimeSpan.FromMinutes(1);
 
-        await handing.Handoff.DragOut(handing.Listing.SelectedItems, handing.Drag, _ => { }, () => { });
+        await handing.Handoff.DragOut(handing.Listing.SelectedItems, handing.Drag, _ => { }, () => { }, handing.Hide);
 
         CollectionAssert.AreEqual(new[] { second.Id, first.Id }, handing.Listing.Items.Select(item => item.Id).ToList(), "Recent while it shows (G4)");
         Assert.AreEqual(first.Id, (await handing.Stash.Store!.Recent()).Value![0].Id, "the drop already recorded its use");
@@ -63,7 +65,7 @@ public sealed class HandoffDragOutTests
         var ended = 0;
         var dragging = false;
 
-        var dragged = await handing.Handoff.DragOut(handing.Items, handing.Drag, now => dragging = now, () => ended++);
+        var dragged = await handing.Handoff.DragOut(handing.Items, handing.Drag, now => dragging = now, () => ended++, handing.Hide);
 
         Assert.IsTrue(dragged.Succeeded);
         Assert.HasCount(1, handing.Clipboard.Dragged);
@@ -82,7 +84,7 @@ public sealed class HandoffDragOutTests
         var dragging = false;
         var ended = 0;
 
-        var dragged = await handing.Handoff.DragOut(handing.Items, handing.Drag, now => dragging = now, () => ended++);
+        var dragged = await handing.Handoff.DragOut(handing.Items, handing.Drag, now => dragging = now, () => ended++, handing.Hide);
 
         Assert.AreEqual(failure, dragged.Failure);
         Assert.AreEqual("Couldn't drag out (photo.jpg): the file could not be handed over.", handing.Notices.Shown.Single().Text, "named (G35)");
@@ -91,7 +93,7 @@ public sealed class HandoffDragOutTests
         Assert.IsEmpty(handing.Stash.Store!.Recent().Result.Value!);
 
         handing.Clipboard.DragEnds = Outcome<bool>.Of(true);
-        var again = await handing.Handoff.DragOut(handing.Items, handing.Drag, now => dragging = now, () => ended++);
+        var again = await handing.Handoff.DragOut(handing.Items, handing.Drag, now => dragging = now, () => ended++, handing.Hide);
 
         Assert.IsTrue(again.Succeeded);
         Assert.HasCount(1, handing.Uses());
@@ -101,14 +103,17 @@ public sealed class HandoffDragOutTests
     public async Task AUseTheStoreRefusesAfterALandedDropIsNamedAndTheDragStaysDone()
     {
         using var handing = await Handing.Open("animated.gif");
+        // The drop hides the flyout, whose start on Recent then cannot read the held store.
+        handing.LoadsMayFail = true;
         Outcome dragged;
         using (handing.Stash.HoldStore())
         {
-            dragged = await handing.Handoff.DragOut(handing.Items, handing.Drag, _ => { }, () => { });
+            dragged = await handing.Handoff.DragOut(handing.Items, handing.Drag, _ => { }, () => { }, handing.Hide);
         }
 
         Assert.IsTrue(dragged.Succeeded, "the drop landed, so the drag-out is done (G10)");
         Assert.StartsWith("Couldn't record a use: ", handing.Notices.Shown.Single().Text);
+        Assert.StartsWith("Couldn't list recent items: ", handing.LoadFailures.Single().Sentence, "the hidden flyout's start on Recent could not read the held store");
         Assert.IsEmpty(handing.Uses());
     }
 
@@ -129,7 +134,7 @@ public sealed class HandoffDragOutTests
             holder.Dispose();
         };
 
-        var dragged = await handing.Handoff.DragOut([tile], handing.Drag, _ => { }, () => { });
+        var dragged = await handing.Handoff.DragOut([tile], handing.Drag, _ => { }, () => { }, handing.Hide);
 
         Assert.IsTrue(dragged.Succeeded, dragged.Failure?.Sentence);
         Assert.IsTrue(droppedFinished, "no change of the item since its listing, so its finished picture is dropped though the store is held (G9); the held-store refusal is the handoff's and Ctrl+C's (G8)");
@@ -143,7 +148,7 @@ public sealed class HandoffDragOutTests
         using var handing = await Handing.Open("photo.jpg");
         var dragging = false;
 
-        var dragged = await handing.Handoff.DragOut([], handing.Drag, now => dragging = true, () => dragging = true);
+        var dragged = await handing.Handoff.DragOut([], handing.Drag, now => dragging = true, () => dragging = true, handing.Hide);
 
         Assert.IsTrue(dragged.Succeeded);
         Assert.IsEmpty(handing.Clipboard.Dragged);

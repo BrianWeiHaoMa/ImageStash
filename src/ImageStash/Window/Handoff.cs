@@ -66,8 +66,9 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
     /// <summary>
     /// Enter, <c>Ctrl+C</c>, a double-click and the item menu's first entry: puts <paramref name="items"/>, in the order given, on the clipboard with
     /// <paramref name="owner"/> as its owner, then records their uses and refreshes the listing, so Recent lists them
-    /// first while the window stays (G4). A copy pressed during another runs after it, never inside it. Every failure
-    /// is also raised as a notice, so a caller shows nothing twice (G35).
+    /// first while the window stays (G4), and the window's next hide starts its next summon clean (G1,
+    /// <c>HandoffEnding.cs</c>). A copy pressed during another runs after it, never inside it. Every failure is also
+    /// raised as a notice, so a caller shows nothing twice (G35).
     /// </summary>
     public async Task<Outcome> Copy(TopLevel owner, IReadOnlyList<StashItem> items)
     {
@@ -97,6 +98,8 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
             }
 
             copied = written.Value!;
+            // Armed as the copy completes, before its record's awaits, so the first hide after it, however soon, takes it (G1).
+            CleanStartAtNextHide();
             await Record(items);
         }
         finally
@@ -272,11 +275,13 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
     /// returned, so the flyout stays meanwhile (G2); <paramref name="dragEnded"/> then lets the window judge its hide
     /// rule once more, since a focus lost to another app during the drag was judged while it was in progress. A drop
     /// that landed records one use on each item, as a copy does; a drag cancelled or taken by nothing records nothing;
-    /// one that failed is named and records nothing (G10, G35). The items' file names are held from its start until it
+    /// one that failed is named and records nothing (G10, G35). A drop that landed hides the flyout through
+    /// <paramref name="hide"/>, the paste's hide with G2's holds, before its use is recorded, and ends as a paste ends
+    /// (G1, G2, <c>HandoffEnding.cs</c>). The items' file names are held from its start until it
     /// has returned, so no other item comes under them while a drop can still take them; an item whose name may have
     /// gone to another item since it was shown is refused by name, nothing dragged, and the listing read again (G9).
     /// </summary>
-    public async Task<Outcome> DragOut(IReadOnlyList<StashItem> items, Func<IReadOnlyList<string>, Task<Outcome<bool>>> drag, Action<bool> dragging, Action dragEnded)
+    public async Task<Outcome> DragOut(IReadOnlyList<StashItem> items, Func<IReadOnlyList<string>, Task<Outcome<bool>>> drag, Action<bool> dragging, Action dragEnded, PasteHide hide)
     {
         using var acting = UserAct.Begin(DragAction);
         if (items.Count == 0)
@@ -325,7 +330,8 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
 
         if (dropped.Value)
         {
-            await Record(items);
+            var shownBefore = hide.TimesShown();
+            await Recorded(items, hide.Hide(), shownBefore, hide);
         }
 
         return Outcome.Done;

@@ -586,7 +586,7 @@ public sealed class MovingTests
         {
             dropped.Add(paths.All(File.Exists));
             return drop.Task;
-        }, _ => { }, () => { });
+        }, _ => { }, () => { }, new PasteHide(() => listed.PasteHidesFlyout, listed.Keys));
 
         var moving = listed.Moving.MoveTo(null!);
         await Handing.Eventually(() => listed.Moving.Busy == "Waiting for the drag before moving your stash…");
@@ -643,7 +643,7 @@ public sealed class MovingTests
             {
                 dragged = true;
                 return Task.FromResult(Outcome<bool>.Of(true));
-            }, _ => { }, () => { });
+            }, _ => { }, () => { }, new PasteHide(() => listed.PasteHidesFlyout, listed.Keys));
             copy = await listed.Handoff.Copy(null!, [cat]);
         }
 

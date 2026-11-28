@@ -158,6 +158,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         activation = new WindowActivation(this, chrome, editing, preview, pasteTarget, seams.Target, heldKeys, () => DialogUp, () => DragInProgress,
             quietWindows.PrimaryButtonHeld, () => dropTarget.DragOver, LocalClock.Instance);
         dropTarget.Dropped += activation.DropTaken;
+        activation.Hidden += flyout => _ = handoff.WindowHidden(flyout);
         CaptureHiding = new CaptureReturn(this, chrome, activation, seams.Target, seams.WindowOrder, () => DialogUp, () => DragInProgress, FocusContent).Hiding;
         chrome.Apply(pinnedNow: false);
         Wire();
@@ -680,8 +681,9 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
 
     /// <summary>
     /// The selection dragged out as files from the grid's press, the flyout staying while the drag is in progress; a
-    /// focus lost to another app meanwhile hides it once the drag has ended (G2, G9). Dropped on the window's own tag
-    /// chip or Favorites, it landed nowhere outside, whatever the drag reports, so it records no use (G10).
+    /// focus lost to another app meanwhile hides it once the drag has ended (G2, G9), and a drop that landed hides it as
+    /// a paste does (G2). Dropped on the window's own tag chip or Favorites, it landed nowhere outside, whatever the drag
+    /// reports, so it records no use and hides nothing (G10).
     /// </summary>
     private void DragOut(PointerPressedEventArgs press)
     {
@@ -692,7 +694,8 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
                 return ended.Succeeded && drag.TakenByChip ? Outcome<bool>.Of(false) : ended;
             },
             dragging => ownDrag = dragging ? drag : null,
-            activation.FocusMayHaveLeft);
+            activation.FocusMayHaveLeft,
+            activation.ForPaste);
     }
 
     /// <summary>
@@ -748,11 +751,16 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
 
     private void ShowBusy() => status.ShowBusy([paste.Busy, import.Busy, handoff.Busy, deletion.Busy, renaming.Busy, editing.Busy, moving.Busy]);
 
-    private void Pin() => activation.WithOwnActivation(chrome.Pin);
+    private void Pin()
+    {
+        handoff.WindowPinChanged();
+        activation.WithOwnActivation(chrome.Pin);
+    }
 
     /// <summary>The pin button again: the window stays showing, as a flyout where it is, at the flyout's size, with focus.</summary>
     private void Unpin() => activation.WithOwnActivation(() =>
     {
+        handoff.WindowPinChanged();
         chrome.Unpin();
         Activate();
         FocusContent();

@@ -260,11 +260,13 @@ public sealed class HandoffTests
 
         if (drag)
         {
+            // A window the drop leaves up, whose Recent holds its order while it shows (G2, G4).
+            handing.PasteHidesFlyout = false;
             await handing.Handoff.DragOut([survivor, gone], async _ =>
             {
                 await GoneOnceWritten();
                 return Outcome<bool>.Of(true);
-            }, _ => { }, () => { });
+            }, _ => { }, () => { }, handing.Hide);
         }
         else
         {
