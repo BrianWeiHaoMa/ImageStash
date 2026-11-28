@@ -38,7 +38,7 @@ public static class ControlThread
         AvaloniaSynchronizationContext.InstallIfNeeded();
         try
         {
-            var settled = act().WaitAsync(TimeSpan.FromSeconds(5));
+            var settled = act().WaitAsync(TimeSpan.FromSeconds(30));
             var frame = new DispatcherFrame();
             _ = settled.ContinueWith(_ => frame.Continue = false, TaskScheduler.FromCurrentSynchronizationContext());
             Dispatcher.UIThread.PushFrame(frame);

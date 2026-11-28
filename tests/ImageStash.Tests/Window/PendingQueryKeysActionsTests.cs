@@ -97,12 +97,13 @@ public sealed partial class PendingQueryKeysTests
     }
 
     [TestMethod]
-    public void AQueuedEditKeepsDeleteOffTheGridUntilTheEditorCloses() =>
+    public async Task AQueuedEditKeepsDeleteOffTheGridUntilTheEditorCloses()
+    {
+        using var listed = await Listed();
+        var (newer, older) = await DogAndTwoCats(listed);
+        var store = listed.Stash.Store!;
         ControlThread.Run(() => ControlThread.FinishOnDispatcher(async () =>
         {
-            using var listed = await Listed();
-            var (newer, older) = await DogAndTwoCats(listed);
-            var store = listed.Stash.Store!;
             Task moved, edited, deleted, copied;
             using (listed.Stash.HoldStore())
             {
@@ -124,20 +125,22 @@ public sealed partial class PendingQueryKeysTests
 
             Assert.IsTrue(listed.Editing.Cancel());
             await listed.Press(Key.Delete, KeyModifiers.None, KeyPlace.Grid);
-
-            CollectionAssert.AreEqual(new[] { older.FilePath }, listed.Stash.RecycleBin.Asked);
-            Assert.IsNull((await store.Item(older.Id)).Value);
-            Assert.IsFalse(File.Exists(older.FilePath));
-            Assert.IsTrue(File.Exists(newer.FilePath));
         }));
 
+        CollectionAssert.AreEqual(new[] { older.FilePath }, listed.Stash.RecycleBin.Asked);
+        Assert.IsNull((await store.Item(older.Id)).Value);
+        Assert.IsFalse(File.Exists(older.FilePath));
+        Assert.IsTrue(File.Exists(newer.FilePath));
+    }
+
     [TestMethod]
-    public void DeleteAfterAnUnavailableQueuedEditRecyclesTheMultiSelection() =>
+    public async Task DeleteAfterAnUnavailableQueuedEditRecyclesTheMultiSelection()
+    {
+        using var listed = await Listed();
+        var (newer, older) = await DogAndTwoCats(listed);
+        var store = listed.Stash.Store!;
         ControlThread.Run(() => ControlThread.FinishOnDispatcher(async () =>
         {
-            using var listed = await Listed();
-            var (newer, older) = await DogAndTwoCats(listed);
-            var store = listed.Stash.Store!;
             Task selected, edited, deleted;
             using (listed.Stash.HoldStore())
             {
@@ -149,19 +152,22 @@ public sealed partial class PendingQueryKeysTests
             }
 
             await Task.WhenAll(selected, edited, deleted);
-            Assert.IsNull(listed.Editing.Session);
-            CollectionAssert.AreEquivalent(new[] { newer.FilePath, older.FilePath }, listed.Stash.RecycleBin.Asked);
-            Assert.AreEqual("dog", (await store.All()).Value!.Single().Name);
         }));
 
+        Assert.IsNull(listed.Editing.Session);
+        CollectionAssert.AreEquivalent(new[] { newer.FilePath, older.FilePath }, listed.Stash.RecycleBin.Asked);
+        Assert.AreEqual("dog", (await store.All()).Value!.Single().Name);
+    }
+
     [TestMethod]
-    public void ASupersededOpeningDoesNotBlockDeleteAfterTheCurrentEditCloses() =>
+    public async Task ASupersededOpeningDoesNotBlockDeleteAfterTheCurrentEditCloses()
+    {
+        using var listed = await ListedStash.Open(editRetry: TimeSpan.FromSeconds(10));
+        var (newer, older) = await DogAndTwoCats(listed);
+        var store = listed.Stash.Store!;
+        var original = (await store.ForEdit(older.Id)).Value!.OriginalPath;
         ControlThread.Run(() => ControlThread.FinishOnDispatcher(async () =>
         {
-            using var listed = await ListedStash.Open(editRetry: TimeSpan.FromSeconds(10));
-            var (newer, older) = await DogAndTwoCats(listed);
-            var store = listed.Stash.Store!;
-            var original = (await store.ForEdit(older.Id)).Value!.OriginalPath;
             Task earlierEdit;
             using (File.Open(original, FileMode.Open, FileAccess.Read, FileShare.None))
             {
@@ -178,9 +184,11 @@ public sealed partial class PendingQueryKeysTests
             }
 
             await earlierEdit;
-            CollectionAssert.AreEqual(new[] { newer.FilePath }, listed.Stash.RecycleBin.Asked);
-            Assert.IsTrue(File.Exists(older.FilePath));
         }));
+
+        CollectionAssert.AreEqual(new[] { newer.FilePath }, listed.Stash.RecycleBin.Asked);
+        Assert.IsTrue(File.Exists(older.FilePath));
+    }
 
     [TestMethod]
     [DataRow(Key.PageDown)]
