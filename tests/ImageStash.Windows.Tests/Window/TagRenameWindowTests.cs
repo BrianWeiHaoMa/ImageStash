@@ -33,13 +33,19 @@ public sealed class TagRenameWindowTests
     {
         using var pointer = TestMouse.PutBackAfterwards();
         using var shown = Open();
-        var items = await shown.OpenStash(shown.Picture("shown.png"), shown.Picture("outside.png"));
+        var items = await shown.OpenStash(shown.Picture("shown.png"), shown.Picture("extra.png"), shown.Picture("outside.png"));
         var match = items.Single(item => item.Name == "shown");
+        var extra = items.Single(item => item.Name == "extra");
         var carrier = items.Single(item => item.Name == "outside");
         var tag = origin == "chip" ? "elsewhere" : "zz-elsewhere";
         var scrollTags = origin == "chip" ? Array.Empty<string>() :
             Enumerable.Range(1, 60).Select(i => $"scroll-tag-{i:00}").ToArray();
         await shown.Tag([match], FocusTag);
+        if (origin == "chip")
+        {
+            await shown.Tag([extra], $"{FocusTag} {tag}");
+        }
+
         await shown.Tag([carrier], string.Join(' ', scrollTags.Append(tag)));
 
         if (pinned)
@@ -55,11 +61,7 @@ public sealed class TagRenameWindowTests
         var source = await FindAnchor(shown, picker, tag);
         if (picker is null)
         {
-            TrayDesktop.Run(() =>
-            {
-                Assert.IsTrue(source.IsEffectivelyEnabled, "the grey chip still represents a live tag");
-                Assert.IsLessThan(1, source.Opacity, "the match does not carry the tag");
-            });
+            TrayDesktop.Run(() => Assert.IsTrue(source.IsEffectivelyEnabled, "the narrowing chip represents a live tag"));
         }
 
         var editor = await OpenRename(source, tag);
@@ -78,7 +80,7 @@ public sealed class TagRenameWindowTests
         await TypeDraft(editor, Renamed);
         TestHotKeys.Tap(Enter);
         await RenameClosed(editor);
-        var carriers = itemPick ? 2 : 1;
+        var carriers = itemPick || origin == "chip" ? 2 : 1;
         await Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled &&
             shown.Listing.Tags.Any(count => count.Tag == Renamed && count.Items == carriers)));
 

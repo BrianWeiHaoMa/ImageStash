@@ -21,7 +21,7 @@ public sealed class ChipRowUntaggedTests
     private const string EveryTag = "Every tag";
 
     [TestMethod]
-    public async Task EveryTagOpensOnUntaggedAndItsClickLightsTheChipAndHoldsItsSlotOnClickOff()
+    public async Task EveryTagOpensOnUntaggedAndItsClickLightsTheChipAndClickOffRemovesIt()
     {
         using var pointer = TestMouse.PutBackAfterwards();
         using var shown = Open();
@@ -54,17 +54,17 @@ public sealed class ChipRowUntaggedTests
         TestMouse.Click(await ChipRowTests.ClickPoint(entry));
         await Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.UntaggedOnly));
 
-        var (untaggedBounds, catBounds) = TrayDesktop.Get(() =>
+        var untaggedBounds = TrayDesktop.Get(() =>
         {
             Assert.IsTrue(shown.Lit(Listing.UntaggedLabel));
             Assert.AreEqual(UntaggedChip.ToolTipText, ToolTip.GetTip(shown.Chip(Listing.UntaggedLabel)));
             CollectionAssert.AreEqual(new[] { items[0].Id }, shown.Listing.Items.Select(item => item.Id).ToArray());
             var chips = shown.ShownChips();
             Assert.AreEqual(Listing.UntaggedLabel, chips[4], "Untagged stands at the head of the tag chips (G5)");
-            return (ChipRowTests.ChipBounds(shown, Listing.UntaggedLabel)[0], ChipRowTests.ChipBounds(shown, "#cat")[0]);
+            return ChipRowTests.ChipBounds(shown, Listing.UntaggedLabel)[0];
         });
 
-        // Close the picker, then click the lit Untagged chip twice at the same point.
+        // Close the picker, then click the lit Untagged chip to turn it off.
         TrayDesktop.Run(() => Tap(shown.Search, Key.Escape));
         await Eventually(() => TrayDesktop.Get(() => !shown.ChipRow.Picker.IsOpen));
 
@@ -74,13 +74,10 @@ public sealed class ChipRowUntaggedTests
 
         TrayDesktop.Run(() =>
         {
-            Assert.AreEqual(untaggedBounds, ChipRowTests.ChipBounds(shown, Listing.UntaggedLabel)[0], "slot held after click-off (G4, G5)");
-            Assert.AreEqual(catBounds, ChipRowTests.ChipBounds(shown, "#cat")[0], "first tag chip did not slide under the pointer");
+            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#cat", "#dog", EveryTag }, shown.ShownChips(),
+                "clicking Untagged off removes its chip straight away (G5)");
+            Assert.AreEqual(untaggedBounds.Left, ChipRowTests.ChipBounds(shown, "#cat")[0].Left, 0.5, "first tag chip returns to the head");
         });
-
-        TestMouse.Click(spot);
-        await Task.Delay(150);
-        TrayDesktop.Run(() => Assert.AreEqual("", shown.Listing.Query, "a second click at the same spot does not filter by #cat"));
     }
 
     [TestMethod]

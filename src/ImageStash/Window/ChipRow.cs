@@ -24,9 +24,9 @@ public sealed class OwnDrag(IReadOnlyList<StashItem> items)
 }
 
 /// <summary>
-/// The chip row (G4, G5): Recent, Favorites and All, then the listing's tag chips in order, on one line, up to the first
-/// that does not fit whole, with Every tag at the right edge when a live tag cannot be clicked in the strip.
-/// Recent, Favorites and All clear the search and show that scope; tag choices change the search without moving chips.
+/// The chip row (G4, G5): Hot, Recent, Favorites and All, then the listing's tag chips in order, on one line, up to the
+/// first that does not fit whole, with Every tag at the right edge when a live tag cannot be clicked in the strip.
+/// Tag choices update the search and rerank the chips with lit tags first, matching a typed search.
 /// All is lit during a search, beside the tags that are words of it. Tiles dragged out of the window and
 /// dropped on a tag chip get the tag, on Favorites the flag (G17); any other drag over a chip is the window's drop, as
 /// anywhere else in it (G11). Chips take no focus, so Tab goes from the box to the grid (G7). Only the tag chips that
@@ -69,7 +69,6 @@ public sealed class ChipRow : Panel
     private readonly (Button Chip, Scope Scope)[] scopes;
     private readonly Border separator;
     private readonly Button untaggedChip;
-    private readonly UntaggedChipSlot untaggedSlot = new();
     private readonly List<(Button Chip, string Tag)> tagChips = [];
 
     /// <summary>The chip that lists every tag anchors its popup at the row's right edge.</summary>
@@ -191,7 +190,7 @@ public sealed class ChipRow : Panel
         // Reserve the picker even before it first appears, so adding a tag never evicts an existing target.
         var besidePicker = width - Spacing - everyTag.DesiredSize.Width;
         fitting = Fitting(besidePicker);
-        var shownTagChips = Math.Max(0, fitting - scopes.Length - 1 - (untaggedSlot.Shown ? 1 : 0));
+        var shownTagChips = Math.Max(0, fitting - scopes.Length - 1 - (listing.UntaggedOnly ? 1 : 0));
         var selectable = tagChips.Take(shownTagChips)
             .Count(entry => !entry.Chip.Classes.Contains(LookStyles.FilterUnavailable));
         everyTagShown = UntaggedChip.ShouldShowEveryTag(picker.IsOpen, listing, selectable);
@@ -253,7 +252,7 @@ public sealed class ChipRow : Panel
 
     private void SyncUntaggedChip()
     {
-        var show = untaggedSlot.Sync(listing);
+        var show = listing.UntaggedOnly;
         var present = Children.Contains(untaggedChip);
         if (show && !present)
         {
@@ -271,11 +270,6 @@ public sealed class ChipRow : Panel
             {
                 Children.Remove(separator);
             }
-        }
-
-        if (show)
-        {
-            UntaggedChip.ApplyState(untaggedChip, listing.UntaggedOnly);
         }
     }
 
@@ -397,7 +391,7 @@ public sealed class ChipRow : Panel
             keep++;
         }
 
-        var tagStart = scopes.Length + 1 + (untaggedSlot.Shown ? 1 : 0);
+        var tagStart = scopes.Length + 1 + (listing.UntaggedOnly ? 1 : 0);
         if (tagChips.Count > keep)
         {
             foreach (var (chip, _) in tagChips.Skip(keep))
@@ -409,7 +403,7 @@ public sealed class ChipRow : Panel
             tagChips.RemoveRange(keep, tagChips.Count - keep);
         }
 
-        var needSeparator = made > 0 || untaggedSlot.Shown;
+        var needSeparator = made > 0 || listing.UntaggedOnly;
         var hasSeparator = Children.Contains(separator);
         if (!needSeparator && hasSeparator)
         {

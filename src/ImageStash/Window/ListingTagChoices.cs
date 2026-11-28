@@ -104,8 +104,7 @@ public sealed partial class Listing
 
             var lit = LitTags.Contains(live.Tag);
             if (BlockedByUntagged(lit, fromPicker)
-                || (!fromPicker && (chips.FilterAvailability(tag, Query, IsSearch, lit) != true
-                    || (pending is not null && !Chips.Any(place => string.Equals(place.Tag, tag, StringComparison.OrdinalIgnoreCase))))))
+                || (!fromPicker && chips.FilterAvailability(tag, Query, IsSearch, lit) != true))
             {
                 return Task.CompletedTask;
             }
@@ -118,10 +117,10 @@ public sealed partial class Listing
             }
 
             Query = lit ? ItemSearch.WithoutWord(Query, live.Tag) : ItemSearch.WithWord(Query, live.Tag, fragment);
-            chips.Chosen(Chips);
+            chips.Rerank();
             if (!IsSearch)
             {
-                // Publish the arrivals before a later click can supersede this scope read.
+                // Restore the held unfiltered row immediately before the scope read settles.
                 Chips = chips.Shown(Query, searching: false);
             }
         }

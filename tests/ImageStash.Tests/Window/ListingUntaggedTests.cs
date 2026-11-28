@@ -350,7 +350,7 @@ public sealed class ListingUntaggedTests
     }
 
     [TestMethod]
-    public async Task TogglingUntaggedKeepsHeldChipPlacesAndDisjointNoMatchStateKey()
+    public async Task TogglingUntaggedKeepsUnfilteredChipPlacesAndDisjointNoMatchStateKey()
     {
         using var listed = await ListedStash.Open();
         var stash = listed.Stash;
@@ -361,11 +361,11 @@ public sealed class ListingUntaggedTests
         await listed.Listing.ShowScope(Scope.All);
         await listed.Listing.SetQuery("alpha");
         await listed.Listing.ChooseTag("alpha");
-        CollectionAssert.AreEqual(new[] { "alpha" }, listed.Listing.Chips.Select(c => c.Tag).ToList(), "chip click holds the row");
+        CollectionAssert.AreEqual(new[] { "alpha", "beta" }, listed.Listing.Chips.Select(c => c.Tag).ToList(), "removing the last lit chip restores the unfiltered row");
 
         await listed.Listing.SetUntaggedOnly(true);
 
-        CollectionAssert.AreEqual(new[] { "alpha" }, listed.Listing.Chips.Select(c => c.Tag).ToList(), "toggling Untagged keeps held chip places (G5)");
+        CollectionAssert.AreEqual(new[] { "alpha", "beta" }, listed.Listing.Chips.Select(c => c.Tag).ToList(), "toggling Untagged keeps the unfiltered chip places for drops (G5)");
 
         // No-match key for plain query "untagged walrus" differs from Untagged + "walrus".
         await listed.Listing.SetQuery("walrus");

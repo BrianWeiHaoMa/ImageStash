@@ -330,15 +330,14 @@ public sealed class ChipRowTests
     {
         using var listed = await ListedStash.Open();
         var store = listed.Stash.Store!;
-        var cat = await listed.Stash.Import("one");
+        var bare = await listed.Stash.Import("bare");
         var dog = await listed.Stash.Import("two");
-        await store.AddTag([cat], "cat");
         await store.AddTag([dog], "dog");
         var shown = new Listing(listed.Failures.Add);
         await shown.StashOpened(store);
-        await shown.ChooseTag("cat");
+        await shown.SetUntaggedOnly(true);
 
-        var drag = new OwnDrag([cat]);
+        var drag = new OwnDrag([bare]);
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         listed.Organising.Changed += () =>
         {
@@ -353,18 +352,18 @@ public sealed class ChipRowTests
             row.Measure(new Size(400, 40));
             Dispatcher.UIThread.RunJobs();
             var chip = row.Children.OfType<Button>().Single(button => button.Content as string == "#dog");
-            Assert.IsLessThan(1d, chip.Opacity, "the tag has no matching carrier");
+            Assert.IsLessThan(1d, chip.Opacity, "unlit tag chips are dimmed while Untagged is on (G5)");
             Assert.AreEqual(DragDropEffects.Copy, DropOn(row, "#dog"));
         });
 
         await finished.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.IsTrue(drag.TakenByChip);
-        Assert.AreEqual("cat", shown.Query);
-        CollectionAssert.AreEqual(new[] { "cat", "dog" }, (await store.Item(cat.Id)).Value!.Tags.ToArray());
+        Assert.IsTrue(shown.UntaggedOnly);
+        CollectionAssert.AreEqual(new[] { "dog" }, (await store.Item(bare.Id)).Value!.Tags.ToArray());
         var undo = listed.Notices.Shown.Single(listed.Notices.OffersUndo);
         Assert.AreEqual("Tagged 1 item #dog", undo.Text);
         await listed.Notices.Undo(undo);
-        CollectionAssert.AreEqual(new[] { "cat" }, (await store.Item(cat.Id)).Value!.Tags.ToArray());
+        Assert.IsEmpty((await store.Item(bare.Id)).Value!.Tags);
     }
 
     [TestMethod]
@@ -419,7 +418,7 @@ public sealed class ChipRowTests
     }
 
     [TestMethod]
-    public async Task TwoClicksOnTheSameChipFilterAndThenRestoreTheGridWithoutMovingTheChips()
+    public async Task ClickingATagChipMovesItToTheFrontAndClickingItOffRestoresTheUnfilteredRow()
     {
         using var listed = await ListedStash.Open();
         var store = listed.Stash.Store!;
@@ -445,13 +444,17 @@ public sealed class ChipRowTests
             Assert.AreEqual("", box.SelectedText ?? "");
             Assert.AreEqual(changes + 1, listed.Listing.PersonsChanges);
             Assert.AreEqual(dog.Id, listed.Listing.Items.Single().Id);
-            CollectionAssert.AreEqual(new[] { "#cat", "#dog" }, row.Children.OfType<Button>().Select(chip => chip.Content).OfType<string>().ToArray());
-            Assert.AreSame(dogChip, row.Children.OfType<Button>().Single(chip => chip.Content as string == "#dog"));
-            Click(dogChip, listed.Listing);
+            CollectionAssert.AreEqual(new[] { "#dog" }, row.Children.OfType<Button>().Select(chip => chip.Content).OfType<string>().ToArray(),
+                "dog moves to the front lit and non-narrowing cat leaves the row (G5)");
+
+            var litDog = row.Children.OfType<Button>().Single(chip => chip.Content as string == "#dog");
+            Click(litDog, listed.Listing);
             Assert.AreEqual("", listed.Listing.Query);
             Assert.AreEqual("", box.Text ?? "");
             Assert.HasCount(2, listed.Listing.Items);
             Assert.AreEqual(changes + 2, listed.Listing.PersonsChanges);
+            CollectionAssert.AreEqual(new[] { "#cat", "#dog" }, row.Children.OfType<Button>().Select(chip => chip.Content).OfType<string>().ToArray(),
+                "clicking the last lit chip off restores the unfiltered row (G5)");
 
             Type(box, listed.Listing, "ca");
             Assert.AreEqual("ca", listed.Listing.Query);
@@ -464,7 +467,7 @@ public sealed class ChipRowTests
     [TestMethod]
     [DataRow("")]
     [DataRow("ca")]
-    public async Task NewTagsJoinTheEndOfAHeldRowOnceTheLastFilterIsClickedOff(string typed)
+    public async Task NewTagsJoinTheEndOfTheUnfilteredRowOnceTheLastFilterIsClickedOff(string typed)
     {
         using var listed = await ListedStash.Open();
         var item = await listed.Stash.Import("picture");
@@ -481,22 +484,23 @@ public sealed class ChipRowTests
             Type(box, listed.Listing, typed);
             row.Measure(new Size(700, 40));
             Dispatcher.UIThread.RunJobs();
-            var original = typed.Length == 0 ? new[] { "#cat", "#owl" } : new[] { "#cat" };
-            CollectionAssert.AreEqual(original, TagFaces());
+            var unfiltered = new[] { "#cat", "#owl" };
+            CollectionAssert.AreEqual(typed.Length == 0 ? unfiltered : new[] { "#cat" }, TagFaces());
             var cat = row.Children.OfType<Button>().Single(chip => chip.Content as string == "#cat");
 
             Click(cat, listed.Listing);
             Assert.AreEqual("cat", box.Text);
+            CollectionAssert.AreEqual(new[] { "#cat" }, TagFaces(), "the clicked filter shows only lit cat");
             FinishOnDispatcher(async () => Assert.IsTrue((await listed.Organising.AddTag([item], "dog")).Succeeded));
-            CollectionAssert.AreEqual(original, TagFaces(), "a new tag waits while the held search has words");
+            CollectionAssert.AreEqual(new[] { "#cat" }, TagFaces(), "a new tag waits while the search row holds steady");
 
-            Click(cat, listed.Listing);
+            var litCat = row.Children.OfType<Button>().Single(chip => chip.Content as string == "#cat");
+            Click(litCat, listed.Listing);
             Assert.AreEqual("", box.Text ?? "");
-            CollectionAssert.AreEqual(original.Append("#dog").ToArray(), TagFaces(), "the newly made tag joins as soon as the last word is removed");
+            CollectionAssert.AreEqual(new[] { "#cat", "#owl", "#dog" }, TagFaces(), "removing the last filter returns to the unfiltered row with the new tag at the end");
             FinishOnDispatcher(async () => Assert.IsTrue((await listed.Organising.AddTag([item], "ant")).Succeeded));
-            var expanded = original.Concat(["#dog", "#ant"]).ToArray();
+            var expanded = new[] { "#cat", "#owl", "#dog", "#ant" };
             CollectionAssert.AreEqual(expanded, TagFaces(), "new tags join in the order discovered");
-            Assert.AreSame(cat, row.Children.OfType<Button>().First(chip => chip.Content is string));
 
             FinishOnDispatcher(async () => Assert.IsTrue((await listed.Organising.RemoveTag([item], "dog")).Succeeded));
             CollectionAssert.AreEqual(expanded, TagFaces(), "a tag that joined keeps its place when it dies");
@@ -504,19 +508,19 @@ public sealed class ChipRowTests
 
             FinishOnDispatcher(async () => Assert.IsTrue((await listed.Organising.RemoveTag([other], "owl")).Succeeded));
             FinishOnDispatcher(async () => Assert.IsTrue((await listed.Organising.AddTag([other], "Owl")).Succeeded));
-            string[] recreated = typed.Length == 0 ? ["#cat", "#Owl", "#dog", "#ant"] : [.. expanded, "#Owl"];
-            CollectionAssert.AreEqual(recreated, TagFaces(), "the recreated tag shows its live spelling in its held place, or joins at the end");
+            CollectionAssert.AreEqual(new[] { "#cat", "#Owl", "#dog", "#ant" }, TagFaces(), "the recreated tag shows its live spelling in its unfiltered place");
 
             string[] TagFaces() => row.Children.OfType<Button>().Select(chip => chip.Content).OfType<string>().ToArray();
         });
     }
 
     [TestMethod]
-    public async Task ANewTagStaysInPlaceWhenTheLastFilterIsClickedOffAndOnBeforeItsRead()
+    public async Task ANewTagShowsInTheUnfilteredRowBeforeTheScopeReadAndNarrowsWhenClickedBackOn()
     {
         using var listed = await ListedStash.Open();
         var item = await listed.Stash.Import("picture");
-        await listed.Organising.AddTag([item], "cat");
+        var plainCat = await listed.Stash.Import("cat only");
+        await listed.Organising.AddTag([item, plainCat], "cat");
         await listed.Listing.ShowScope(Scope.All);
 
         ControlThread.Run(() =>
@@ -535,18 +539,20 @@ public sealed class ChipRowTests
             {
                 using (listed.Stash.HoldStore())
                 {
-                    cat.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    var litCat = row.Children.OfType<Button>().Single(chip => chip.Content as string == "#cat");
+                    litCat.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     Assert.AreEqual("", box.Text ?? "");
                     Assert.IsFalse(listed.Listing.Settled);
-                    Assert.IsTrue(row.Children.OfType<Button>().Any(chip => chip.Content as string == "#dog"), "the new tag is visible while the scope read is pending");
-                    cat.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Assert.IsTrue(row.Children.OfType<Button>().Any(chip => chip.Content as string == "#dog"), "the new tag is visible in the unfiltered row while the scope read is pending");
+                    row.Children.OfType<Button>().Single(chip => chip.Content as string == "#cat").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     Assert.AreEqual("cat", box.Text);
                 }
 
                 return listed.Listing.Settle();
             });
             CollectionAssert.AreEqual(new[] { "#cat", "#dog" },
-                row.Children.OfType<Button>().Select(chip => chip.Content).OfType<string>().ToArray());
+                row.Children.OfType<Button>().Select(chip => chip.Content).OfType<string>().ToArray(),
+                "cat lit at the front, followed by dog narrowing one of the two matches (G5)");
         });
     }
 

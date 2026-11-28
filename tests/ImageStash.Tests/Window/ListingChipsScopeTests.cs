@@ -63,7 +63,7 @@ public sealed class ListingChipsScopeTests
     }
 
     [TestMethod]
-    public async Task InAHeldRowATagOnlyAMatchFromElsewhereCarriesStaysClickableAndListsItWhileATagNoMatchCarriesIsGrey()
+    public async Task ClickingATagInFavoritesRanksNarrowingTagsOverFavoriteMatchesWhileEveryTagCanPickElsewhereTags()
     {
         using var listed = await ListedStash.Open();
         var stash = listed.Stash;
@@ -85,15 +85,17 @@ public sealed class ListingChipsScopeTests
 
         Assert.AreEqual("red", listing.Query);
         Assert.AreEqual(2, listing.ElsewhereStart, "the two favorites, then the third from elsewhere");
-        CollectionAssert.IsSubsetOf(new[] { "blue", "green", "gone" }, listing.Chips.Select(chip => chip.Tag).ToList(), "the row held as it was when the chip was used (G5)");
+        CollectionAssert.AreEqual(new[] { "red", "blue" }, listing.Chips.Select(chip => chip.Tag).ToList(),
+            "lit red first, then blue narrowing the two matching favorites; green is only elsewhere and gone on no match (G5)");
         Assert.IsTrue(listing.CanFilterTag("blue", searching: true, lit: false), "a favorite carries blue");
-        Assert.IsTrue(listing.CanFilterTag("green", searching: true, lit: false), "only the match from elsewhere carries green: not grey");
-        Assert.IsFalse(listing.CanFilterTag("gone", searching: true, lit: false), "no match carries gone: grey (G5)");
+        Assert.IsTrue(listing.CanFilterTag("green", searching: true, lit: false), "the match from elsewhere carries green");
+        Assert.IsFalse(listing.CanFilterTag("gone", searching: true, lit: false), "no match carries gone");
 
-        await listing.ChooseTag("green");
+        await listing.ChooseTag("green", fromPicker: true);
 
-        Assert.AreEqual("red green", listing.Query, "green's click adds its word (G4)");
+        Assert.AreEqual("red green", listing.Query, "picking green from Every tag adds its word (G4)");
         CollectionAssert.AreEqual(new[] { green.Id }, listing.Items.Select(item => item.Id).ToList(), "and lists the match from elsewhere");
+        CollectionAssert.AreEqual(new[] { "red", "green" }, listing.Chips.Select(chip => chip.Tag).ToList(), "both lit in query order at the front (G5)");
     }
 
     [TestMethod]

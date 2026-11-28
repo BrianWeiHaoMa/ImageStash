@@ -169,13 +169,15 @@ public sealed class BrowsingStashTests
     }
 
     [TestMethod]
-    public async Task FilteringFromRecentHoldsTheChipPlacesAndCompletesOnlyTheFinalFragment()
+    public async Task FilteringFromRecentReranksChipsLitFirstAndCompletesOnlyTheFinalFragment()
     {
         using var listed = await ListedStash.Open();
         var together = await listed.Stash.Capture("together");
+        var recentCat = await listed.Stash.Capture("cat only");
         var cat = await listed.Stash.Import("another picture");
         var unrelated = await listed.Stash.Import("outside Recent");
         Assert.IsTrue((await listed.Stash.Store!.AddTag([together], "cat vacation Joy")).Single().Succeeded);
+        listed.Stash.Tag(recentCat.Id, "cat");
         listed.Stash.Tag(cat.Id, "cat");
         listed.Stash.Tag(unrelated.Id, "spare");
         var listing = listed.Listing;
@@ -184,17 +186,19 @@ public sealed class BrowsingStashTests
 
         await listing.ChooseTag("vacation");
         Assert.AreEqual(together.Id, Rows(listing).Single().Tiles.Single().Id);
-        CollectionAssert.AreEqual(order, listing.Chips.Select(chip => chip.Tag).ToArray());
+        CollectionAssert.AreEqual(new[] { "vacation" }, listing.Chips.Select(chip => chip.Tag).ToArray());
         await listing.ChooseTag("vacation");
         Assert.AreEqual("", listing.Query);
         Assert.AreEqual(Scope.Recent, listing.LitChip);
+        CollectionAssert.AreEqual(order, listing.Chips.Select(chip => chip.Tag).ToArray());
 
         await listing.ChooseTag("cat");
+        CollectionAssert.AreEqual(new[] { "cat", "Joy", "vacation" }, listing.Chips.Select(chip => chip.Tag).ToArray());
         await listing.ChooseTag("vacation");
         Assert.AreEqual("cat vacation", listing.Query);
         CollectionAssert.AreEqual(new[] { "cat", "vacation" }, listing.LitTags.ToArray());
         Assert.AreEqual(together.Id, Rows(listing).Single().Tiles.Single().Id);
-        CollectionAssert.AreEqual(order, listing.Chips.Select(chip => chip.Tag).ToArray());
+        CollectionAssert.AreEqual(new[] { "cat", "vacation" }, listing.Chips.Select(chip => chip.Tag).ToArray());
 
         await listing.SetQuery("cat #jo");
         CollectionAssert.AreEqual(new[] { "cat", "Joy" }, listing.Chips.Select(chip => chip.Tag).ToArray());

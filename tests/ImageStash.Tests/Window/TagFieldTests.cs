@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -538,4 +539,89 @@ public sealed class TagFieldTests
             Assert.AreSame(inputUnit, wrap.Children[^1]);
         }
     });
+
+    [TestMethod]
+    public void CarriedTagChipsShowStashWideCountsAndUpdateInPlaceWithoutLosingArmedRemoval() => ControlThread.Run(() =>
+    {
+        foreach (var field in new[] { new TagField(), new PreviewTags().Field })
+        {
+            var box = field.GetVisualDescendants().OfType<TextBox>().Single();
+
+            // Before the catalogue read arrives, carried chips omit counts rather than flashing 0.
+            field.Show(["cat", "dog"], null, ["cat", "dog"]);
+            var catChip = RemoveButton(field, "cat").FindAncestorOfType<Border>()!;
+            var dogChip = RemoveButton(field, "dog").FindAncestorOfType<Border>()!;
+            var catCount = ChipCount(catChip);
+            var dogCount = ChipCount(dogChip);
+            Assert.IsFalse(catCount.IsVisible, "no count shown before the catalogue arrives");
+            Assert.IsFalse(dogCount.IsVisible);
+
+            // Arm empty-Backspace removal on the last chip before counts arrive.
+            Tap(box, Key.Back);
+            Assert.IsTrue(Highlighted(field, "dog"));
+
+            // Catalogue arrives: counts show faint beside the words, and chip controls stay in place.
+            field.Show(["cat", "dog"], [new("CAT", 5), new("dog", 2)], ["cat", "dog"]);
+            Assert.AreSame(catChip, RemoveButton(field, "cat").FindAncestorOfType<Border>());
+            Assert.AreSame(dogChip, RemoveButton(field, "dog").FindAncestorOfType<Border>());
+            Assert.IsTrue(Highlighted(field, "dog"), "updating counts in place preserves armed removal");
+            Assert.IsTrue(catCount.IsVisible && catCount.Text == "5" && catCount.Opacity < 1);
+            Assert.IsTrue(dogCount.IsVisible && dogCount.Text == "2" && dogCount.Opacity < 1);
+
+            // A stash change updates counts in place without rebuilding chips.
+            field.Show(["cat", "dog"], [new("cat", 9), new("dog", 1)], ["cat", "dog"]);
+            Assert.AreSame(catChip, RemoveButton(field, "cat").FindAncestorOfType<Border>());
+            Assert.AreEqual("9", catCount.Text);
+            Assert.AreEqual("1", dogCount.Text);
+
+            // Missing tag or failed catalogue hides its count cleanly without throwing.
+            field.Show(["cat", "dog"], [new("cat", 9)], ["cat", "dog"]);
+            Assert.IsTrue(catCount.IsVisible && catCount.Text == "9");
+            Assert.IsFalse(dogCount.IsVisible);
+
+            field.CatalogueReadFailed();
+            Assert.IsFalse(catCount.IsVisible);
+            Assert.IsFalse(dogCount.IsVisible);
+        }
+
+        static TextBlock ChipCount(Border chip) => ((StackPanel)chip.Child!).Children.OfType<TextBlock>().ElementAt(1);
+    });
+
+    [TestMethod]
+    public async Task AddTagsOverlayShowsStashWideCountsOnCarriedChipsForMultiSelection()
+    {
+        using var listed = await ListedStash.Open();
+        var one = await listed.Stash.Import("one");
+        var two = await listed.Stash.Import("two");
+        var outside = await listed.Stash.Import("outside");
+        await listed.Organising.AddTag([one, two, outside], "shared");
+        await listed.Organising.AddTag([one, outside], "partial");
+        await listed.Listing.ShowScope(Scope.All);
+
+        ControlThread.Run(() => ControlThread.FinishOnDispatcher(async () =>
+        {
+            var selected = listed.Listing.Items.Where(item => item.Id == one.Id || item.Id == two.Id).ToList();
+            var overlay = new TagFieldOverlay(listed.Listing, listed.Organising, listed.Notices);
+            overlay.Open(selected, new Button());
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var sharedCount = ((StackPanel)RemoveButton(overlay.Field, "shared").FindAncestorOfType<Border>()!.Child!)
+                .Children.OfType<TextBlock>().ElementAt(1);
+            var partialCount = ((StackPanel)RemoveButton(overlay.Field, "partial").FindAncestorOfType<Border>()!.Child!)
+                .Children.OfType<TextBlock>().ElementAt(1);
+            if (!sharedCount.IsVisible)
+            {
+                sharedCount.PropertyChanged += (_, e) =>
+                {
+                    if (e.Property == Visual.IsVisibleProperty && sharedCount.IsVisible)
+                    {
+                        ready.TrySetResult();
+                    }
+                };
+                await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+
+            Assert.AreEqual("3", sharedCount.Text, "stash-wide count, not only the 2 selected items (G17)");
+            Assert.AreEqual("2", partialCount.Text, "stash-wide count even when only 1 selected item carries it (G17)");
+        }));
+    }
 }

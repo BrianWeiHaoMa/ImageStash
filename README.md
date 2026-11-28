@@ -66,11 +66,13 @@ scope you are in, whose chip stays lit; choosing another scope keeps the search,
 A new screenshot, recording or stashed clipboard image appears in Recent before you use it. Hot, left of Recent, lists
 the pictures you have pasted, copied or dragged out again and again over the last few days, the hottest first; one used
 once never shows there. Hot and Recent keep their order while you work. Opening ImageStash again or choosing a scope
-applies the latest order. Click a tag chip to filter the
-grid, then click it in the same place to remove it from the search. Typing updates the suggestions. A chip can complete
-the unfinished last word, as in `cat jo` becoming `cat joy`. Every tag lets you pick existing tags that are dimmed or
-missing from the row. The Every tag lists in the chip row and tag field show how many pictures in the whole stash
-carry each tag. Right-click a live tag chip or an entry in Every tag and choose Rename tag… to edit it in place.
+applies the latest order. Click a tag chip or pick a tag from Every tag to filter the
+grid: lit tags move to the front in query order, and the remaining chips narrow to tags that can filter the matches
+further, matching what typing in the search box shows. Click a lit chip to remove its word from the search; removing
+the last one restores the unfiltered chip row. A chip can complete
+the unfinished last word, as in `cat jo` becoming `cat joy`. Every tag lets you pick existing tags that are missing
+from the row. The Every tag lists in the chip row and tag field, as well as the tag chips in Add tags… and the preview,
+show how many pictures in the whole stash carry each tag. Right-click a live tag chip or an entry in Every tag and choose Rename tag… to edit it in place.
 Enter saves one word and merges into an existing tag if you type its name. Esc cancels. The same menu can remove
 the tag from all its pictures, with Undo in the notice. Drop tiles onto a tag chip to give them that tag, or onto
 Favorites to star them. Drop files or a folder onto the window to add them. Apply a tag or favorite change to a

@@ -2,13 +2,11 @@ using ImageStash.Store;
 
 namespace ImageStash.Window;
 
-/// <summary>The unfiltered tag order and the places held through a series of chip choices.</summary>
+/// <summary>The unfiltered tag order and the ranked search row held across refreshes.</summary>
 internal sealed class TagChipOrder
 {
     private static readonly StringComparer SameTag = StringComparer.OrdinalIgnoreCase;
     private IReadOnlyList<TagCount> unfiltered = [];
-    private readonly List<string> arrivals = [];
-    private IReadOnlyList<TagCount>? held;
     private IReadOnlyList<TagCount>? typed;
     private bool takeUnfilteredOrder = true;
     private Dictionary<string, TagCount> live = new(SameTag);
@@ -19,14 +17,11 @@ internal sealed class TagChipOrder
 
     public IReadOnlyList<TagCount> Live { get; private set; } = [];
     public int Revision { get; private set; }
-    public int OrderRevision { get; private set; }
     public Task PendingChoice { get; set; } = Task.CompletedTask;
 
     public void Edited()
     {
-        held = null;
         typed = null;
-        OrderRevision++;
         ClearPendingChoices();
     }
 
@@ -38,8 +33,6 @@ internal sealed class TagChipOrder
         takeUnfilteredOrder = true;
         Edited();
     }
-
-    public void Chosen(IReadOnlyList<TagCount> shown) => held = shown;
 
     public void ForgetRead()
     {
@@ -53,21 +46,14 @@ internal sealed class TagChipOrder
     }
 
     /// <summary>
-    /// A tag renamed to another word (G4, G5): in the unfiltered order, the held row and the typed row, its place takes
+    /// A tag renamed to another word (G4, G5): in the unfiltered order and the search row, its place takes
     /// the new name where it stands; a merged tag's place stays, to show grey once it has lost its last item, and the
     /// destination's own place counts, the destination joining the end of a row that had none.
     /// </summary>
     public void Renamed(string from, string to, bool merged)
     {
         unfiltered = Renamed(unfiltered, from, to, merged);
-        held = held is null ? null : Renamed(held, from, to, merged);
         typed = typed is null ? null : Renamed(typed, from, to, merged);
-        if (!merged)
-        {
-            var renamedArrivals = HeldOrder.Renamed(arrivals, tag => tag, from, to, (_, tag) => tag, SameTag);
-            arrivals.Clear();
-            arrivals.AddRange(renamedArrivals);
-        }
     }
 
     private static IReadOnlyList<TagCount> Renamed(IReadOnlyList<TagCount> places, string from, string to, bool merged)
@@ -91,7 +77,12 @@ internal sealed class TagChipOrder
             return false;
         }
 
-        if (!searching || lit || held is null)
+        if (!searching || lit)
+        {
+            return true;
+        }
+
+        if (ItemSearch.UnfinishedLastWord(query, live.Keys) is { } fragment && ItemSearch.Contains(tag, fragment))
         {
             return true;
         }
@@ -106,15 +97,10 @@ internal sealed class TagChipOrder
         if (takeUnfilteredOrder)
         {
             unfiltered = counts;
-            arrivals.Clear();
             takeUnfilteredOrder = false;
         }
         else
         {
-            // A recreated tag already has an unfiltered place but can be new to the held row.
-            var previouslyLive = unfiltered.Where(place => place.Items > 0).Select(place => place.Tag).ToHashSet(SameTag);
-            arrivals.RemoveAll(tag => !live.ContainsKey(tag));
-            arrivals.AddRange(counts.Select(count => count.Tag).Where(tag => !previouslyLive.Contains(tag)));
             unfiltered = KeepPlaces(unfiltered, counts);
         }
     }
@@ -139,22 +125,11 @@ internal sealed class TagChipOrder
         carriedAnywhere.UnionWith(matches.SelectMany(item => item.Tags));
     }
 
-    /// <summary>The typed row is ranked again at its next showing; a row a chip's use holds keeps its places (G5).</summary>
+    /// <summary>Ranks the search row afresh at its next showing without cancelling queued chip clicks (G5).</summary>
     public void Rerank() => typed = null;
 
     public IReadOnlyList<TagCount> Shown(string query, bool searching, bool rank = true)
     {
-        if (held is not null)
-        {
-            if (searching)
-            {
-                return KeepPlaces(held);
-            }
-
-            held = KeepPlaces(held, arrivals.Select(LiveTag).OfType<TagCount>());
-            return held;
-        }
-
         if (!searching)
         {
             return unfiltered;
@@ -195,8 +170,10 @@ internal sealed class TagChipOrder
         var completing = fragment is null ? [] : Live.Where(count => ItemSearch.Contains(count.Tag, fragment) && used.Add(count.Tag)).ToList();
         var narrowing = matchedQuery == query
             ? Live.Where(count => !used.Contains(count.Tag) && carried.GetValueOrDefault(count.Tag) is > 0 and var n && n < matchCount)
+                .OrderByDescending(count => carried[count.Tag])
+                .ThenByDescending(count => count.Items)
+                .ThenBy(count => count.Tag, SameTag)
                 .Select(count => count with { Items = carried[count.Tag] })
-                .OrderByDescending(count => count.Items)
             : Enumerable.Empty<TagCount>();
         return [.. lit.Select(tag => live[tag]), .. completing, .. narrowing];
     }

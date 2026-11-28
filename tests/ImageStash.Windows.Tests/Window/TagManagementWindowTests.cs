@@ -26,11 +26,13 @@ public sealed class TagManagementWindowTests
     {
         using var pointer = TestMouse.PutBackAfterwards();
         using var shown = Open();
-        var items = await shown.OpenStash(shown.Picture("shown.png"), shown.Picture("outside.png"));
+        var items = await shown.OpenStash(shown.Picture("shown.png"), shown.Picture("extra.png"), shown.Picture("outside.png"));
         var match = items.Single(item => item.Name == "shown");
+        var extra = items.Single(item => item.Name == "extra");
         var carrier = items.Single(item => item.Name == "outside");
         var tag = origin == "chip" ? "elsewhere" : "zz-elsewhere";
-        await shown.Tag([match], "focus");
+        await shown.Tag([match], origin == "chip" ? $"focus {tag}" : "focus");
+        await shown.Tag([extra], "focus");
         await shown.Tag([carrier], tag + (origin == "chip" ? "" :
             " " + string.Join(" ", Enumerable.Range(1, 60).Select(i => $"scroll-tag-{i:00}"))));
         TrayDesktop.Run(() =>
@@ -43,6 +45,13 @@ public sealed class TagManagementWindowTests
             RaiseClick(shown.Chip("#focus"));
         });
         await Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "focus"));
+        if (origin == "chip")
+        {
+            // Removing the tag from the matching carrier leaves its place in the search row dimmed while still live on carrier.
+            Assert.IsTrue((await TrayDesktop.Get(() => shown.Listing.Store!.RemoveTag([match], tag))).Single().Succeeded);
+            await TrayDesktop.Get(() => shown.Listing.Refresh());
+            await Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Chip("#" + tag).Opacity < 1));
+        }
 
         var source = origin == "chip"
             ? TrayDesktop.Get(() => shown.Chip("#" + tag))

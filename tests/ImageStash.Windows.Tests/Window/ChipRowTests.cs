@@ -49,7 +49,7 @@ public sealed class ChipRowTests
             Assert.IsTrue(shown.Lit("Favorites"), "the scope chosen stays lit while a query is typed (G5)");
             Assert.IsTrue(shown.Lit("#Dog"), "and the chip whose tag is a word of the query (G5)");
             Assert.IsFalse(shown.Lit("All"));
-            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#Dog", "#cat", "Every tag" }, shown.ShownChips(), "cat stays in place and the picker offers it (G5)");
+            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#Dog", "Every tag" }, shown.ShownChips(), "Dog stays lit at the front, non-narrowing cat leaves the row, and the picker offers it (G5)");
             ShownWindow.RaiseClick(shown.Chip("#Dog"));
         });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == ""));
@@ -65,7 +65,7 @@ public sealed class ChipRowTests
     }
 
     [TestMethod]
-    public async Task ClickingTheSameNonLeadingChipTwiceFiltersAndRestoresTheGridWithoutMovingTheChips()
+    public async Task ClickingANonLeadingChipMovesItToTheFrontAndNarrowsTheRowUntilCleared()
     {
         using var pointer = TestMouse.PutBackAfterwards();
         using var shown = ShownWindow.Open();
@@ -95,14 +95,16 @@ public sealed class ChipRowTests
             CollectionAssert.AreEquivalent(items.Where(item => item.Name is "a" or "d").Select(item => item.Id).ToArray(),
                 shown.Listing.Items.Select(item => item.Id).ToArray(), "the first click filters to cat (G5)");
             Assert.IsTrue(shown.Lit("#cat") && !shown.Lit("#dog"));
-            CollectionAssert.AreEqual(scopes.Concat(tags).ToList(), shown.ShownChips());
-            CollectionAssert.AreEqual(places, ChipBounds(shown, tags), "the first click leaves every tag at its original rectangle (G5)");
+            CollectionAssert.AreEqual(scopes.Concat(["#cat", "#dog", "#fun"]).ToList(), shown.ShownChips(),
+                "clicked cat moves to the front lit, followed by narrowing dog and fun (G5)");
+            Assert.AreEqual(places[0].Left, ChipBounds(shown, "#cat")[0].Left, 0.5, "cat stands at the first tag slot");
             Assert.IsTrue(shown.Search.IsFocused);
             shown.Search.SelectAll();
             Assert.AreEqual("cat", shown.Search.SelectedText);
         });
 
-        TestMouse.Click(cat);
+        var litCat = await ClickPoint(TrayDesktop.Get(() => shown.Chip("#cat")));
+        TestMouse.Click(litCat);
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == ""));
         TrayDesktop.Run(() =>
         {
@@ -112,9 +114,9 @@ public sealed class ChipRowTests
             Assert.IsTrue(shown.Search.IsFocused);
             Assert.IsFalse(shown.Lit("#cat"));
             CollectionAssert.AreEquivalent(items.Select(item => item.Id).ToArray(), shown.Listing.Items.Select(item => item.Id).ToArray(),
-                "the second click at the same point restores the scope's items (G4)");
+                "clicking the lit chip restores the scope's items (G4)");
             CollectionAssert.AreEqual(scopes.Concat(tags).ToList(), shown.ShownChips());
-            CollectionAssert.AreEqual(places, ChipBounds(shown, tags), "the second click leaves the rectangles in place too (G5)");
+            CollectionAssert.AreEqual(places, ChipBounds(shown, tags), "removing the last lit chip restores the unfiltered places (G5)");
             ShownWindow.RaiseClick(shown.Chip("#cat"));
         });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "cat"));
@@ -123,8 +125,8 @@ public sealed class ChipRowTests
         TrayDesktop.Run(() =>
         {
             Assert.AreEqual("cat dog", shown.Search.Text, "a second chip adds a word, never replaces (G4)");
-            CollectionAssert.AreEqual(scopes.Concat(tags).Append("Every tag").ToList(), shown.ShownChips(), "both lit, fun stays in its place, and the picker offers it (G5)");
-            CollectionAssert.AreEqual(places, ChipBounds(shown, tags));
+            CollectionAssert.AreEqual(scopes.Concat(["#cat", "#dog", "Every tag"]).ToList(), shown.ShownChips(),
+                "both lit in query order at the front, non-narrowing fun leaves, and the picker offers it (G5)");
             Assert.IsTrue(shown.Lit("#cat") && shown.Lit("#dog"));
             Assert.HasCount(1, shown.Listing.Items);
             ShownWindow.RaiseClick(shown.Chip("#cat"));
@@ -133,8 +135,8 @@ public sealed class ChipRowTests
         TrayDesktop.Run(() =>
         {
             Assert.AreEqual("dog", shown.Search.Text, "a lit chip's click takes its word out (G4)");
-            CollectionAssert.AreEqual(scopes.Concat(tags).ToList(), shown.ShownChips(), "fun is carried by a match again (G5)");
-            CollectionAssert.AreEqual(places, ChipBounds(shown, tags));
+            CollectionAssert.AreEqual(scopes.Concat(["#dog", "#cat", "#fun"]).ToList(), shown.ShownChips(),
+                "dog stays lit at the front and cat and fun return as narrowing chips (G5)");
             ShownWindow.RaiseClick(shown.Chip("All"));
         });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == ""));
@@ -313,7 +315,7 @@ public sealed class ChipRowTests
 
         TrayDesktop.Run(() => ShownWindow.RaiseClick(shown.Chip("#cat")));
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "cat"));
-        TrayDesktop.Run(() => CollectionAssert.AreEqual(beforeClick, shown.ShownChips(), "the filter leaves the chips in place (G5)"));
+        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#cat", "Every tag" }, shown.ShownChips(), "clicking cat narrows the row while Every tag stays (G5)"));
         Assert.AreEqual(first, Place(), "the picker stays at the edge on a chip click (G4)");
 
         TrayDesktop.Run(() => ShownWindow.Type(shown.Search, "x"));
@@ -383,7 +385,8 @@ public sealed class ChipRowTests
             Assert.AreEqual("joy", shown.Search.Text, "the chip completes the typed word, not jo joy (G4)");
             Assert.AreEqual("", shown.Search.SelectedText ?? "");
             Assert.IsTrue(shown.Lit("#joy"));
-            CollectionAssert.AreEqual(new[] { "joy", "joyous", "alpha", "work" }, shown.Listing.Chips.Select(chip => chip.Tag).ToList(), "joy lit, joyous still in reach (G5)");
+            CollectionAssert.AreEqual(new[] { "joy", "alpha", "joyous", "work" }, shown.Listing.Chips.Select(chip => chip.Tag).ToList(),
+                "joy lit first, then narrowing tags by match count, stash count and spelling (G5)");
             ShownWindow.RaiseClick(shown.Chip("#alpha"));
         });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "joy alpha"));

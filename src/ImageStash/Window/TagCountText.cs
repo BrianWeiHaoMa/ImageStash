@@ -27,6 +27,15 @@ internal static class TagCountText
         VerticalAlignment = VerticalAlignment.Center,
     };
 
+    /// <summary>A faint count beside a tag chip's words in a tag field, hidden until a count is known (G17).</summary>
+    public static TextBlock InChip() => new()
+    {
+        Opacity = 0.7,
+        Margin = new Thickness(4, 0, 0, 0),
+        VerticalAlignment = VerticalAlignment.Center,
+        IsVisible = false,
+    };
+
     /// <summary>A tag's words with its number after them, as a menu entry's or a suggestion's content.</summary>
     public static Control Beside(string tag, int count)
     {

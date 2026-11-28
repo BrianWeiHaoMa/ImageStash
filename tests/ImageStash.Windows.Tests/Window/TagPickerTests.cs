@@ -103,7 +103,9 @@ public sealed class TagPickerTests
             Assert.AreEqual(twelfth, shown.Search.Text, "G4: the word in the box");
             Assert.AreEqual(twelfth.Length, shown.Search.CaretIndex, "its caret at the end");
             Assert.IsTrue(shown.Search.IsFocused, "focus still in the box");
-            CollectionAssert.AreEqual(visibleBefore, shown.ShownChips(), "a pick leaves the visible chips in place (G5)");
+            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#" + twelfth, EveryTag }, shown.ShownChips(),
+                "picking an off-strip tag brings it to the front lit (G5)");
+            Assert.IsTrue(shown.Lit("#" + twelfth));
             Assert.IsTrue(shown.ChipRow.Picker.IsOpen, "the list still open");
             Assert.IsTrue(shown.ChipRow.Picker.Entries.Single(entry => entry.Tag == twelfth).Marked, "with it marked");
         });
@@ -115,6 +117,7 @@ public sealed class TagPickerTests
         {
             Assert.IsTrue(shown.ChipRow.Picker.IsOpen, "still open, for the next");
             Assert.IsFalse(shown.ChipRow.Picker.Entries.Any(entry => entry.Marked));
+            CollectionAssert.AreEqual(visibleBefore, shown.ShownChips(), "removing the last lit tag restores the unfiltered strip (G5)");
         });
     }
 

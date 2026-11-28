@@ -158,11 +158,16 @@ public sealed class PreviewTagsTests
         var items = await shown.OpenStash(shown.Picture("row lion.png"), shown.Picture("row other.png"));
         var lion = items.Single(item => item.Name == "row lion");
         await shown.Tag([lion], "lion stare");
+        await shown.Tag([items.Single(item => item.Id != lion.Id)], "lion");
         await OpenAndRead(shown, lion);
 
         TrayDesktop.Run(() =>
         {
             CollectionAssert.AreEqual(new[] { "lion", "stare" }, shown.PreviewTags.Field.Tags.ToList(), "its tags (G19)");
+            var lionCount = ChipCount(shown, "lion");
+            var stareCount = ChipCount(shown, "stare");
+            Assert.IsTrue(lionCount.IsEffectivelyVisible && lionCount.Text == "2" && lionCount.Opacity < 1, "stash-wide count beside lion (G17)");
+            Assert.IsTrue(stareCount.IsEffectivelyVisible && stareCount.Text == "1" && stareCount.Opacity < 1, "stash-wide count beside stare (G17)");
             Assert.IsTrue(shown.PreviewTags.IsEffectivelyVisible);
             Assert.AreSame(shown.Window, TopLevel.GetTopLevel(shown.PreviewTagBox), "the field is inside the stash window, not a window of its own (F4)");
             RemoveButton(shown, "stare").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -176,7 +181,7 @@ public sealed class PreviewTagsTests
             Assert.IsTrue(shown.Preview.IsOpen);
             Assert.AreEqual("", shown.Said(), "a change that succeeded says nothing more");
         });
-        Assert.IsEmpty(shown.TagsOf(items.Single(item => item.Id != lion.Id).Id), "no other item was touched");
+        CollectionAssert.AreEqual(new[] { "lion" }, shown.TagsOf(items.Single(item => item.Id != lion.Id).Id), "no other item was touched");
         Assert.AreEqual(0L, shown.Uses(), "tagging is not a use (G10)");
     }
 
@@ -591,4 +596,7 @@ public sealed class PreviewTagsTests
 
     private static Button RemoveButton(ShownWindow shown, string tag) =>
         shown.PreviewTags.GetVisualDescendants().OfType<Button>().Single(button => Avalonia.Automation.AutomationProperties.GetName(button) == $"Remove tag {tag}");
+
+    private static TextBlock ChipCount(ShownWindow shown, string tag) =>
+        ((StackPanel)RemoveButton(shown, tag).FindAncestorOfType<Border>()!.Child!).Children.OfType<TextBlock>().ElementAt(1);
 }

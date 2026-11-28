@@ -81,20 +81,19 @@ public sealed class TagManagementTests
     {
         using var listed = await ListedStash.Open();
         var carrier = await listed.Stash.Import("outside");
-        var match = await listed.Stash.Import("inside");
+        await listed.Stash.Import("bare");
         listed.Stash.Tag(carrier.Id, "shared");
-        listed.Stash.Tag(match.Id, "inside");
 
         ControlThread.Run(() => ControlThread.FinishOnDispatcher(async () =>
         {
             await listed.Listing.ShowScope(Scope.All);
             var row = Chips(listed);
-            Click(Chip(row, "inside"));
-            await listed.Listing.Settle();
+            await listed.Listing.SetUntaggedOnly(true);
             var grey = Chip(row, "shared");
             Assert.IsLessThan(1, grey.Opacity);
             Click(grey);
-            Assert.AreEqual("inside", listed.Listing.Query);
+            Assert.AreEqual("", listed.Listing.Query);
+            Assert.IsTrue(listed.Listing.UntaggedOnly);
 
             var remove = RemoveCommand(grey, "Remove from all 1 item");
             await listed.WaitForOrganising(() => Click(remove));

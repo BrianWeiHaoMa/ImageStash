@@ -49,6 +49,7 @@ public sealed class TagField : StackPanel
     private readonly WrapPanel suggestionRow;
     private IReadOnlyList<TagCount>? existing = [];
     private IReadOnlyList<string> marked = [];
+    private readonly List<(string Tag, TextBlock Count)> chipCounts = [];
     private readonly OpenTagList everyTagList = new();
     private IReadOnlyList<TagCount> suggested = [];
     private int chosen = -1;
@@ -215,6 +216,7 @@ public sealed class TagField : StackPanel
             }
 
             Tags = tags;
+            chipCounts.Clear();
             tagsAndBox.Children.RemoveRange(0, tagsAndBox.Children.Count - 1);
             tagsAndBox.Children.InsertRange(0, tags.Select(TagWithRemove));
             if (focusedTag is not null)
@@ -224,6 +226,7 @@ public sealed class TagField : StackPanel
             }
         }
 
+        UpdateChipCounts();
         ShowSuggestions();
         ShowEveryTag();
     }
@@ -244,6 +247,7 @@ public sealed class TagField : StackPanel
         existing = null;
         catalogueNeedsRetry = true;
         openPickerAfterRead = null;
+        UpdateChipCounts();
         ShowSuggestions();
         ShowEveryTag();
     }
@@ -577,16 +581,45 @@ public sealed class TagField : StackPanel
         remove.Click += (_, _) => RemoveTag(tag);
         var text = new TextBlock { Text = tag, MaxWidth = 220, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
         ToolTipRule.ShowWhole(text, tag);
+        var count = TagCountText.InChip();
+        chipCounts.Add((tag, count));
         var chip = new Border
         {
-            // A long tag is trimmed, its whole word in its tip, so its × never leaves the field (G17).
-            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Children = { text, remove } },
+            // A long tag is trimmed, its whole word in its tip, so its count and × never leave the field (G17).
+            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Children = { text, count, remove } },
             Height = 30,
             VerticalAlignment = VerticalAlignment.Center,
         };
         chip.Classes.Add(LookStyles.TagFieldChip);
         chip.Bind(Border.CornerRadiusProperty, chip.GetResourceObservable(LookKeys.ControlRadius));
         return chip;
+    }
+
+    private void UpdateChipCounts()
+    {
+        Dictionary<string, int>? counts = null;
+        if (existing is not null)
+        {
+            counts = new Dictionary<string, int>(existing.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in existing)
+            {
+                counts.TryAdd(entry.Tag, entry.Items);
+            }
+        }
+
+        foreach (var (tag, block) in chipCounts)
+        {
+            if (counts is not null && counts.TryGetValue(tag, out var count))
+            {
+                block.Text = TagCountText.Of(count);
+                block.IsVisible = true;
+            }
+            else
+            {
+                block.Text = "";
+                block.IsVisible = false;
+            }
+        }
     }
 
     /// <summary>

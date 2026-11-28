@@ -327,7 +327,7 @@ public sealed class ListingChipsTests
         CollectionAssert.AreEqual(removeCat ? Array.Empty<string>() : new[] { "cat" }, listing.LitTags.ToArray());
         CollectionAssert.AreEqual(removeCat ? new[] { dog.Id, cat.Id } : new[] { cat.Id }, listing.Items.Select(item => item.Id).ToArray());
         Assert.AreEqual(changes + (removeCat ? 2 : 1), listing.PersonsChanges);
-        CollectionAssert.AreEqual(new[] { "cat", "dog" }, ChipTags(listing));
+        CollectionAssert.AreEqual(removeCat ? new[] { "cat", "dog" } : new[] { "cat" }, ChipTags(listing));
     }
 
     [TestMethod]
@@ -484,19 +484,96 @@ public sealed class ListingChipsTests
         CollectionAssert.AreEqual(new[] { "D" }, Names(listing));
 
         await listing.ChooseTag("cat");
-        CollectionAssert.AreEqual(new[] { "fun", "cat" }, ChipTags(listing), "the held row keeps the two original places");
+        CollectionAssert.AreEqual(new[] { "fun", "dog", "cat" }, ChipTags(listing), "clicking cat off reranks for remaining query fun (G5)");
         await listed.Summon(pinned: true);
-        CollectionAssert.AreEqual(new[] { "fun", "dog", "cat" }, ChipTags(listing), "summon ranks the same search afresh");
+        CollectionAssert.AreEqual(new[] { "fun", "dog", "cat" }, ChipTags(listing), "summon keeps the same ranked search");
         await listing.ChooseTag("fun");
-        CollectionAssert.AreEqual(new[] { "fun", "dog", "cat" }, ChipTags(listing), "clicking off the last word keeps the row");
+        CollectionAssert.AreEqual(new[] { "dog", "cat", "fun" }, ChipTags(listing), "clicking off the last word restores the unfiltered row (G5)");
 
-        await listing.SetQuery("  ");
-        CollectionAssert.AreEqual(new[] { "dog", "cat", "fun" }, ChipTags(listing), "a direct edit back to no words restores the unfiltered row");
         await listing.ChooseTag("cat");
+        CollectionAssert.AreEqual(new[] { "cat", "dog", "fun" }, ChipTags(listing), "clicking cat moves it to the front followed by narrowing tags");
         await listing.ShowScope(Scope.Favorites);
         CollectionAssert.AreEqual(new[] { "dog", "cat", "fun" }, ChipTags(listing));
         Assert.AreEqual("", listing.Query);
         Assert.AreEqual(Scope.Favorites, listing.LitChip);
+    }
+
+    [TestMethod]
+    public async Task ClickingTagChipsAndEveryTagMovesLitTagsToFrontInQueryOrderAndBreaksNarrowingTiesByStashCountThenSpelling()
+    {
+        using var listed = await ListedStash.Open();
+        var stash = listed.Stash;
+        var a = await stash.Import("a");
+        var b = await stash.Import("b");
+        var c = await stash.Import("c");
+        var d = await stash.Import("d");
+        var e = await stash.Import("e");
+        // anchor on a, b, c; top on a, b (2 matches); zebra on a (1 match, stash count 3); alpha on b (1 match, stash count 2); beta on b (1 match, stash count 2).
+        stash.Tag(a.Id, "anchor");
+        stash.Tag(b.Id, "anchor");
+        stash.Tag(c.Id, "anchor");
+        stash.Tag(a.Id, "top");
+        stash.Tag(b.Id, "top");
+        stash.Tag(a.Id, "zebra");
+        stash.Tag(d.Id, "zebra");
+        stash.Tag(e.Id, "zebra");
+        stash.Tag(b.Id, "alpha");
+        stash.Tag(d.Id, "alpha");
+        stash.Tag(b.Id, "beta");
+        stash.Tag(e.Id, "beta");
+        stash.Tag(d.Id, "outside");
+        var listing = listed.Listing;
+        await listing.ShowScope(Scope.All);
+        var unfiltered = ChipTags(listing);
+
+        // Clicking non-leading anchor puts it first, then narrowing tags: top (2 matches), zebra (1 match, stash 3), alpha (1 match, stash 2), beta (1 match, stash 2).
+        await listing.ChooseTag("anchor");
+        CollectionAssert.AreEqual(new[] { "anchor", "top", "zebra", "alpha", "beta" }, ChipTags(listing),
+            "lit first, then narrowing by match count desc, stash-wide count desc, then spelling (G5)");
+
+        // Clicking a second chip appends it in click/query order and narrows again.
+        await listing.ChooseTag("top");
+        CollectionAssert.AreEqual(new[] { "anchor", "top", "zebra", "alpha", "beta" }, ChipTags(listing),
+            "lit tags keep query order (anchor then top), followed by narrowing tags over {a, b}");
+
+        // Picking an incompatible tag from Every tag moves it into the lit prefix too.
+        await listing.ChooseTag("outside", fromPicker: true);
+        Assert.IsTrue(listing.NoMatch);
+        CollectionAssert.AreEqual(new[] { "anchor", "top", "outside" }, ChipTags(listing),
+            "picked tag appears lit at the end of the lit prefix even with no matches");
+
+        // Removing lit chips one by one re-narrows, and removing the last restores the held unfiltered order.
+        await listing.ChooseTag("outside");
+        await listing.ChooseTag("top");
+        await listing.ChooseTag("anchor");
+        Assert.AreEqual("", listing.Query);
+        CollectionAssert.AreEqual(unfiltered, ChipTags(listing), "clicking the last lit chip off restores the unfiltered row (G4, G5)");
+    }
+
+    [TestMethod]
+    public async Task RefreshesWhileChipFilteredKeepRankedPlacesSteadyAndDimATagThatLosesItsMatchingCarrier()
+    {
+        using var listed = await ListedStash.Open();
+        var stash = listed.Stash;
+        var one = await stash.Import("one");
+        var two = await stash.Import("two");
+        var three = await stash.Import("three");
+        stash.Tag(one.Id, "cat");
+        stash.Tag(one.Id, "dog");
+        stash.Tag(two.Id, "cat");
+        stash.Tag(three.Id, "dog");
+        var listing = listed.Listing;
+        await listing.ShowScope(Scope.All);
+
+        await listing.ChooseTag("cat");
+        CollectionAssert.AreEqual(new[] { "cat", "dog" }, ChipTags(listing));
+        Assert.IsTrue(listing.CanFilterTag("dog", searching: true, lit: false));
+
+        // Removing dog from the only matching carrier keeps dog's place in the search row steady and dims it.
+        await listed.Organising.RemoveTag([one], "dog");
+        CollectionAssert.AreEqual(new[] { "cat", "dog" }, ChipTags(listing), "refreshes keep the search row's places steady (G5)");
+        Assert.IsFalse(listing.CanFilterTag("dog", searching: true, lit: false), "no match carries dog any more");
+        Assert.IsNotNull(listing.LiveTag("dog"), "dog is still live elsewhere in the stash");
     }
 
     [TestMethod]

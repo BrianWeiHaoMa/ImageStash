@@ -39,7 +39,7 @@ public static class UntaggedChip
     /// <summary>Whether the chip row's list of every tag can open: while a tag exists or Untagged is on (G4).</summary>
     internal static bool CanOpenEveryTag(Listing listing) => listing.Tags.Count > 0 || listing.UntaggedOnly;
 
-    /// <summary>The Untagged chip: not a tag, so no tag menu and no drop target (G5, G17).</summary>
+    /// <summary>The lit Untagged chip: not a tag, so no tag menu and no drop target (G5, G17).</summary>
     internal static Button CreateChip(double padding, Action onClick)
     {
         var chip = new Button
@@ -51,60 +51,11 @@ public static class UntaggedChip
             Focusable = false,
         };
         chip.Classes.Add(LookStyles.TagChip);
+        chip.Classes.Add(LookStyles.Lit);
         AutomationProperties.SetName(chip, Listing.UntaggedLabel);
         ToolTipRule.Set(chip, ToolTipText);
         chip.Click += (_, _) => onClick();
         return chip;
-    }
-
-    /// <summary>Lights the chip while Untagged is on, and dims and disables its held place once clicked off (G4, G5).</summary>
-    internal static void ApplyState(Button chip, bool lit)
-    {
-        chip.IsEnabled = lit;
-        chip.Classes.Set(LookStyles.Lit, lit);
-        chip.Classes.Set(LookStyles.FilterUnavailable, !lit);
-        chip.Opacity = lit ? 1 : 0.45;
-    }
-}
-
-/// <summary>
-/// Holds the Untagged chip's slot in place after a click turns Untagged off, until the chip row next takes its order
-/// (summon, scope choice, search edit, clear or stash replacement), so the first tag chip never slides under the pointer (G4, G5).
-/// </summary>
-internal sealed class UntaggedChipSlot
-{
-    private bool wasUntagged;
-    private bool holdingSlot;
-    private (object? Owner, int Revision) orderKey;
-
-    public bool Shown => wasUntagged || holdingSlot;
-
-    public bool Sync(Listing listing)
-    {
-        var currentOrder = listing.ChipOrderKey;
-        var reordered = currentOrder != orderKey;
-        if (reordered)
-        {
-            orderKey = currentOrder;
-            holdingSlot = false;
-        }
-
-        if (listing.UntaggedOnly)
-        {
-            holdingSlot = false;
-            wasUntagged = true;
-        }
-        else
-        {
-            if (wasUntagged && !reordered)
-            {
-                holdingSlot = true;
-            }
-
-            wasUntagged = false;
-        }
-
-        return Shown;
     }
 }
 

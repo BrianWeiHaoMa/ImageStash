@@ -932,6 +932,46 @@ public sealed class TagFieldTests
         }
     }
 
+    [TestMethod]
+    public async Task CarriedTagChipsShowStashWideCountsAndUpdateInPlaceInAddTagsOverlay()
+    {
+        using var shown = ShownWindow.Open();
+        var items = await shown.OpenStash(shown.Picture("count a.png"), shown.Picture("count b.png"), shown.Picture("count c.png"));
+        await shown.Tag([items[0], items[1], items[2]], "shared");
+        await shown.Tag([items[0], items[2]], "partial");
+        TrayDesktop.Run(() =>
+        {
+            shown.Grid.Focus();
+            shown.Listing.Select([items[0].Id, items[1].Id], items[0].Id);
+        });
+
+        await OpenField(shown, items[0].Id);
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() =>
+            shown.TagField.Field.Tags.SequenceEqual(["partial", "shared"]) && ChipCount(shown.TagField.Field, "shared").IsEffectivelyVisible));
+
+        var sharedChip = TrayDesktop.Get(() =>
+        {
+            var sharedCount = ChipCount(shown.TagField.Field, "shared");
+            var partialCount = ChipCount(shown.TagField.Field, "partial");
+            Assert.AreEqual("3", sharedCount.Text, "stash-wide count across all 3 items (G17)");
+            Assert.AreEqual("2", partialCount.Text, "stash-wide count even when only 1 selected item carries it (G17)");
+            Assert.IsLessThan(1d, sharedCount.Opacity);
+            Assert.IsLessThan(1d, partialCount.Opacity);
+            return sharedCount.FindAncestorOfType<Border>()!;
+        });
+
+        // A stash change outside the selection updates the chip's count in place without rebuilding the chip.
+        Assert.IsTrue((await TrayDesktop.Get(() => shown.Listing.Store!.RemoveTag([items[2]], "shared"))).Single().Succeeded);
+        await TrayDesktop.Get(() => shown.Listing.Refresh());
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => ChipCount(shown.TagField.Field, "shared").Text == "2"));
+        TrayDesktop.Run(() => Assert.AreSame(sharedChip, ChipCount(shown.TagField.Field, "shared").FindAncestorOfType<Border>()));
+    }
+
+    private static TextBlock ChipCount(TagField field, string tag) =>
+        ((StackPanel)field.GetVisualDescendants().OfType<Button>()
+            .Single(button => AutomationProperties.GetName(button) == $"Remove tag {tag}")
+            .FindAncestorOfType<Border>()!.Child!).Children.OfType<TextBlock>().ElementAt(1);
+
     private static Button SettingsButton(SettingsWindow settings, string name) => settings.GetVisualDescendants().OfType<Button>()
         .Single(control => AutomationProperties.GetName(control) == name);
 

@@ -158,7 +158,7 @@ public sealed class ImportEndTests
     }
 
     [TestMethod]
-    public async Task AnImportThatLeavesAnEmptyQueryAndAllInPlaceKeepsTheClickedRow()
+    public async Task AnImportThatLeavesAnEmptyQueryAndAllInPlaceKeepsTheUnfilteredRow()
     {
         using var listed = await ListedStash.Open();
         var cat = await listed.Stash.ImportFixture("one", "still.png");
@@ -169,13 +169,13 @@ public sealed class ImportEndTests
         await listed.Listing.SetQuery("cat");
         await listed.Listing.ChooseTag("cat");
         Assert.AreEqual("", listed.Listing.Query);
-        CollectionAssert.AreEqual(new[] { "cat" }, listed.Listing.Chips.Select(chip => chip.Tag).ToArray());
+        CollectionAssert.AreEqual(new[] { "cat", "dog" }, listed.Listing.Chips.Select(chip => chip.Tag).ToArray());
 
         var imported = await listed.Import.Drop(ListedStash.Contents([MediaFixtures.Path("transparent.png")]));
 
         Assert.AreEqual(Scope.All, listed.Listing.Scope);
         Assert.AreEqual("", listed.Listing.Query);
-        CollectionAssert.AreEqual(new[] { "cat" }, listed.Listing.Chips.Select(chip => chip.Tag).ToArray());
+        CollectionAssert.AreEqual(new[] { "cat", "dog" }, listed.Listing.Chips.Select(chip => chip.Tag).ToArray());
         Assert.AreEqual(imported.Single().Item!.Id, listed.Listing.Focused);
     }
 

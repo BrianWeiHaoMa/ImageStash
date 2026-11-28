@@ -22,9 +22,6 @@ public sealed partial class Listing
     /// <summary>Whether the listing is a search's: the search box has words, or Untagged is on (G4, G5).</summary>
     public bool ShowingSearch => IsSearchOrUntagged(Query, UntaggedOnly);
 
-    /// <summary>Changes whenever the chip row next takes its order (summon, scope choice, search edit, clear or stash replace).</summary>
-    internal (object Owner, int Revision) ChipOrderKey => (order.Tags, order.Tags.OrderRevision);
-
     /// <summary>Whether there is a search to clear: any text in the box (spaces included) or Untagged on (G2, G5).</summary>
     public static bool HasClearableSearch(string searchText, bool untaggedOnly) =>
         searchText.Length > 0 || untaggedOnly;

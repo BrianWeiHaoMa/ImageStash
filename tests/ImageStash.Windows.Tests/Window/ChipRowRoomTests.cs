@@ -229,7 +229,7 @@ public sealed class ChipRowRoomTests
     }
 
     [TestMethod]
-    public async Task WideRowOffersEveryTagWhenAStationaryChipCannotFilter()
+    public async Task WideRowOffersEveryTagWhenFilteringHidesOtherTagsAndPickingFromItLightsThemAtTheFront()
     {
         using var pointer = TestMouse.PutBackAfterwards();
         using var shown = Open();
@@ -242,32 +242,23 @@ public sealed class ChipRowRoomTests
         await shown.ClickSearchInFront();
 
         string[] tags = ["#pear", "#plum"];
-        var before = TrayDesktop.Get(() =>
-        {
-            CollectionAssert.AreEqual(Scopes.Select(scope => scope.Name).Concat(tags).ToArray(), shown.ShownChips());
-            return ChipRowTests.ChipBounds(shown, tags);
-        });
+        TrayDesktop.Run(() => CollectionAssert.AreEqual(Scopes.Select(scope => scope.Name).Concat(tags).ToArray(), shown.ShownChips()));
         var pear = await ChipRowTests.ClickPoint(TrayDesktop.Get(() => shown.Chip("#pear")));
-        var plum = TestMouse.Centre(TrayDesktop.Get(() => shown.Chip("#plum")));
         TestMouse.Click(pear);
         await Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "pear"));
         TrayDesktop.Run(() =>
         {
             CollectionAssert.AreEqual(new[] { items[0].Id }, shown.Listing.Items.Select(item => item.Id).ToArray());
-            CollectionAssert.AreEqual(before, ChipRowTests.ChipBounds(shown, tags), "plum stays in the row while no match carries it (G5)");
-            Assert.IsFalse(shown.Lit("#plum"));
-            Assert.AreEqual(EveryTag, shown.ShownChips()[^1]);
+            CollectionAssert.AreEqual(Scopes.Select(scope => scope.Name).Concat(["#pear", EveryTag]).ToArray(), shown.ShownChips(),
+                "pear stays lit at the front, non-narrowing plum leaves, and Every tag appears at the edge (G4, G5)");
             Assert.AreEqual(shown.ChipRow.Bounds.Width, shown.Chip(EveryTag).Bounds.Right, 0.5);
         });
 
         var everyTag = await ChipRowTests.ClickPoint(TrayDesktop.Get(() => shown.Chip(EveryTag)));
-        Assert.AreEqual(plum, await ChipRowTests.ClickPoint(TrayDesktop.Get(() => shown.Chip("#plum"))));
-        TestMouse.Click(plum);
         TestMouse.Click(everyTag);
         await Eventually(() => TrayDesktop.Get(() => shown.ChipRow.Picker.IsOpen));
         var entry = TrayDesktop.Get(() =>
         {
-            Assert.AreEqual("pear", shown.Search.Text, "clicking the grey plum chip leaves the query alone (G5)");
             CollectionAssert.AreEqual(new[] { new TagPickerEntry("pear", 1, true), new TagPickerEntry("plum", 1, false) },
                 shown.ChipRow.Picker.Entries.ToArray());
             return Entry(shown.ChipRow.Picker, "plum");
@@ -278,18 +269,22 @@ public sealed class ChipRowRoomTests
         {
             Assert.AreEqual("pear plum", shown.Search.Text);
             Assert.IsTrue(shown.Listing.NoMatch);
-            Assert.IsTrue(shown.Lit("#plum"), "the grey tag can be picked and becomes lit even with no matches (G5)");
-            CollectionAssert.AreEqual(before, ChipRowTests.ChipBounds(shown, tags), "picking a tag leaves the tag rectangles in place (G5)");
+            Assert.IsTrue(shown.Lit("#pear") && shown.Lit("#plum"), "picked plum joins pear lit at the front even with no matches (G5)");
+            CollectionAssert.AreEqual(Scopes.Select(scope => scope.Name).Concat(["#pear", "#plum", EveryTag]).ToArray(), shown.ShownChips());
             Assert.IsTrue(shown.ChipRow.Picker.IsOpen);
             Assert.AreEqual(shown.ChipRow.Bounds.Width, shown.Chip(EveryTag).Bounds.Right, 0.5, "the open picker keeps its anchor at the edge");
             Tap(shown.Search, Key.Escape);
         });
         await Eventually(() => TrayDesktop.Get(() => !shown.ChipRow.Picker.IsOpen));
-        Assert.AreEqual(plum, await ChipRowTests.ClickPoint(TrayDesktop.Get(() => shown.Chip("#plum"))));
-        TestMouse.Click(plum);
+        var litPlum = await ChipRowTests.ClickPoint(TrayDesktop.Get(() => shown.Chip("#plum")));
+        TestMouse.Click(litPlum);
         await Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "pear"));
-        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { items[0].Id }, shown.Listing.Items.Select(item => item.Id).ToArray(),
-            "the lit chip can remove its word even under a no-match query (G5)"));
+        TrayDesktop.Run(() =>
+        {
+            CollectionAssert.AreEqual(new[] { items[0].Id }, shown.Listing.Items.Select(item => item.Id).ToArray(),
+                "the lit chip can remove its word even under a no-match query (G5)");
+            CollectionAssert.AreEqual(Scopes.Select(scope => scope.Name).Concat(["#pear", EveryTag]).ToArray(), shown.ShownChips());
+        });
     }
 
     [TestMethod]
@@ -297,24 +292,21 @@ public sealed class ChipRowRoomTests
     {
         using var pointer = TestMouse.PutBackAfterwards();
         using var shown = Open();
-        var items = await shown.OpenStash(shown.Picture("drag carrier.png"), shown.Picture("drop carrier.png"));
-        await shown.Tag([items[0]], "first");
+        var items = await shown.OpenStash(shown.Picture("drag bare.png"), shown.Picture("drop carrier.png"));
         await shown.Tag([items[1]], "second");
         await TrayDesktop.Get(() => shown.Listing.ShowScope(Scope.All));
+        await TrayDesktop.Get(() => shown.Listing.SetUntaggedOnly(true));
         await shown.ClickSearchInFront();
-        TestMouse.Click(await ChipRowTests.ClickPoint(TrayDesktop.Get(() => shown.Chip("#first"))));
-        await Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "first"));
 
         const string grey = "#second";
         await shown.DropTargetAt(grey);
         var target = TestMouse.Centre(TrayDesktop.Get(() => shown.Chip(grey)));
-        var before = TrayDesktop.Get(() => ChipRowTests.ChipBounds(shown, "#first", grey));
         var (tile, startDrag) = TrayDesktop.Get(() =>
         {
             CollectionAssert.AreEqual(new[] { items[0].Id }, shown.Listing.Items.Select(item => item.Id).ToArray());
             Assert.IsFalse(shown.Lit(grey));
-            Assert.DoesNotContain("second", shown.Listing.Items.Single().Tags);
-            Assert.IsLessThan(shown.Chip("#first").Opacity, shown.Chip(grey).Opacity, "the live drop target is dimmed while filtering (G5)");
+            Assert.IsEmpty(shown.Listing.Items.Single().Tags);
+            Assert.IsLessThan(1d, shown.Chip(grey).Opacity, "unlit tag chips are dimmed while Untagged is on (G5)");
             var centre = shown.Window.PointToClient(shown.TileOnScreen(items[0].Id));
             return (shown.Window.PointToScreen(centre), shown.Window.PointToScreen(centre + new Vector(20, 0)));
         });
@@ -340,15 +332,10 @@ public sealed class ChipRowRoomTests
         await TrayDesktop.Get(() => shown.Listing.Settle());
         TrayDesktop.Run(() =>
         {
-            Assert.AreEqual("first", shown.Search.Text, "dropping applies a tag without changing the filter (G17)");
-            CollectionAssert.AreEqual(new[] { items[0].Id }, shown.Listing.Items.Select(item => item.Id).ToArray());
-            CollectionAssert.AreEqual(before, ChipRowTests.ChipBounds(shown, "#first", grey), "a tag refresh keeps the held places");
-            Assert.AreEqual(1d, shown.Chip(grey).Opacity, "the tag now has a matching carrier");
+            Assert.IsTrue(shown.Listing.UntaggedOnly, "dropping applies a tag without turning Untagged off (G5, G17)");
+            Assert.IsEmpty(shown.Listing.Items, "the newly tagged picture leaves Untagged at once (G5)");
         });
         Assert.AreEqual(0, shown.Uses(), "an internal drop records no use (G10)");
-        Assert.AreEqual(target, await ChipRowTests.ClickPoint(TrayDesktop.Get(() => shown.Chip(grey))));
-        TestMouse.Click(target);
-        await Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "first second"));
     }
 
     [TestMethod]

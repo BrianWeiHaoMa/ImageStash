@@ -105,7 +105,7 @@ public sealed class ChipRowUntaggedTests
     }
 
     [TestMethod]
-    public async Task ClickingLitUntaggedChipHoldsItsSlotUntilRowTakesNewOrderSoSecondClickDoesNotFilterByATag()
+    public async Task ClickingLitUntaggedChipRemovesItImmediatelyAndRestoresTagChips()
     {
         using var listed = await ListedStash.Open();
         var cat = await listed.Stash.Import("cat");
@@ -122,38 +122,23 @@ public sealed class ChipRowUntaggedTests
             LayoutWide(row);
 
             var untagged = row.Children.OfType<Button>().Single(button => AutomationProperties.GetName(button) == Listing.UntaggedLabel);
-            var catChip = row.Children.OfType<Button>().Single(button => button.Content as string == "#cat");
             var untaggedBounds = untagged.Bounds;
-            var catBounds = catChip.Bounds;
 
             Click(untagged);
             await listed.Listing.Settle();
             LayoutWide(row);
 
             Assert.IsFalse(listed.Listing.UntaggedOnly);
-            Assert.IsTrue(row.Children.Contains(untagged), "the slot stays held after click-off (G4, G5)");
-            Assert.IsFalse(untagged.IsEnabled, "disabled so a second click at the same spot does nothing");
-            Assert.IsFalse(untagged.Classes.Contains(LookStyles.Lit));
-            Assert.IsLessThan(1d, untagged.Opacity);
-            Assert.AreEqual(untaggedBounds, untagged.Bounds);
-            Assert.AreEqual(catBounds, catChip.Bounds, "the first tag chip does not slide under the pointer");
-
-            // A second click at the held slot cannot filter by any tag.
-            Assert.AreEqual("", listed.Listing.Query);
-
-            // Choosing a scope makes the row take its order and releases the held slot.
-            await listed.Listing.ChooseScope(Scope.All);
-            LayoutWide(row);
-            Assert.IsFalse(row.Children.Contains(untagged), "the held slot leaves once the row next takes its order (G4)");
+            Assert.IsFalse(row.Children.Contains(untagged), "clicking Untagged off removes its chip straight away (G5)");
             Assert.AreEqual(untaggedBounds.Left, row.Children.OfType<Button>().Single(button => button.Content as string == "#cat").Bounds.Left);
 
-            // Turning Untagged off via Esc (ClearSearch) leaves no held slot.
+            // Turning Untagged off via Esc (ClearSearch) removes it cleanly too.
             await listed.Listing.SetUntaggedOnly(true);
             LayoutWide(row);
             Assert.IsTrue(row.Children.Contains(untagged));
             await listed.Listing.ClearSearch();
             LayoutWide(row);
-            Assert.IsFalse(row.Children.Contains(untagged), "clearing the search reorders the row with no held slot");
+            Assert.IsFalse(row.Children.Contains(untagged), "clearing the search removes Untagged cleanly");
         }));
     }
 

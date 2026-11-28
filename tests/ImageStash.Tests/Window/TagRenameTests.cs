@@ -26,19 +26,24 @@ public sealed partial class TagRenameTests
     {
         using var listed = await ListedStash.Open();
         var item = await listed.Stash.Import("picture");
+        var second = await listed.Stash.Import("second");
         var carrier = await listed.Stash.Import("outside");
         listed.Stash.Tag(item.Id, "focus");
+        listed.Stash.Tag(item.Id, "shared");
+        listed.Stash.Tag(second.Id, "focus");
         listed.Stash.Tag(carrier.Id, "shared");
 
         OnControls(async () =>
         {
             await listed.Listing.ShowScope(Scope.All);
             await listed.Listing.ChooseTag("focus");
+            // Remove shared from the matching item so #shared stays in the search row dimmed while live on carrier.
+            Assert.IsTrue((await listed.Organising.RemoveTag([item], "shared")).Succeeded);
             var source = await OpenOrigin(listed, origin, item);
             var before = source.Content;
             if (origin == "chip")
             {
-                Assert.IsLessThan(1, source.Opacity, "the queried picture does not carry #shared");
+                Assert.IsLessThan(1, source.Opacity, "no matching picture carries #shared");
             }
 
             var cancelled = OpenRename(source);
@@ -65,7 +70,7 @@ public sealed partial class TagRenameTests
             listed.Keys.Released(Key.Enter);
 
             Assert.AreEqual("focus", listed.Listing.Query);
-            CollectionAssert.AreEqual(new[] { item.Id }, listed.Listing.Selection.ToArray());
+            CollectionAssert.AreEqual(origin == "preview picker" ? new[] { item.Id } : new[] { second.Id }, listed.Listing.Selection.ToArray());
             Assert.AreEqual("focus", (await Stored(listed, item)).Tags.Single());
             var renamed = await Stored(listed, carrier);
             Assert.AreEqual("different", renamed.Tags.Single());
@@ -73,7 +78,7 @@ public sealed partial class TagRenameTests
             Assert.IsEmpty(listed.Clipboard.Written);
 
             await listed.Listing.SetQuery("");
-            CollectionAssert.AreEqual(new[] { new TagCount("focus", 1), new TagCount("different", 1) },
+            CollectionAssert.AreEqual(new[] { new TagCount("focus", 2), new TagCount("different", 1) },
                 listed.Listing.Chips.ToArray(), "the renamed place keeps its place under its new name");
         });
     }
