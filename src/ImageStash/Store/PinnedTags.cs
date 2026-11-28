@@ -19,6 +19,7 @@ internal static class PinnedTags
 {
     public const string PinAction = "Pin tag";
     public const string UnpinAction = "Unpin tag";
+    public const string MoveAction = "Move pinned tag";
 
     // This version-6 definition also identifies a readable pinned_tags table in a staged archive. Keep it verbatim.
     private const string CreateTable = """
@@ -64,6 +65,73 @@ internal static class PinnedTags
         }
 
         return matching.Count > 0;
+    }
+
+    /// <summary>Whether <paramref name="tag"/> currently has a row in <c>pinned_tags</c>, ignoring case.</summary>
+    public static bool HasPin(StoreContext store, string tag) =>
+        ReadRows(store).Any(row => SameWord(row.Tag, tag));
+
+    /// <summary>
+    /// Places <paramref name="spelling"/> immediately before (<paramref name="after"/> false) or after
+    /// (<paramref name="after"/> true) <paramref name="neighborTag"/> in <c>pinned_tags</c> inside the caller's
+    /// transaction, keeping row ids intact and preserving dormant rows' relative places.
+    /// </summary>
+    public static (Outcome Result, bool Wrote) Move(StoreContext store, string spelling, string neighborTag, bool after)
+    {
+        var rows = ReadRows(store);
+        var movedIndex = rows.FindIndex(row => SameWord(row.Tag, spelling));
+        if (movedIndex < 0)
+        {
+            return (Outcome.Fail(Failure.Refusal(MoveAction, $"#{spelling}", "it is no longer pinned")), false);
+        }
+
+        var anchorIndex = rows.FindIndex(row => SameWord(row.Tag, neighborTag));
+        if (anchorIndex < 0)
+        {
+            return (Outcome.Fail(Failure.Refusal(MoveAction, $"#{spelling}", $"#{neighborTag} is no longer pinned")), false);
+        }
+
+        if (SameWord(spelling, neighborTag))
+        {
+            return (Outcome.Done, false);
+        }
+
+        var reordered = new List<PinnedRow>(rows);
+        var movedRow = reordered[movedIndex];
+        reordered.RemoveAt(movedIndex);
+        var newAnchorIndex = reordered.FindIndex(row => row.Id == rows[anchorIndex].Id);
+        reordered.Insert(after ? newAnchorIndex + 1 : newAnchorIndex, movedRow);
+
+        var sameOrder = true;
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (rows[i].Id != reordered[i].Id)
+            {
+                sameOrder = false;
+                break;
+            }
+        }
+
+        if (sameOrder && movedRow.Tag == spelling)
+        {
+            return (Outcome.Done, false);
+        }
+
+        if (movedRow.Tag != spelling)
+        {
+            store.Execute("UPDATE pinned_tags SET tag = $tag WHERE id = $id", ("$tag", spelling), ("$id", movedRow.Id));
+        }
+
+        for (var i = 0; i < reordered.Count; i++)
+        {
+            var order = (long)(i + 1);
+            if (reordered[i].Order != order)
+            {
+                store.Execute("UPDATE pinned_tags SET pin_order = $order WHERE id = $id", ("$order", order), ("$id", reordered[i].Id));
+            }
+        }
+
+        return (Outcome.Done, true);
     }
 
     /// <summary>

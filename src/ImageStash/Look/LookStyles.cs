@@ -20,7 +20,7 @@ namespace ImageStash.Look;
 /// </summary>
 public sealed class LookStyles : Styles
 {
-    /// <summary>Recent, Favorites and All in the chip row.</summary>
+    /// <summary>Recent, Hot, Favorites and All in the chip row.</summary>
     public const string ScopeChip = "scopeChip";
 
     /// <summary>A tag's chip in the chip row, and a suggestion in the tag field.</summary>

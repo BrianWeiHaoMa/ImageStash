@@ -404,8 +404,8 @@ public sealed class StashKeysTests
     });
 
     [TestMethod]
-    [DataRow(Key.D1, KeyAction.ShowHot)]
-    [DataRow(Key.D2, KeyAction.ShowRecent)]
+    [DataRow(Key.D1, KeyAction.ShowRecent)]
+    [DataRow(Key.D2, KeyAction.ShowHot)]
     [DataRow(Key.D3, KeyAction.ShowFavorites)]
     [DataRow(Key.D4, KeyAction.ShowAll)]
     [DataRow(Key.OemComma, KeyAction.Settings)]

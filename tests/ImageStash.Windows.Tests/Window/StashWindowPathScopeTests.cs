@@ -25,7 +25,7 @@ public sealed partial class StashWindowPathTests
         // The first match a search lists in each scope, "cat" matching all three: All's by latest use, the used one first.
         foreach (var (key, scope, index, searched, hint) in new[]
         {
-            (Key.D1, Scope.Hot, 0, 0, "Ctrl+1"), (Key.D2, Scope.Recent, 0, 0, "Ctrl+2"), (Key.D3, Scope.Favorites, 1, 1, "Ctrl+3"), (Key.D4, Scope.All, 2, 0, "Ctrl+4"),
+            (Key.D1, Scope.Recent, 0, 0, "Ctrl+1"), (Key.D2, Scope.Hot, 0, 0, "Ctrl+2"), (Key.D3, Scope.Favorites, 1, 1, "Ctrl+3"), (Key.D4, Scope.All, 2, 0, "Ctrl+4"),
         })
         {
             // From the box, another scope's key keeps the search (G4); from the grid, that scope is lit and its key clears it.

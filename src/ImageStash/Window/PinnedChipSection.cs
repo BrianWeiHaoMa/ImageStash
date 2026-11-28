@@ -63,8 +63,9 @@ internal sealed class PinnedChipSection
     }
 
     /// <summary>
-    /// Synchronises the pinned chip controls in <paramref name="rowChildren"/> starting at <paramref name="startIndex"/>
-    /// and keeps <see cref="Divider"/> right after them whenever both pinned and unpinned chips exist.
+    /// Synchronises the pinned chip controls in <paramref name="rowChildren"/> starting at <paramref name="startIndex"/>,
+    /// reusing existing <see cref="Button"/> instances for tags remaining in the made slice, and keeps
+    /// <see cref="Divider"/> right after them whenever both pinned and unpinned chips exist.
     /// </summary>
     public void Sync(
         Controls rowChildren,
@@ -75,41 +76,62 @@ internal sealed class PinnedChipSection
         Action<Button> onRemove)
     {
         var made = Math.Min(tags.Count, maxMade);
-        var keep = 0;
-        while (keep < made && keep < chips.Count && StringComparer.OrdinalIgnoreCase.Equals(chips[keep].Tag, tags[keep]))
-        {
-            keep++;
-        }
+        var keepSet = new HashSet<string>(tags.Take(made), StringComparer.OrdinalIgnoreCase);
+        var existing = new Dictionary<string, Button>(StringComparer.OrdinalIgnoreCase);
 
-        if (chips.Count > keep)
+        foreach (var (chip, tag) in chips)
         {
-            foreach (var (chip, _) in chips.Skip(keep))
+            if (keepSet.Contains(tag))
+            {
+                existing[tag] = chip;
+            }
+            else
             {
                 onRemove(chip);
+                rowChildren.Remove(chip);
             }
-
-            rowChildren.RemoveRange(startIndex + keep, chips.Count - keep);
-            chips.RemoveRange(keep, chips.Count - keep);
         }
 
-        var insertAt = startIndex + keep;
-        foreach (var tag in tags.Skip(keep).Take(made - keep))
+        var nextChips = new List<(Button Chip, string Tag)>(made);
+        for (var i = 0; i < made; i++)
         {
-            var chip = makeChip(tag);
-            chips.Add((chip, tag));
-            rowChildren.Insert(insertAt++, chip);
+            var tag = tags[i];
+            var targetIndex = startIndex + i;
+            if (existing.TryGetValue(tag, out var reused))
+            {
+                var currentIndex = rowChildren.IndexOf(reused);
+                if (currentIndex != targetIndex)
+                {
+                    rowChildren.Move(currentIndex, targetIndex);
+                }
+
+                nextChips.Add((reused, tag));
+            }
+            else
+            {
+                var chip = makeChip(tag);
+                rowChildren.Insert(targetIndex, chip);
+                nextChips.Add((chip, tag));
+            }
         }
+
+        chips.Clear();
+        chips.AddRange(nextChips);
 
         var needDivider = chips.Count > 0 && hasOtherChips;
         var dividerIndex = startIndex + chips.Count;
-        var hasDivider = rowChildren.Contains(Divider);
-        if (!needDivider && hasDivider)
+        var currentDivider = rowChildren.IndexOf(Divider);
+        if (!needDivider && currentDivider >= 0)
         {
-            rowChildren.Remove(Divider);
+            rowChildren.RemoveAt(currentDivider);
         }
-        else if (needDivider && !hasDivider)
+        else if (needDivider && currentDivider < 0)
         {
             rowChildren.Insert(dividerIndex, Divider);
+        }
+        else if (needDivider && currentDivider != dividerIndex)
+        {
+            rowChildren.Move(currentDivider, dividerIndex);
         }
     }
 

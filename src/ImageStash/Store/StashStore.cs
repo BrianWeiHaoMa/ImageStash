@@ -301,6 +301,10 @@ public sealed class StashStore : IDisposable
     internal Task<Outcome> UnpinTag(string tag) =>
         thread.Run(() => ItemTags.Unpin(store, tag));
 
+    /// <summary>Moves a live pinned tag beside another live pinned tag in one transaction, refused when either is no longer live or pinned.</summary>
+    internal Task<Outcome> MovePinnedTag(string tag, string neighborTag, bool after) =>
+        thread.Run(() => ItemTags.MovePin(store, tag, neighborTag, after));
+
     /// <summary>Sets the favorite flag on each item as given, never toggling it; one outcome per item, in order.</summary>
     public async Task<IReadOnlyList<Outcome>> SetFavorite(IReadOnlyList<StashItem> items, bool favorite) =>
         (await SetFavoriteWithChanges(items, favorite).ConfigureAwait(false)).Outcomes;

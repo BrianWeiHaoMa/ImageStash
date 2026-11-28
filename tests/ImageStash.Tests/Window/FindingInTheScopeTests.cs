@@ -40,11 +40,11 @@ public sealed class FindingInTheScopeTests
         await listed.HideFlyout();
         await listed.Summon();
 
-        Assert.AreEqual(KeyAction.ShowHot, await listed.Press(Key.D1, KeyModifiers.Control, KeyPlace.SearchBox));
+        Assert.AreEqual(KeyAction.ShowHot, await listed.Press(Key.D2, KeyModifiers.Control, KeyPlace.SearchBox));
         Assert.AreEqual(Scope.Hot, listed.Listing.LitChip);
         CollectionAssert.AreEqual(new[] { partyCat.Id }, Ids(listed), "Hot: the picture used again and again lately, alone (G4)");
 
-        Assert.AreEqual(KeyAction.ShowRecent, await listed.Press(Key.D2, KeyModifiers.Control, KeyPlace.SearchBox));
+        Assert.AreEqual(KeyAction.ShowRecent, await listed.Press(Key.D1, KeyModifiers.Control, KeyPlace.SearchBox));
         await listed.Listing.SetQuery("party");
         CollectionAssert.AreEqual(new[] { partyCat.Id }, Ids(listed).Take(1).ToList(), "Recent's match first (G4)");
         CollectionAssert.AreEquivalent(new[] { partyHat.Id, partyDog.Id }, Ids(listed).Skip(1).ToList());

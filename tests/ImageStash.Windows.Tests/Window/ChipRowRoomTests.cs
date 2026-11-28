@@ -21,10 +21,10 @@ public sealed class ChipRowRoomTests
 {
     private const string EveryTag = "Every tag";
 
-    private static readonly (string Name, string Glyph, Scope Scope)[] Scopes =
+    private static readonly (string Name, string? Glyph, Scope Scope)[] Scopes =
     [
-        ("Hot", "\uE945", Scope.Hot),
         ("Recent", "\uE823", Scope.Recent),
+        ("Hot", null, Scope.Hot),
         ("Favorites", FavoriteStar.Outlined, Scope.Favorites),
         ("All", "\uE80A", Scope.All),
     ];
@@ -47,10 +47,10 @@ public sealed class ChipRowRoomTests
             TrayDesktop.Run(() =>
             {
                 AssertScopeGlyphs(shown);
-                foreach (var (name, _, _) in Scopes)
+                foreach (var (name, _, scope) in Scopes)
                 {
                     var chip = shown.Chip(name);
-                    Assert.AreEqual(name, ToolTip.GetTip(chip));
+                    Assert.AreEqual($"{name} ({StashKeys.ScopeHint(scope)})", ToolTip.GetTip(chip));
                     Assert.AreEqual(36, chip.Bounds.Width, 0.5, name);
                 }
             });
@@ -157,7 +157,7 @@ public sealed class ChipRowRoomTests
 
         TrayDesktop.Run(() => shown.Search.Text = "zzzzmissing");
         await TrayDesktop.Get(() => shown.Listing.Settle());
-        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", EveryTag }, shown.ShownChips(),
+        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All", EveryTag }, shown.ShownChips(),
             "no match shows no tag chip, and the row that could not hold every tag still ends with the chip listing them (G4)"));
     }
 
@@ -452,7 +452,15 @@ public sealed class ChipRowRoomTests
         {
             var chip = shown.Chip(name);
             Assert.AreEqual(name, AutomationProperties.GetName(chip));
-            AssertGlyph(chip.Content, glyph);
+            if (glyph is null)
+            {
+                Assert.IsInstanceOfType<HotFlame>(chip.Content);
+            }
+            else
+            {
+                AssertGlyph(chip.Content, glyph);
+            }
+
             AssertChipHeightAndFocus(chip);
         }
     }

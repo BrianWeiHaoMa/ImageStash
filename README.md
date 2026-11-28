@@ -53,7 +53,7 @@ Start Menu or its `ImageStash.Windows.exe`, opens the stash window, as a click o
 | `Shift`+arrows | Extend or shrink a range of pictures in the grid. From the search box, use `Shift+Up` or `Shift+Down`. |
 | `Home` / `End` | With the grid focused, select the first or last picture in the current list. |
 | `Page Up` / `Page Down` | With the grid focused, move the selection by one screenful of rows and keep its column. |
-| `Ctrl+1` to `Ctrl+4` | Show Hot, Recent, Favorites or All from the search box or grid. By default the search stays; the lit scope's key clears it. |
+| `Ctrl+1` to `Ctrl+4` | Show Recent, Hot, Favorites or All from the search box or grid. By default the search stays; the lit scope's key clears it. |
 | `Ctrl+,` | Open Settings from the search box or grid. |
 
 A registered global shortcut takes precedence if you assign it one of these scope or Settings combinations.
@@ -63,7 +63,7 @@ earlier versions. Type part of the caption, click a tag chip to narrow the resul
 selected picture with its edits. A search finds pictures across the whole stash and lists first the matches of the
 scope you are in, whose chip stays lit; choosing another scope keeps the search, and choosing the lit one clears it.
 
-A new screenshot, recording or stashed clipboard image appears in Recent before you use it. Hot, left of Recent, lists
+A new screenshot, recording or stashed clipboard image appears in Recent before you use it. Hot, beside Recent, lists
 the pictures you have pasted, copied or dragged out again and again over the last few days, the hottest first; one used
 once never shows there. Hot and Recent keep their order while you work. Opening ImageStash again or choosing a scope
 applies the latest order. Click a tag chip or pick a tag from Every tag to filter the
@@ -74,8 +74,9 @@ the unfinished last word, as in `cat jo` becoming `cat joy`. Every tag lets you 
 from the row. The Every tag lists in the chip row and tag field, as well as the tag chips in Add tags… and the preview,
 show how many pictures in the whole stash carry each tag. Right-click a live tag chip or an entry in Every tag to pin
 or unpin it (Pin tag / Unpin tag), or choose Rename tag… to edit it in place. Pinned tags stand in their own section
-ahead of the other tag chips while at least one is pinned, staying in reach across restarts; when a pinned tag cannot
-filter the current search its chip is grey, still taking dropped tiles and its menu. Enter saves one word and merges
+ahead of the other tag chips while at least one is pinned, staying in reach across restarts, and drag within that
+section to rearrange them; when a pinned tag cannot
+filter the current search its chip is grey, still taking dropped tiles, drags within the pinned section, and its menu. Enter saves one word and merges
 into an existing tag if you type its name. Esc cancels. The same menu can remove
 the tag from all its pictures, with Undo in the notice. Drop tiles onto a tag chip to give them that tag, or onto
 Favorites to star them. Drop files or a folder onto the window to add them. Apply a tag or favorite change to a

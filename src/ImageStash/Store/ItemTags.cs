@@ -263,6 +263,30 @@ internal static class ItemTags
         return committed.Succeeded ? committed.Value.Result : committed.Failure;
     }
 
+    /// <summary>Moves a live pinned tag beside another live pinned tag in one transaction, refused when either is no longer live or pinned.</summary>
+    public static Outcome MovePin(StoreContext store, string tag, string neighborTag, bool after)
+    {
+        var committed = store.Change<(Outcome Result, bool Wrote)>(PinnedTags.MoveAction, () =>
+        {
+            if (!TryFindListedSpelling(store, tag, out var spelling))
+            {
+                return (Outcome.Fail(Failure.Refusal(PinnedTags.MoveAction, $"#{tag}", NoCarrier(tag))), false);
+            }
+
+            if (!SameWord(tag, neighborTag) && !TryFindListedSpelling(store, neighborTag, out _))
+            {
+                var reason = PinnedTags.HasPin(store, spelling) ? $"#{neighborTag} is no longer pinned" : "it is no longer pinned";
+                return (Outcome.Fail(Failure.Refusal(PinnedTags.MoveAction, $"#{tag}", reason)), false);
+            }
+
+            var moved = PinnedTags.Move(store, spelling, neighborTag, after);
+            return moved.Result.Failure is { } failure
+                ? (Outcome.Fail(failure with { Subject = $"#{tag}" }), false)
+                : moved;
+        }, result => result.Wrote);
+        return committed.Succeeded ? committed.Value.Result : committed.Failure;
+    }
+
     private static bool TryFindListedSpelling(StoreContext store, string tag, out string spelling)
     {
         var match = ListedRows(store, TagRows(store)).FirstOrDefault(row => SameWord(row.Tag, tag));

@@ -47,7 +47,7 @@ public sealed class ListingChipsTests
 
         if (keyboard)
         {
-            await listed.Press(Key.D2, KeyModifiers.Control, KeyPlace.SearchBox);
+            await listed.Press(Key.D1, KeyModifiers.Control, KeyPlace.SearchBox);
         }
         else
         {

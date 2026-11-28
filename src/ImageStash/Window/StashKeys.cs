@@ -141,8 +141,8 @@ public static class StashKeys
 {
     private static readonly (Key Key, KeyAction Action, Scope Scope)[] ScopeKeys =
     [
-        (Key.D1, KeyAction.ShowHot, Scope.Hot),
-        (Key.D2, KeyAction.ShowRecent, Scope.Recent),
+        (Key.D1, KeyAction.ShowRecent, Scope.Recent),
+        (Key.D2, KeyAction.ShowHot, Scope.Hot),
         (Key.D3, KeyAction.ShowFavorites, Scope.Favorites),
         (Key.D4, KeyAction.ShowAll, Scope.All),
     ];

@@ -33,7 +33,7 @@ public sealed class ChipRowUntaggedTests
 
         TrayDesktop.Run(() =>
         {
-            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#cat", "#dog", EveryTag }, shown.ShownChips(),
+            CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All", "#cat", "#dog", EveryTag }, shown.ShownChips(),
                 "Every tag shows while an item carries no tag and another carries one (G4)");
             RaiseClick(shown.Chip(EveryTag));
         });
@@ -74,7 +74,7 @@ public sealed class ChipRowUntaggedTests
 
         TrayDesktop.Run(() =>
         {
-            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#cat", "#dog", EveryTag }, shown.ShownChips(),
+            CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All", "#cat", "#dog", EveryTag }, shown.ShownChips(),
                 "clicking Untagged off removes its chip straight away (G5)");
             Assert.AreEqual(untaggedBounds.Left, ChipRowTests.ChipBounds(shown, "#cat")[0].Left, 0.5, "first tag chip returns to the head");
         });
@@ -98,7 +98,7 @@ public sealed class ChipRowUntaggedTests
         TrayDesktop.Run(() =>
         {
             var chips = shown.ShownChips();
-            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All" }, chips.Take(4).ToArray());
+            CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All" }, chips.Take(4).ToArray());
             Assert.AreEqual(Listing.UntaggedLabel, chips[4], "Untagged takes room before any tag chip (G4, G5)");
             Assert.AreEqual(EveryTag, chips[^1], "Every tag stays at the right edge");
             Assert.AreEqual(shown.ChipRow.Bounds.Width, shown.Chip(EveryTag).Bounds.Right, 0.5);

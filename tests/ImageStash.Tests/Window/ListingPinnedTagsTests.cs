@@ -487,6 +487,103 @@ public sealed class ListingPinnedTagsTests
         StringAssert.Contains(listed.Notices.Shown[^1].Text, Listing.ReplacedSinceReason);
     }
 
+    [TestMethod]
+    public async Task MovePinnedTagUpdatesPinnedOrderDuringSearchGreyChipsAndDeadPlacesWithoutNotice()
+    {
+        using var listed = await ListedStash.Open();
+        var i1 = await listed.Stash.Import("one");
+        var i2 = await listed.Stash.Import("two");
+        var i3 = await listed.Stash.Import("three");
+        listed.Stash.Tag(i1.Id, "alpha");
+        listed.Stash.Tag(i1.Id, "other");
+        listed.Stash.Tag(i2.Id, "beta");
+        listed.Stash.Tag(i3.Id, "gamma");
+        listed.Stash.Tag(i3.Id, "dead");
+        await listed.Listing.ShowScope(Scope.All);
+
+        var store = listed.Listing.Store!;
+        Assert.IsTrue((await listed.Organising.PinTag(store, "alpha")).Succeeded);
+        Assert.IsTrue((await listed.Organising.PinTag(store, "dead")).Succeeded);
+        Assert.IsTrue((await listed.Organising.PinTag(store, "beta")).Succeeded);
+        Assert.IsTrue((await listed.Organising.PinTag(store, "gamma")).Succeeded);
+        CollectionAssert.AreEqual(new[] { ("alpha", 1), ("dead", 1), ("beta", 1), ("gamma", 1) }, Pinned(listed.Listing));
+
+        // Make #dead a zero-carrier dead pinned place.
+        Assert.IsTrue((await listed.Organising.RemoveTagFromAll(store, new TagCount("dead", 1))).Succeeded);
+        CollectionAssert.AreEqual(new[] { ("alpha", 1), ("dead", 0), ("beta", 1), ("gamma", 1) }, Pinned(listed.Listing));
+        var noticesBefore = listed.Notices.Shown.Count;
+
+        // Move alpha after beta: dead stays in its unmoved slot before beta, no notice raised.
+        Assert.IsTrue((await listed.Organising.MovePinnedTag(store, "alpha", "beta", after: true)).Succeeded);
+        CollectionAssert.AreEqual(new[] { ("dead", 0), ("beta", 1), ("alpha", 1), ("gamma", 1) }, Pinned(listed.Listing));
+        CollectionAssert.AreEqual(new[] { ("other", 1) }, Chips(listed.Listing));
+        Assert.HasCount(noticesBefore, listed.Notices.Shown, "successful move raises no notice and offers no Undo");
+
+        // Search active where #gamma and #beta are grey (FilterUnavailable): moving a grey pinned chip works cleanly.
+        await listed.Listing.SetQuery("alpha");
+        Assert.IsFalse(listed.Listing.CanFilterTag("gamma", searching: true, lit: false));
+        Assert.IsTrue((await listed.Organising.MovePinnedTag(store, "gamma", "beta", after: false)).Succeeded);
+        CollectionAssert.AreEqual(new[] { ("gamma", 1), ("beta", 1), ("alpha", 1) }, Pinned(listed.Listing));
+        Assert.AreEqual("alpha", listed.Listing.Query);
+        Assert.IsFalse(listed.Listing.CanFilterTag("gamma", searching: true, lit: false));
+        Assert.HasCount(noticesBefore, listed.Notices.Shown);
+    }
+
+    [TestMethod]
+    public async Task MovePinnedTagRespectsWholeStashRefusalChangingStoreErrorAndStaleStore()
+    {
+        using var listed = await ListedStash.Open();
+        var item = await listed.Stash.Import("pic");
+        listed.Stash.Tag(item.Id, "alpha");
+        listed.Stash.Tag(item.Id, "beta");
+        await listed.Listing.ShowScope(Scope.All);
+        var store = listed.Listing.Store!;
+        Assert.IsTrue((await listed.Organising.PinTag(store, "alpha")).Succeeded);
+        Assert.IsTrue((await listed.Organising.PinTag(store, "beta")).Succeeded);
+
+        // 1. Whole-stash act asked refuses and raises notice.
+        listed.Listing.WholeStashActAsked = MoveReasons.InProgress;
+        var refused = await listed.Organising.MovePinnedTag(store, "beta", "alpha", after: false);
+        Assert.IsFalse(refused.Succeeded);
+        StringAssert.Contains(refused.Failure!.Sentence, "#beta");
+        StringAssert.Contains(refused.Failure.Sentence, MoveReasons.InProgress);
+        Assert.AreEqual(refused.Failure.Sentence, listed.Notices.Shown[^1].Text);
+        listed.Listing.WholeStashActAsked = null;
+
+        // 2. Move in flight holds Organising.Changing until settled.
+        Task<Outcome> inFlight;
+        using (listed.Stash.HoldStore())
+        {
+            inFlight = listed.Organising.MovePinnedTag(store, "beta", "alpha", after: false);
+            Assert.IsTrue(listed.Organising.Changing, "move in flight holds Organising.Changing");
+        }
+
+        Assert.IsTrue((await inFlight).Succeeded);
+        Assert.IsFalse(listed.Organising.Changing);
+        CollectionAssert.AreEqual(new[] { ("beta", 1), ("alpha", 1) }, Pinned(listed.Listing));
+
+        // 3. Refusal (missing neighbor) raises notice with Subject = #tag.
+        var badNeighbor = await listed.Organising.MovePinnedTag(store, "beta", "ghost", after: true);
+        Assert.IsFalse(badNeighbor.Succeeded);
+        Assert.AreEqual("#beta", badNeighbor.Failure!.Subject);
+        StringAssert.Contains(listed.Notices.Shown[^1].Text, "#beta");
+        StringAssert.Contains(listed.Notices.Shown[^1].Text, "#ghost is no longer pinned");
+
+        // 4. Stale store after ImportStash is refused by name.
+        using var replacement = await ListedStash.Open();
+        await replacement.Stash.ImportFixture("other", "still.png");
+        var archive = replacement.Stash.Outside("replace-move.imagestash");
+        replacement.Dialogs.SaveAnswer = () => Task.FromResult<string?>(archive);
+        Assert.IsTrue((await replacement.Transferring.Export(null!)).Succeeded);
+        Assert.IsTrue((await listed.ImportStash(archive)).Succeeded);
+
+        var stale = await listed.Organising.MovePinnedTag(store, "beta", "alpha", after: true);
+        Assert.IsFalse(stale.Succeeded);
+        Assert.AreEqual("#beta", stale.Failure!.Subject);
+        StringAssert.Contains(stale.Failure.Sentence, Listing.ReplacedSinceReason);
+        StringAssert.Contains(listed.Notices.Shown[^1].Text, Listing.ReplacedSinceReason);
+    }
+
     private static (string Tag, int Items)[] Pinned(Listing listing) =>
         listing.PinnedChips.Select(chip => (chip.Tag, chip.Items)).ToArray();
 

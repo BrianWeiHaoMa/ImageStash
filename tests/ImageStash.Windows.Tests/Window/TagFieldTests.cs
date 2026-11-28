@@ -725,7 +725,7 @@ public sealed class TagFieldTests
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "rea"));
         TrayDesktop.Run(() =>
         {
-            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#reaction" }, shown.ShownChips().Take(5).ToList(), "the tag being typed, though every match carries it (G5)");
+            CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All", "#reaction" }, shown.ShownChips().Take(5).ToList(), "the tag being typed, though every match carries it (G5)");
             Assert.AreEqual("stash-tag-01", shown.Listing.Chips[1].Tag, "then the tags that narrow the matches (G5)");
             Assert.IsFalse(shown.Lit("#reaction"), "no word of the query is it (G5)");
         });

@@ -12,7 +12,7 @@ using static ImageStash.Tests.Support.ControlThread;
 namespace ImageStash.Tests.Window;
 
 /// <summary>
-/// The chip row's faces (G4, G5, G7, F10): Hot, Recent, Favorites and All as compact glyph chips called by G4's names, the
+/// The chip row's faces (G4, G5, G7, F10): Recent, Hot, Favorites and All as compact icon chips called by G4's names, the
 /// chip that lists every tag as a tag glyph and a chevron, and tag chips whose padding is the one the row counts by. How
 /// many chips show in a laid-out width only a shown window measures: the desktop's chip row checks.
 /// </summary>
@@ -22,22 +22,37 @@ public sealed class ChipRowTests
     private const string Icons = "Segoe Fluent Icons";
 
     [TestMethod]
-    public void TheScopeChipsAreGlyphsCalledHotRecentFavoritesAndAllToAScreenReaderAndInTheirTooltips()
+    public void TheScopeChipsAreIconsCalledRecentHotFavoritesAndAllToAScreenReaderAndInTheirTooltips()
     {
         ControlThread.Run(() =>
         {
             var row = Row(new Listing(_ => { }));
-            var expected = new[] { ("Hot", "", "Ctrl+1"), ("Recent", "", "Ctrl+2"), ("Favorites", FavoriteStar.Outlined, "Ctrl+3"), ("All", "", "Ctrl+4") };
+            var expected = new (string Name, string? Glyph, string Hint)[]
+            {
+                ("Recent", "", "Ctrl+1"),
+                ("Hot", null, "Ctrl+2"),
+                ("Favorites", FavoriteStar.Outlined, "Ctrl+3"),
+                ("All", "", "Ctrl+4"),
+            };
             Assert.HasCount(5, row.Children.OfType<Button>(), "the four scopes and the chip listing every tag, with no tag yet");
             var scopes = row.Children.OfType<Button>().Take(4).ToList();
             foreach (var ((name, glyph, hint), chip) in expected.Zip(scopes))
             {
                 Assert.AreEqual(name, AutomationProperties.GetName(chip), "the name G4 gives it, which a screen reader reads");
                 Assert.AreEqual($"{name} ({hint})", ToolTip.GetTip(chip), "the name and key in its tooltip");
-                var face = chip.Content as TextBlock;
-                Assert.IsNotNull(face, $"{name}: a glyph, not words");
-                Assert.AreEqual(glyph, face.Text, $"{name}: its glyph (a lightning bolt, a clock, the favorite star, a grid)");
-                Assert.AreEqual(Icons, face.FontFamily.Name, $"{name}: in the look's icon font (F10)");
+                if (glyph is null)
+                {
+                    var flame = chip.Content as HotFlame;
+                    Assert.IsNotNull(flame, $"{name}: drawn flame mark, not words");
+                    Assert.AreEqual(new Size(16, 16), new Size(flame.Width, flame.Height), $"{name}: 16 × 16 like the 16-px scope glyphs");
+                }
+                else
+                {
+                    var face = chip.Content as TextBlock;
+                    Assert.IsNotNull(face, $"{name}: a glyph, not words");
+                    Assert.AreEqual(glyph, face.Text, $"{name}: its glyph (a clock, the favorite star, a grid)");
+                    Assert.AreEqual(Icons, face.FontFamily.Name, $"{name}: in the look's icon font (F10)");
+                }
             }
         });
     }
@@ -90,7 +105,7 @@ public sealed class ChipRowTests
             var queryChanges = 0;
             listing.QueryChangedByWindow += () => queryChanges++;
             _ = listing.SetQuery("cat food");
-            CollectionAssert.AreEqual(new[] { false, true, false, false }, Lit(chips), "Recent, the scope chosen, stays lit while a query is typed (G5)");
+            CollectionAssert.AreEqual(new[] { true, false, false, false }, Lit(chips), "Recent, the scope chosen, stays lit while a query is typed (G5)");
             foreach (var (name, scope) in new[] { ("Favorites", Scope.Favorites), ("All", Scope.All), ("Hot", Scope.Hot), ("Recent", Scope.Recent) })
             {
                 var chip = chips.Single(chip => AutomationProperties.GetName(chip) == name);
@@ -103,7 +118,7 @@ public sealed class ChipRowTests
             chips.Single(chip => AutomationProperties.GetName(chip) == "Recent").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
             Assert.AreEqual(("", Scope.Recent, 1), (listing.Query, listing.Scope, queryChanges), "the scope already lit clears the search (G4)");
-            CollectionAssert.AreEqual(new[] { false, true, false, false }, Lit(chips));
+            CollectionAssert.AreEqual(new[] { true, false, false, false }, Lit(chips));
         });
     }
 
@@ -115,6 +130,15 @@ public sealed class ChipRowTests
             var row = Row(new Listing(_ => { }));
             foreach (var chip in row.Children.OfType<Button>().Take(4).Append(row.Children.OfType<Button>().Last()))
             {
+                if (chip.Content is HotFlame flame)
+                {
+                    Assert.IsFalse(flame.IsSet(Avalonia.Controls.Documents.TextElement.ForegroundProperty), $"{AutomationProperties.GetName(chip)}: no colour of its own");
+                    var sample = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Colors.White);
+                    Avalonia.Controls.Documents.TextElement.SetForeground(chip, sample);
+                    Assert.AreSame(sample, Avalonia.Controls.Documents.TextElement.GetForeground(flame), $"{AutomationProperties.GetName(chip)}: flame inherits the chip's foreground");
+                    chip.ClearValue(Avalonia.Controls.Documents.TextElement.ForegroundProperty);
+                }
+
                 foreach (var glyph in Glyphs(chip))
                 {
                     // A colour of its own would stay put while the look dresses the lit chip's words (F10, light and dark).

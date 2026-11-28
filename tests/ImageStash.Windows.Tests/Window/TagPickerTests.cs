@@ -103,7 +103,7 @@ public sealed class TagPickerTests
             Assert.AreEqual(twelfth, shown.Search.Text, "G4: the word in the box");
             Assert.AreEqual(twelfth.Length, shown.Search.CaretIndex, "its caret at the end");
             Assert.IsTrue(shown.Search.IsFocused, "focus still in the box");
-            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#" + twelfth, EveryTag }, shown.ShownChips(),
+            CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All", "#" + twelfth, EveryTag }, shown.ShownChips(),
                 "picking an off-strip tag brings it to the front lit (G5)");
             Assert.IsTrue(shown.Lit("#" + twelfth));
             Assert.IsTrue(shown.ChipRow.Picker.IsOpen, "the list still open");

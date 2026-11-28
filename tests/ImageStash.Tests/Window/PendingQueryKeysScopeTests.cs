@@ -130,7 +130,7 @@ public sealed partial class PendingQueryKeysTests
             search = listed.Listing.SetQuery("cat");
             chip = listed.Listing.ChooseTag("older");
             Assert.IsFalse(chip.IsCompleted);
-            scope = listed.Press(Key.D2, KeyModifiers.Control, KeyPlace.SearchBox);
+            scope = listed.Press(Key.D1, KeyModifiers.Control, KeyPlace.SearchBox);
         }
 
         await Task.WhenAll(search, chip, scope);

@@ -146,6 +146,34 @@ public sealed class Organising(Listing listing, Notices notices)
     internal Task<Outcome> UnpinTag(StashStore issuer, string tag) =>
         ChangePin(PinnedTags.UnpinAction, issuer, tag, (store, word) => store.UnpinTag(word));
 
+    /// <summary>Moves a live pinned tag beside another in the issuing stash, shown at once without reordering other chips.</summary>
+    internal Task<Outcome> MovePinnedTag(StashStore issuer, string tag, string neighborTag, bool after)
+    {
+        if (RefuseTagChange(PinnedTags.MoveAction, issuer, tag) is { } refusal)
+        {
+            return Task.FromResult<Outcome>(refusal);
+        }
+
+        return OneAtATime(PinnedTags.MoveAction, async () =>
+        {
+            var outcome = await issuer.MovePinnedTag(tag, neighborTag, after);
+            if (outcome.Succeeded)
+            {
+                listing.PinnedTagMoved(tag, neighborTag, after);
+            }
+
+            await listing.Refresh();
+            if (outcome.Failure is { } failure)
+            {
+                var named = failure with { Subject = $"#{tag}" };
+                notices.Raise(named);
+                return named;
+            }
+
+            return outcome;
+        });
+    }
+
     private Task<Outcome> ChangePin(string action, StashStore issuer, string tag, Func<StashStore, string, Task<Outcome>> write)
     {
         if (RefuseTagChange(action, issuer, tag) is { } refusal)

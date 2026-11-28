@@ -29,7 +29,7 @@ public sealed class ChipRowPinnedTests
         TrayDesktop.Run(() =>
         {
             var chips = shown.ShownChips();
-            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All" }, chips.Take(4).ToArray());
+            CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All" }, chips.Take(4).ToArray());
             Assert.AreEqual("#delta", chips[4], "pinned chip stands ahead of other tag chips (G4)");
             Assert.HasCount(2, shown.ChipRow.Children.OfType<Border>(), "scope divider and pinned section divider");
             var deltaBounds = ChipRowTests.ChipBounds(shown, "#delta")[0];
@@ -51,7 +51,7 @@ public sealed class ChipRowPinnedTests
         TrayDesktop.Run(() =>
         {
             var chips = shown.ShownChips();
-            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All" }, chips.Take(4).ToArray());
+            CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All" }, chips.Take(4).ToArray());
             Assert.AreEqual(Listing.UntaggedLabel, chips[4], "Untagged stands ahead of pinned chips (G5)");
             Assert.AreEqual("#delta", chips[5], "pinned chip takes room before other tag chips");
             Assert.AreEqual(EveryTag, chips[^1], "Every tag stays at the right edge");
@@ -89,5 +89,51 @@ public sealed class ChipRowPinnedTests
         Assert.Contains("cat", shown.TagsOf(items[1].Id), "dropped tile received the pinned tag");
         Assert.AreEqual(0, shown.Uses(), "dropping on a pinned chip records no use (G10)");
         TrayDesktop.Run(() => Assert.IsTrue(shown.Window.IsVisible, "the flyout stays up (G2)"));
+    }
+
+    [TestMethod]
+    public async Task DraggingAPinnedChipReordersItWithoutFilteringOrHidingAndEscCancelsDrag()
+    {
+        using var pointer = TestMouse.PutBackAfterwards();
+        using var shown = Open();
+        var items = await shown.OpenStash(shown.Picture("one.png"));
+        await shown.Tag(items, "alpha beta gamma");
+        Assert.IsTrue((await TrayDesktop.Get(() => shown.Listing.Store!.PinTag("alpha"))).Succeeded);
+        Assert.IsTrue((await TrayDesktop.Get(() => shown.Listing.Store!.PinTag("beta"))).Succeeded);
+        Assert.IsTrue((await TrayDesktop.Get(() => shown.Listing.Store!.PinTag("gamma"))).Succeeded);
+        await TrayDesktop.Get(() => shown.Listing.ShowScope(Scope.All));
+        await shown.ClickSearchInFront();
+
+        var alpha = TestMouse.Centre(TrayDesktop.Get(() => shown.Chip("#alpha")));
+        var gamma = TestMouse.Centre(TrayDesktop.Get(() => shown.Chip("#gamma")));
+
+        // Drag #alpha past #gamma and press Esc: drag cancels without reordering, clearing search, or hiding flyout.
+        TestMouse.Press(alpha);
+        TestMouse.MoveTo(gamma);
+        TrayDesktop.Run(() =>
+        {
+            var esc = new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape, Source = shown.Window };
+            shown.Window.RaiseEvent(esc);
+            Assert.IsTrue(esc.Handled, "Esc is consumed by cancelling an active pinned chip drag");
+        });
+        TestMouse.Release(gamma);
+        TrayDesktop.Run(() =>
+        {
+            Assert.IsTrue(shown.Window.IsVisible, "Esc during pinned chip drag does not hide the flyout (G2)");
+            CollectionAssert.AreEqual(new[] { "alpha", "beta", "gamma" }, shown.Listing.PinnedChips.Select(c => c.Tag).ToArray());
+        });
+
+        // Drag #alpha past #gamma and release: reorders to beta, gamma, alpha without clicking or hiding.
+        TestMouse.Press(alpha);
+        TestMouse.MoveTo(gamma);
+        TestMouse.Release(gamma);
+        await Eventually(() => TrayDesktop.Get(() => shown.Listing.PinnedChips.Select(c => c.Tag).SequenceEqual(["beta", "gamma", "alpha"])));
+
+        TrayDesktop.Run(() =>
+        {
+            Assert.AreEqual("", shown.Listing.Query, "drag reorder does not toggle tag search");
+            Assert.IsTrue(shown.Window.IsVisible, "flyout stays up after pinned chip reorder (G2)");
+            Assert.AreEqual(0, shown.Uses(), "pinned chip reorder records no use (G10)");
+        });
     }
 }

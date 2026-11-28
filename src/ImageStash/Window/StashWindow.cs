@@ -504,6 +504,12 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
 
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
+        if ((e.Key, e.KeyModifiers) == (Key.Escape, KeyModifiers.None) && scopes.CancelPinnedDrag())
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (e.Source is TagRenameBox || TagManagementMenu.InTagMenu(e.Source))
         {
             return;

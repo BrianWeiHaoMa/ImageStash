@@ -24,7 +24,7 @@ public sealed class OwnDrag(IReadOnlyList<StashItem> items)
 }
 
 /// <summary>
-/// The chip row (G4, G5): Hot, Recent, Favorites and All, then the listing's tag chips in order, on one line, up to the
+/// The chip row (G4, G5): Recent, Hot, Favorites and All, then the listing's tag chips in order, on one line, up to the
 /// first that does not fit whole, with Every tag at the right edge when a live tag cannot be clicked in the strip.
 /// Tag choices update the search and rerank the chips with lit tags first, matching a typed search.
 /// All is lit during a search, beside the tags that are words of it. Tiles dragged out of the window and
@@ -49,14 +49,14 @@ public sealed class ChipRow : Panel
     private const double SeparatorWidth = 1, SeparatorMargin = 2;
 
     /// <summary>
-    /// Hot, Recent, Favorites and All, each shown as its Segoe Fluent Icons glyph (F10), a lightning bolt (LightningBolt,
-    /// U+E945: the font has no flame), a clock, the favorite star outlined as a scope rather than a flag, a grid, and called
-    /// by G4's name in its tooltip and to a screen reader.
+    /// Recent, Hot, Favorites and All, shown as a clock, a flame (<see cref="HotFlame"/>: Segoe Fluent Icons has none), the
+    /// favorite star outlined as a scope rather than a flag, and a grid (F10), each called by G4's name in its tooltip and to
+    /// a screen reader.
     /// </summary>
-    private static readonly (Scope Scope, string Name, string Glyph)[] ScopeFaces =
+    private static readonly (Scope Scope, string Name, string? Glyph)[] ScopeFaces =
     [
-        (Scope.Hot, "Hot", ""),
         (Scope.Recent, "Recent", ""),
+        (Scope.Hot, "Hot", null),
         (Scope.Favorites, "Favorites", FavoriteStar.Outlined),
         (Scope.All, "All", ""),
     ];
@@ -70,6 +70,7 @@ public sealed class ChipRow : Panel
     private readonly Border separator;
     private readonly Button untaggedChip;
     private readonly PinnedChipSection pinnedSection = new();
+    private readonly PinnedChipDrag pinnedDrag;
     private readonly List<(Button Chip, string Tag)> tagChips = [];
 
     /// <summary>The chip that lists every tag anchors its popup at the row's right edge.</summary>
@@ -121,12 +122,16 @@ public sealed class ChipRow : Panel
         picker.Closed += (_, _) => InvalidateMeasure();
         Children.Add(everyTag);
         LogicalChildren.Add(picker);
+        pinnedDrag = new PinnedChipDrag(this, listing, organising, pinnedSection, Spacing, () => picker.Close(), EndRing);
         listing.Changed += Show;
         Show();
     }
 
     /// <summary>The list of every tag, while open (G4).</summary>
     public TagPicker Picker => picker;
+
+    /// <summary>Cancels an active pinned chip drag without committing; returns whether a drag was cancelled.</summary>
+    internal bool CancelPinnedDrag() => pinnedDrag.CancelActive();
 
     protected override Size MeasureOverride(Size availableSize)
     {
@@ -167,15 +172,23 @@ public sealed class ChipRow : Panel
     {
         Fit(finalSize.Width);
         var x = 0.0;
-        for (var i = 0; i < Children.Count; i++)
+        var i = 0;
+        while (i < Children.Count)
         {
             var child = Children[i];
+            if (pinnedDrag.TryArrange(pinnedSection.Chips, Shown, child, finalSize.Height, ref x, out var consumed))
+            {
+                i += consumed;
+                continue;
+            }
+
             var shown = Shown(child);
             var y = (finalSize.Height - child.DesiredSize.Height) / 2;
             var at = !shown ? finalSize.Width + Spacing : ReferenceEquals(child, everyTag) ? Math.Max(x, finalSize.Width - child.DesiredSize.Width) : x;
             child.Arrange(new Rect(at, y, child.DesiredSize.Width, child.DesiredSize.Height));
             child.IsHitTestVisible = shown;
             x += shown ? child.DesiredSize.Width + Spacing : 0;
+            i++;
         }
 
         return finalSize;
@@ -243,6 +256,7 @@ public sealed class ChipRow : Panel
         // The chips can stay the same while the stash's tags change, and with them whether the last chip shows.
         InvalidateMeasure();
         LightTagChips();
+        pinnedDrag.OnChipsChanged();
         // An open list keeps its rows as tags lose their last items (G4); it closes on counts it cannot trust (unless Untagged is on), or with no stash.
         if (picker.IsOpen && ((!listing.UntaggedOnly && listing.PickerTagsStale) || listing.Store is null))
         {
@@ -403,7 +417,11 @@ public sealed class ChipRow : Panel
         }
 
         var pinnedStart = scopes.Length + 1 + (listing.UntaggedOnly ? 1 : 0);
-        pinnedSection.Sync(Children, pinnedStart, maxMade, hasOtherChips: made > 0, tag => TagChip(tag, pinned: true), EndRing);
+        pinnedSection.Sync(Children, pinnedStart, maxMade, hasOtherChips: made > 0, tag => TagChip(tag, pinned: true), chip =>
+        {
+            EndRing(chip);
+            pinnedDrag.OnChipRemoved(chip);
+        });
 
         var tagStart = pinnedStart + pinnedSection.Chips.Count + (Children.Contains(pinnedSection.Divider) ? 1 : 0);
         var keep = 0;
@@ -446,9 +464,10 @@ public sealed class ChipRow : Panel
     /// or a script finds it; its click is the person's choice of the scope (G4, <see cref="Listing.ChooseScope(Scope)"/>). The glyph takes the chip's words
     /// colour, so a lit chip reads as lit in either look as a chip of words does (G5, F10).
     /// </summary>
-    private Button ScopeChip(string name, string glyph, Scope scope)
+    private Button ScopeChip(string name, string? glyph, Scope scope)
     {
-        var chip = Chip(IconGlyph.Of(glyph, 16), LookStyles.ScopeChip, padding: 0);
+        Control face = glyph is null ? HotFlame.Of() : IconGlyph.Of(glyph, 16);
+        var chip = Chip(face, LookStyles.ScopeChip, padding: 0);
         chip.Width = ScopeChipWidth;
         chip.HorizontalContentAlignment = HorizontalAlignment.Center;
         AutomationProperties.SetName(chip, name);

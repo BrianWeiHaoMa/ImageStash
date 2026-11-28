@@ -11,7 +11,7 @@ using ImageStash.Windows.Tests.Support;
 namespace ImageStash.Windows.Tests.Window;
 
 /// <summary>
-/// The chip row in a real stash window: Hot · Recent · Favorites · All and the tags carried by the most items on one line of
+/// The chip row in a real stash window: Recent · Hot · Favorites · All and the tags carried by the most items on one line of
 /// whole chips, the last chip offering every tag (G4, G5); a chip's click adding its tag to the box's words, the lit
 /// chip's taking it out, and both clicks leaving the tag chips in place (G4, G5); tiles of the window's own drag dropped
 /// on a tag chip or Favorites applying it with no use and nothing imported, the flyout staying (G17, G10, G11, G2);
@@ -30,7 +30,7 @@ public sealed class ChipRowTests
 
         TrayDesktop.Run(() =>
         {
-            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#Dog", "#cat", "Every tag" }, shown.ShownChips(), "the scopes, then the tags by how many items carry them, and Every tag while an item carries no tag (G4)");
+            CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All", "#Dog", "#cat", "Every tag" }, shown.ShownChips(), "the scopes, then the tags by how many items carry them, and Every tag while an item carries no tag (G4)");
             Assert.IsTrue(shown.ChipRow.Children.OfType<Button>().All(chip => !chip.Focusable), "Tab goes from the box to the grid (G7)");
             ShownWindow.RaiseClick(shown.Chip("Favorites"));
         });
@@ -49,7 +49,7 @@ public sealed class ChipRowTests
             Assert.IsTrue(shown.Lit("Favorites"), "the scope chosen stays lit while a query is typed (G5)");
             Assert.IsTrue(shown.Lit("#Dog"), "and the chip whose tag is a word of the query (G5)");
             Assert.IsFalse(shown.Lit("All"));
-            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#Dog", "Every tag" }, shown.ShownChips(), "Dog stays lit at the front, non-narrowing cat leaves the row, and the picker offers it (G5)");
+            CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All", "#Dog", "Every tag" }, shown.ShownChips(), "Dog stays lit at the front, non-narrowing cat leaves the row, and the picker offers it (G5)");
             ShownWindow.RaiseClick(shown.Chip("#Dog"));
         });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == ""));
@@ -75,7 +75,7 @@ public sealed class ChipRowTests
         await shown.Tag([items.Single(i => i.Name == "c")], "dog");
         await shown.Tag([items.Single(i => i.Name == "d")], "cat fun");
         await TrayDesktop.Get(() => shown.Listing.ShowScope(Scope.All));
-        string[] scopes = ["Hot", "Recent", "Favorites", "All"];
+        string[] scopes = ["Recent", "Hot", "Favorites", "All"];
         string[] tags = ["#dog", "#cat", "#fun"];
         await shown.ClickSearchInFront();
         var places = TrayDesktop.Get(() =>
@@ -205,7 +205,7 @@ public sealed class ChipRowTests
             Assert.IsGreaterThan(4, named.Count, "some tag chips fit beside the four scopes");
             Assert.IsLessThan(16, named.Count, "not all twelve fit at the flyout's width");
             Assert.AreEqual("Every tag", shownChips[^1], "the chip that lists every tag ends the row (G4)");
-            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All" }.Concat(tags.Select(tag => "#" + tag)).Take(named.Count).ToList(), named, "in order, from the first");
+            CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All" }.Concat(tags.Select(tag => "#" + tag)).Take(named.Count).ToList(), named, "in order, from the first");
             Assert.IsLessThanOrEqualTo(40, row.Bounds.Height, "one line");
             foreach (var chip in row.Children.OfType<Button>().Where(chip => !shownChips.Contains(ShownWindow.ChipLabel(chip))))
             {
@@ -228,7 +228,7 @@ public sealed class ChipRowTests
         TrayDesktop.Run(() =>
         {
             var row = shown.ChipRow;
-            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#cat", "Every tag" }, shown.ShownChips());
+            CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All", "#cat", "Every tag" }, shown.ShownChips());
             var room = row.Bounds.Width - shown.Chip("#cat").Bounds.Right - 6 - shown.Chip("Every tag").DesiredSize.Width - 6;
             Assert.IsLessThanOrEqualTo(room, shown.Chip("#z").DesiredSize.Width, "#z alone would fit after #cat");
             Assert.IsGreaterThan(room, shown.Chip("#" + wide).DesiredSize.Width, "the wide tag does not");
@@ -245,7 +245,7 @@ public sealed class ChipRowTests
         await Dispatcher.UIThread.InvokeAsync(() => shown.Listing.Refresh());
         TrayDesktop.Run(() => shown.Search.Text = "w0001");
         await TrayDesktop.Get(() => shown.Listing.Settle());
-        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#w0001", "Every tag" }, shown.ShownChips(), "the query's one tag (G5), and the chip listing every tag, which the row cannot hold (G4)"));
+        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All", "#w0001", "Every tag" }, shown.ShownChips(), "the query's one tag (G5), and the chip listing every tag, which the row cannot hold (G4)"));
 
         // The paste moment leaves the query typed; the next summon keeps it and its one chip (G1).
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -266,12 +266,12 @@ public sealed class ChipRowTests
         var full = scoped.Elapsed;
         TrayDesktop.Run(() => shown.Window.Hide());
 
-        CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#w0001", "Every tag" }, keptChips, "the query's one tag still (G1, G5)");
+        CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All", "#w0001", "Every tag" }, keptChips, "the query's one tag still (G1, G5)");
         Assert.AreEqual("w0001", keptQuery);
         Assert.AreEqual("w0001", keptText, "all of it selected (G1)");
         Assert.IsLessThan(500, summoned.TotalMilliseconds, $"well within G1's second: {summoned.TotalMilliseconds:F0} ms");
         CollectionAssert.AreEqual(new[] { own.Id }, selected, "All, its first item selected (G4)");
-        CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#w0001" }, shownChips.Take(5).ToList(), "the tags in G4's order, as many as fit");
+        CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All", "#w0001" }, shownChips.Take(5).ToList(), "the tags in G4's order, as many as fit");
         Assert.AreEqual("Every tag", shownChips[^1], "and the chip that lists every tag");
         Assert.IsLessThan(1000, full.TotalMilliseconds, $"every tag's row within a second: {full.TotalMilliseconds:F0} ms");
         Assert.IsLessThan(4 + 40, made, $"only the chips that could fit are made, not one per tag: {made}");
@@ -288,12 +288,12 @@ public sealed class ChipRowTests
         TrayDesktop.Run(() => shown.Search.Text = "cat");
         await TrayDesktop.Get(() => shown.Listing.Settle());
         await Task.Delay(100);
-        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#cat", "Every tag" }, shown.ShownChips(), "the row could not hold every tag (G4)"));
+        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All", "#cat", "Every tag" }, shown.ShownChips(), "the row could not hold every tag (G4)"));
 
         TrayDesktop.Run(() => shown.Search.Text = "nothing-matches-this");
         await TrayDesktop.Get(() => shown.Listing.Settle());
         await Task.Delay(100);
-        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "Every tag" }, shown.ShownChips(), "no match shows no tag, and every tag is still one click away (G4)"));
+        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All", "Every tag" }, shown.ShownChips(), "no match shows no tag, and every tag is still one click away (G4)"));
     }
 
     [TestMethod]
@@ -315,12 +315,12 @@ public sealed class ChipRowTests
 
         TrayDesktop.Run(() => ShownWindow.RaiseClick(shown.Chip("#cat")));
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "cat"));
-        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#cat", "Every tag" }, shown.ShownChips(), "clicking cat narrows the row while Every tag stays (G5)"));
+        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All", "#cat", "Every tag" }, shown.ShownChips(), "clicking cat narrows the row while Every tag stays (G5)"));
         Assert.AreEqual(first, Place(), "the picker stays at the edge on a chip click (G4)");
 
         TrayDesktop.Run(() => ShownWindow.Type(shown.Search, "x"));
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "catx"));
-        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "Every tag" }, shown.ShownChips(), "editing the box rebuilds the row (G5)"));
+        TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All", "Every tag" }, shown.ShownChips(), "editing the box rebuilds the row (G5)"));
         Assert.AreEqual(first, Place(), "the picker stays at the edge after the edit (G4)");
 
         TrayDesktop.Run(() => ShownWindow.RaiseClick(shown.Chip("All")));
@@ -369,7 +369,7 @@ public sealed class ChipRowTests
         await shown.Tag([items[1]], "joy alpha");
         await shown.Tag([items[2]], "joy work");
         await shown.Tag([items[3]], "alpha");
-        string[] scopes = ["Hot", "Recent", "Favorites", "All"];
+        string[] scopes = ["Recent", "Hot", "Favorites", "All"];
 
         await TypeQuery(shown, "jo");
         TrayDesktop.Run(() =>
@@ -439,7 +439,7 @@ public sealed class ChipRowTests
         await ShownWindow.Eventually(() => TrayDesktop.Get(shown.ShownChips).Count > madeNarrow);
 
         var wide = TrayDesktop.Get(shown.ShownChips).Where(chip => chip != "Every tag").ToList();
-        CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All" }.Concat(tags.Select(tag => "#" + tag)).Take(wide.Count).ToList(), wide, "still in order, from the first (G4)");
+        CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All" }.Concat(tags.Select(tag => "#" + tag)).Take(wide.Count).ToList(), wide, "still in order, from the first (G4)");
         Assert.IsLessThan(3 + 60, wide.Count, "and still up to the first that does not fit");
     }
 

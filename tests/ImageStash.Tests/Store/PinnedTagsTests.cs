@@ -517,6 +517,161 @@ public sealed class PinnedTagsTests
         CollectionAssert.AreEqual(new[] { "ca\0t", "dog" }, await Pinned(reopened));
     }
 
+    [TestMethod]
+    public async Task MovePinnedTagReordersBeforeAndAfterKeepsRowIdsSequentialOrderAndPersistsAcrossReopen()
+    {
+        using var stash = new TestStash();
+        var store = await stash.OpenCleanly();
+        var item = await stash.Import("item", TestStash.Bytes(1));
+        Assert.AreEqual("", TestStash.Failures(await store.AddTag([item], "Alpha Beta Gamma Delta")));
+        Assert.IsTrue((await store.PinTag("Alpha")).Succeeded);
+        Assert.IsTrue((await store.PinTag("Beta")).Succeeded);
+        Assert.IsTrue((await store.PinTag("Gamma")).Succeeded);
+        Assert.IsTrue((await store.PinTag("Delta")).Succeeded);
+        var idsBefore = PinRows(stash).ToDictionary(r => r.Tag, r => r.Id, StringComparer.OrdinalIgnoreCase);
+
+        // Move Delta before Alpha (after: false).
+        Assert.IsTrue((await store.MovePinnedTag("delta", "ALPHA", after: false)).Succeeded);
+        CollectionAssert.AreEqual(new[] { "Delta", "Alpha", "Beta", "Gamma" }, await Pinned(store));
+        var afterFirst = PinRows(stash);
+        CollectionAssert.AreEqual(new[] { 1L, 2L, 3L, 4L }, afterFirst.Select(r => r.Order).ToArray());
+        foreach (var row in afterFirst)
+        {
+            Assert.AreEqual(idsBefore[row.Tag], row.Id, $"row id for {row.Tag} stays intact");
+        }
+
+        // Move Alpha after Gamma (after: true).
+        Assert.IsTrue((await store.MovePinnedTag("Alpha", "Gamma", after: true)).Succeeded);
+        CollectionAssert.AreEqual(new[] { "Delta", "Beta", "Gamma", "Alpha" }, await Pinned(store));
+        CollectionAssert.AreEqual(new[] { 1L, 2L, 3L, 4L }, PinRows(stash).Select(r => r.Order).ToArray());
+
+        // No-op moves: SameWord and already in place bump no ListingVersion.
+        var versionBefore = store.ListingVersion;
+        Assert.IsTrue((await store.MovePinnedTag("Beta", "BETA", after: false)).Succeeded);
+        Assert.IsTrue((await store.MovePinnedTag("Beta", "Delta", after: true)).Succeeded);
+        Assert.IsTrue((await store.MovePinnedTag("Beta", "Gamma", after: false)).Succeeded);
+        Assert.AreEqual(versionBefore, store.ListingVersion, "no-op move writes nothing and bumps no ListingVersion");
+
+        // Persists across reopen.
+        stash.Close();
+        var reopened = await stash.OpenCleanly();
+        CollectionAssert.AreEqual(new[] { "Delta", "Beta", "Gamma", "Alpha" }, await Pinned(reopened));
+    }
+
+    [TestMethod]
+    public async Task MovePinnedTagPreservesDormantRowsRelativePlacesAndRestoresThemInPlace()
+    {
+        using var stash = new TestStash();
+        var store = await stash.OpenCleanly();
+        var keeper = await stash.Import("keeper", TestStash.Bytes(1));
+        var lone = await stash.Import("lone", TestStash.Bytes(2));
+        Assert.AreEqual("", TestStash.Failures(await store.AddTag([keeper], "first last")));
+        Assert.AreEqual("", TestStash.Failures(await store.AddTag([lone], "dormant")));
+        Assert.IsTrue((await store.PinTag("first")).Succeeded);
+        Assert.IsTrue((await store.PinTag("dormant")).Succeeded);
+        Assert.IsTrue((await store.PinTag("last")).Succeeded);
+
+        // Make dormant lose its last carrier; it stays in pinned_tags between first and last.
+        Assert.AreEqual("", TestStash.Failures(await store.RemoveTag([lone], "dormant")));
+        CollectionAssert.AreEqual(new[] { "first", "last" }, await Pinned(store));
+
+        // Move last before first: dormant remains after first.
+        Assert.IsTrue((await store.MovePinnedTag("last", "first", after: false)).Succeeded);
+        CollectionAssert.AreEqual(new[] { "last", "first" }, await Pinned(store));
+        CollectionAssert.AreEqual(new[] { "last", "first", "dormant" }, PinRows(stash).Select(r => r.Tag).ToArray());
+
+        // Re-tagging dormant revives it in its preserved slot after first.
+        Assert.AreEqual("", TestStash.Failures(await store.AddTag([lone], "dormant")));
+        CollectionAssert.AreEqual(new[] { "last", "first", "dormant" }, await Pinned(store));
+    }
+
+    [TestMethod]
+    public async Task MovePinnedTagRefusesMissingUnpinnedAndUnpinnedNeighborWithoutBumpingListingVersion()
+    {
+        using var stash = new TestStash();
+        var store = await stash.OpenCleanly();
+        var listed = await stash.Import("listed", TestStash.Bytes(1));
+        var deletedItem = await stash.Import("deleted", TestStash.Bytes(2));
+        Assert.AreEqual("", TestStash.Failures(await store.AddTag([listed], "pinnedA pinnedB unpinned")));
+        Assert.AreEqual("", TestStash.Failures(await store.AddTag([deletedItem], "gone")));
+        Assert.IsTrue((await store.PinTag("pinnedA")).Succeeded);
+        Assert.IsTrue((await store.PinTag("pinnedB")).Succeeded);
+        Assert.IsTrue((await store.PinTag("gone")).Succeeded);
+        Assert.IsTrue((await store.Delete([deletedItem.Id])).Single().Succeeded);
+
+        var versionBefore = store.ListingVersion;
+
+        // 1. Tag has no listed carrier (never existed or deleted).
+        foreach (var missing in new[] { "never", "gone" })
+        {
+            var res = await store.MovePinnedTag(missing, "pinnedA", after: false);
+            Assert.IsFalse(res.Succeeded);
+            Assert.IsTrue(res.Failure!.Refused);
+            Assert.AreEqual(PinnedTags.MoveAction, res.Failure.Action);
+            Assert.AreEqual($"#{missing}", res.Failure.Subject);
+            StringAssert.Contains(res.Failure.Reason, "no item carries");
+        }
+
+        // 2. Tag is live but not in pinned_tags.
+        var notPinned = await store.MovePinnedTag("unpinned", "pinnedA", after: false);
+        Assert.IsFalse(notPinned.Succeeded);
+        Assert.IsTrue(notPinned.Failure!.Refused);
+        Assert.AreEqual(PinnedTags.MoveAction, notPinned.Failure.Action);
+        Assert.AreEqual("#unpinned", notPinned.Failure.Subject);
+        Assert.AreEqual("it is no longer pinned", notPinned.Failure.Reason);
+
+        // 3. Neighbor has no listed carrier or is not in pinned_tags.
+        foreach (var badNeighbor in new[] { "never", "gone", "unpinned" })
+        {
+            var res = await store.MovePinnedTag("pinnedA", badNeighbor, after: true);
+            Assert.IsFalse(res.Succeeded);
+            Assert.IsTrue(res.Failure!.Refused);
+            Assert.AreEqual(PinnedTags.MoveAction, res.Failure.Action);
+            Assert.AreEqual("#pinnedA", res.Failure.Subject);
+            Assert.AreEqual($"#{badNeighbor} is no longer pinned", res.Failure.Reason);
+        }
+
+        Assert.AreEqual(versionBefore, store.ListingVersion);
+        CollectionAssert.AreEqual(new[] { "pinnedA", "pinnedB" }, await Pinned(store));
+    }
+
+    [TestMethod]
+    [SupportedOSPlatform("windows")]
+    public async Task ReorderedPinnedTagsCarryThroughMoveExportAndImport()
+    {
+        using var source = new TestStash();
+        var sourceStore = await source.OpenCleanly();
+        var item = await source.ImportFixture("pic", "still.png");
+        Assert.AreEqual("", TestStash.Failures(await sourceStore.AddTag([item], "one two three")));
+        Assert.IsTrue((await sourceStore.PinTag("one")).Succeeded);
+        Assert.IsTrue((await sourceStore.PinTag("two")).Succeeded);
+        Assert.IsTrue((await sourceStore.PinTag("three")).Succeeded);
+        Assert.IsTrue((await sourceStore.MovePinnedTag("three", "one", after: false)).Succeeded);
+        CollectionAssert.AreEqual(new[] { "three", "one", "two" }, await Pinned(sourceStore));
+
+        // Export & Import preserve the reordered pins.
+        var archive = await Export(source, MovingStash.Keeper(source, []));
+        using var target = new TestStash();
+        var targetStore = await target.OpenCleanly();
+        Assert.IsTrue((await targetStore.Import(MovingStash.Keeper(target, []), archive)).Succeeded);
+        target.Close();
+        var imported = await target.OpenCleanly();
+        CollectionAssert.AreEqual(new[] { "three", "one", "two" }, await Pinned(imported));
+
+        // Move preserves the reordered pins too.
+        var chosen = MovingStash.Chosen(source);
+        Assert.IsTrue((await sourceStore.Move(MovingStash.Keeper(source, []), chosen)).Succeeded);
+        source.Close();
+        var opening = await StashStore.Open(chosen, source.RecycleBin, source.Retry, source.Clock, openWithRoot: source.OpenWithRoot);
+        using var movedStore = opening.Store!;
+        Assert.IsEmpty(opening.Failures, string.Join("; ", opening.Failures));
+        CollectionAssert.AreEqual(new[] { "three", "one", "two" }, await Pinned(movedStore));
+    }
+
+    private static (long Id, string Tag, long Order)[] PinRows(TestStash stash) =>
+        [.. stash.SqlQueryWhileOpen("SELECT id, tag, pin_order FROM pinned_tags ORDER BY pin_order, id",
+            r => (r.GetInt64(0), r.GetString(1), r.GetInt64(2)))];
+
     private static async Task<string[]> Pinned(StashStore store)
     {
         var listing = await store.ListAll();

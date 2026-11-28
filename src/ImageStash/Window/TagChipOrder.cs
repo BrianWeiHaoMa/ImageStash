@@ -87,6 +87,36 @@ internal sealed class TagChipOrder
         typed = typed is null ? null : RenamedUnpinned(typed, from, to, merged, destinationPinned);
     }
 
+    /// <summary>
+    /// Reorders <see cref="pinnedPlaces"/> in place before a refresh reconciles live pins, so zero-carrier dead pinned
+    /// places stay in their unmoved slots.
+    /// </summary>
+    public void MovedPinned(string tag, string neighborTag, bool after)
+    {
+        if (SameTag.Equals(tag, neighborTag) || pinnedPlaces.Count < 2)
+        {
+            return;
+        }
+
+        var list = pinnedPlaces.ToList();
+        var movedIndex = list.FindIndex(place => SameTag.Equals(place.Tag, tag));
+        if (movedIndex < 0)
+        {
+            return;
+        }
+
+        var moved = list[movedIndex];
+        list.RemoveAt(movedIndex);
+        var anchorIndex = list.FindIndex(place => SameTag.Equals(place.Tag, neighborTag));
+        if (anchorIndex < 0)
+        {
+            return;
+        }
+
+        list.Insert(after ? anchorIndex + 1 : anchorIndex, moved);
+        pinnedPlaces = list;
+    }
+
     private static IReadOnlyList<TagCount> RenamedUnpinned(
         IReadOnlyList<TagCount> places, string from, string to, bool merged, bool destinationPinned)
     {
