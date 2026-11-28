@@ -20,8 +20,11 @@ public sealed class PreviewStepClicks
     private readonly Func<bool> closing;
     private readonly Editing editing;
 
-    /// <summary>The latest click's turn, which the next click's waits for.</summary>
-    private Task turn = Task.CompletedTask;
+    /// <summary>The latest click's turn, which the next click's waits for; true when it completed without a refused commit.</summary>
+    private Task<bool> turn = Task.FromResult(true);
+
+    /// <summary>Whether no step commit/move turn is currently in flight.</summary>
+    public bool Idle => turn.IsCompleted;
 
     /// <param name="shown">The item the preview shows, null while it is closed.</param>
     /// <param name="closing">Whether a close asked while a commit was in flight waits for its answer (Esc, Space, Back).</param>
@@ -38,35 +41,56 @@ public sealed class PreviewStepClicks
     public bool Available(StepWay way) => stepping.Next(way) is not null;
 
     /// <summary>
-    /// A click on the button stepping <paramref name="way"/>, after every earlier click's turn: the next item decided now,
-    /// then <paramref name="commitDraft"/>, which commits what the preview's name or tag field holds as its Enter does and
-    /// answers that commit with the read of its answer, or null when nothing is typed, asked until it answers null; then
-    /// the move, once each commit has succeeded and nothing has closed, covered or moved the preview meanwhile.
+    /// A click on the button stepping <paramref name="way"/>, or a PageUp/PageDown from inside a preview field, after every
+    /// earlier turn: the next item decided now, then <paramref name="commitDraft"/>, which commits what the preview's name or
+    /// tag field holds as its Enter does and answers that commit with the read of its answer, or null when nothing is typed,
+    /// asked until it answers null; then the move, once each commit has succeeded and nothing has closed, covered or moved the
+    /// preview meanwhile, returning focus to the field captured by <paramref name="activeField"/> via <paramref name="restoreField"/>.
     /// </summary>
-    public Task Click(StepWay way, Func<Task<Outcome>?> commitDraft)
+    public Task Click(StepWay way, Func<Task<Outcome>?> commitDraft, Func<PreviewField>? activeField = null, Action<PreviewField>? restoreField = null)
     {
-        turn = Run(turn, way, commitDraft);
+        var queued = !turn.IsCompleted;
+        turn = Run(turn, queued, way, commitDraft, activeField, restoreField);
         return turn;
     }
 
-    private async Task Run(Task earlier, StepWay way, Func<Task<Outcome>?> commitDraft)
+    private async Task<bool> Run(Task<bool> earlier, bool queued, StepWay way, Func<Task<Outcome>?> commitDraft, Func<PreviewField>? activeField, Action<PreviewField>? restoreField)
     {
-        await earlier;
+        if (!await earlier && queued)
+        {
+            // A step queued behind a commit that was refused stops with it, leaving the preview on the item the refusal names.
+            return false;
+        }
+
         if (shown() is not { } from || !Stays(from) || stepping.Next(way) is not { } next)
         {
-            return;
+            return true;
         }
+
+        // Capture which field held focus before CommitDraft ends or moves it.
+        var field = activeField?.Invoke() ?? PreviewField.None;
 
         // Again after each answer: a name typed again while the store answered is committed too, never dropped by the move.
         while (commitDraft() is { } commit)
         {
-            if (!(await commit).Succeeded || shown()?.Id != from.Id || !Stays(from))
+            var outcome = await commit;
+            if (!outcome.Succeeded)
             {
-                return;
+                return false;
+            }
+
+            if (shown()?.Id != from.Id || !Stays(from))
+            {
+                return true;
             }
         }
 
-        stepping.MoveTo(next);
+        if (stepping.MoveTo(next) && field != PreviewField.None)
+        {
+            restoreField?.Invoke(field);
+        }
+
+        return true;
     }
 
     /// <summary>Whether a move from <paramref name="from"/> may still be made: no close waits and no edit opens or is open over it.</summary>

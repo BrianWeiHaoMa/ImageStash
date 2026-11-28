@@ -537,6 +537,44 @@ public sealed class PreviewTagsTests
         TrayDesktop.Run(() => CollectionAssert.AreEqual(new[] { "tagless" }, shown.PreviewTags.Field.Suggestions.ToList(), "the eighty the item carries are not suggested (G17)"));
     }
 
+    [TestMethod]
+    public async Task PictureBoundsHoldStillAsSuggestionsAppearAndVanishWhileTagBoxHasFocus()
+    {
+        using var shown = ShownWindow.Open();
+        var items = await shown.OpenStash(
+            shown.Picture("large still.png", 1200, 900, (_, _) => SkiaSharp.SKColors.CornflowerBlue),
+            shown.Picture("donor.png"));
+        var large = items.Single(each => each.Name == "large still");
+        await shown.Tag([items.Single(each => each.Id != large.Id)], "reaction");
+        await OpenAndRead(shown, large);
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.PreviewPicture.Image is not null));
+
+        TrayDesktop.Run(() =>
+        {
+            ShownWindow.Press(shown.PreviewPicture, Key.T, KeyModifiers.Control);
+            shown.Window.UpdateLayout();
+        });
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.PreviewTagBox.IsFocused));
+        var focusedBounds = TrayDesktop.Get(() =>
+        {
+            shown.Window.UpdateLayout();
+            return shown.PreviewPicture.Bounds;
+        });
+
+        TrayDesktop.Run(() =>
+        {
+            ShownWindow.Type(shown.PreviewTagBox, "rea");
+            shown.Window.UpdateLayout();
+            Assert.IsNotEmpty(shown.PreviewTags.Field.Suggestions);
+            Assert.AreEqual(focusedBounds, shown.PreviewPicture.Bounds, "suggestions appearing do not resize or shift the picture");
+
+            ShownWindow.Type(shown.PreviewTagBox, "zzz");
+            shown.Window.UpdateLayout();
+            Assert.IsEmpty(shown.PreviewTags.Field.Suggestions);
+            Assert.AreEqual(focusedBounds, shown.PreviewPicture.Bounds, "suggestions vanishing do not resize or shift the picture");
+        });
+    }
+
     /// <summary>Whether <paramref name="control"/> lies whole inside the tags row's scrolled view.</summary>
     private static bool InView(ShownWindow shown, Control control)
     {

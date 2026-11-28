@@ -65,6 +65,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     private readonly PendingQueryKeys keys;
     private readonly TagKey tagKey;
     private readonly PreviewStepping previewSteps;
+    private readonly PreviewStepFromField previewStepFromField;
     private readonly WindowStatus status;
     private readonly FooterHints footerHints;
     private readonly SizeWheel sizeWheel = new();
@@ -148,9 +149,10 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         Content = WindowLayout.Rows(head, scopes, body, status.Footer, preview, editor, overBody, chrome.Edge);
         preview.Changed += Cover;
         preview.Changed += previewSteps.Observe;
-        // The preview's ‹ and ›: the arrows' step for the pointer, once what a field holds typed is committed (G19).
+        // The preview's ‹ and › and PageUp/PageDown from inside its fields commit first and keep focus in the field (G19).
         var stepClicks = new PreviewStepClicks(previewSteps, () => preview.Item, () => preview.ClosingAfterCommit, editing);
-        preview.StepButtons.Clicked += way => _ = stepClicks.Click(way, preview.CommitDraft);
+        previewStepFromField = new PreviewStepFromField(stepClicks, preview.CommitDraft, () => preview.ActiveField, preview.FocusField);
+        preview.StepButtons.Clicked += way => _ = previewStepFromField.Step(way);
         preview.Changed += () => preview.StepButtons.Show(stepClicks);
         listing.Changed += () => preview.StepButtons.Show(stepClicks);
 
@@ -523,7 +525,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         var focused = FocusManager?.GetFocusedElement();
         var focusedTagField = TagFieldAt(focused);
         var place = StashKeys.PlaceOf(search.IsFocused, focusedTagField is not null || focused is TextBox && !ReferenceEquals(focused, search),
-            preview.IsOpen, preview.ButtonFocused, editing.IsOpen, preview.NameFocused);
+            preview.IsOpen, preview.ButtonFocused, editing.IsOpen, preview.NameFocused, ReferenceEquals(focusedTagField, preview.TagField));
         // A picker clicked open can leave focus on the preview's picture.
         var routed = heldKeys.Acting(e.Key, StashKeys.Route(e.Key, e.KeyModifiers, place,
             summonSelection.PersonSelected(search.SelectedText), boxHasText: !string.IsNullOrEmpty(search.Text)), tagFieldFocused: focusedTagField is not null);
@@ -565,10 +567,19 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
                 _ = notices.UndoNewest();
                 break;
             case KeyAction.StepBack:
-                previewSteps.Step(StepWay.Back);
-                break;
             case KeyAction.StepOn:
-                previewSteps.Step(StepWay.On);
+                var stepWay = action == KeyAction.StepBack ? StepWay.Back : StepWay.On;
+                var field = PreviewStepFromField.FieldFor(place);
+                if (field != PreviewField.None || previewStepFromField.InFlight)
+                {
+                    // When queued behind an in-flight field step, read ActiveField once that step restores it.
+                    _ = previewStepFromField.Step(stepWay, field != PreviewField.None ? field : null);
+                }
+                else
+                {
+                    previewSteps.Step(stepWay);
+                }
+
                 break;
             case KeyAction.LargerThumbnails or KeyAction.SmallerThumbnails:
                 ThumbnailSizing.Step(action == KeyAction.LargerThumbnails ? 1 : -1);

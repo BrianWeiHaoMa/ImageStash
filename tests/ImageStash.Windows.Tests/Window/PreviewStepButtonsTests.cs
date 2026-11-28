@@ -109,7 +109,8 @@ public sealed class PreviewStepButtonsTests
         TrayDesktop.Run(() =>
         {
             Assert.AreEqual(next.Name, shown.NameField.Shown);
-            Assert.IsFalse(shown.Preview.EditingName);
+            Assert.IsTrue(shown.Preview.EditingName, "clicking Next from the name field keeps the next picture's name in edit (G19)");
+            Assert.AreSame(shown.NameBox, shown.Focused, "focus stays in the name box on the picture stepped to");
             Assert.AreEqual(!search, shown.Listing.Items.Any(item => item.Id == typedFor.Id),
                 "the rename removes its item from the search results");
         });
@@ -349,6 +350,46 @@ public sealed class PreviewStepButtonsTests
             Assert.AreEqual(typedFor.Id, shown.Listing.Focused);
             CollectionAssert.AreEqual(new[] { typedFor.Id }, shown.Listing.Selection.ToList());
             Assert.AreEqual(renamed, shown.Listing.Items.Single(item => item.Id == typedFor.Id).Name);
+        });
+    }
+
+    [TestMethod]
+    public async Task ButtonsStandAtOneHeightAcrossAnUntaggedPictureAndOneWithManyTags()
+    {
+        using var shown = ShownWindow.Open();
+        var added = await shown.OpenStash(
+            shown.Picture("bare picture.png", 640, 480, (_, _) => SKColors.SteelBlue),
+            shown.Picture("tagged picture.png", 640, 480, (_, _) => SKColors.DarkSeaGreen));
+        var bare = added.Single(item => item.Name == "bare picture");
+        var tagged = added.Single(item => item.Name == "tagged picture");
+        var manyTags = string.Join(' ', Enumerable.Range(1, 25).Select(n => $"longtagname{n:00}"));
+        await shown.Tag([tagged], manyTags);
+        TransferredStash.CloseNotices(shown);
+        await TrayDesktop.Get(() => shown.Listing.ShowScope(Scope.All));
+
+        var (bareBackY, bareOnY) = await ButtonTops(shown, bare);
+        var (taggedBackY, taggedOnY) = await ButtonTops(shown, tagged);
+
+        Assert.AreEqual(bareBackY, taggedBackY, 1.0, "Previous stays at one height across pictures");
+        Assert.AreEqual(bareOnY, taggedOnY, 1.0, "Next stays at one height across pictures");
+    }
+
+    private static async Task<(double BackY, double OnY)> ButtonTops(ShownWindow shown, StashItem item)
+    {
+        TrayDesktop.Run(() => shown.OpenPreview(item));
+        await Eventually(() => TrayDesktop.Get(() => shown.Preview.Facts.Count > 0));
+        return TrayDesktop.Get(() =>
+        {
+            shown.Window.UpdateLayout();
+            var pictureTop = shown.PreviewPicture.TranslatePoint(default, shown.Window)!.Value.Y;
+            var pictureBottom = pictureTop + shown.PreviewPicture.Bounds.Height;
+            var back = shown.Preview.StepButtons.Back.TranslatePoint(default, shown.Window)!.Value.Y;
+            var on = shown.Preview.StepButtons.On.TranslatePoint(default, shown.Window)!.Value.Y;
+            Assert.IsGreaterThanOrEqualTo(pictureTop, back, "Previous stays inside picture band");
+            Assert.IsLessThanOrEqualTo(pictureBottom, back + PreviewStepButtons.ButtonSize, "Previous stays inside picture band");
+            Assert.IsGreaterThanOrEqualTo(pictureTop, on, "Next stays inside picture band");
+            Assert.IsLessThanOrEqualTo(pictureBottom, on + PreviewStepButtons.ButtonSize, "Next stays inside picture band");
+            return (back, on);
         });
     }
 

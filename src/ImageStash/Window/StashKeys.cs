@@ -93,8 +93,11 @@ public enum KeyPlace
     /// <summary>A button of the open preview, focused.</summary>
     PreviewButton,
 
-    /// <summary>The open preview's name in edit: a text field whose keys are its own, but for <c>Ctrl+T</c>, which moves focus on to the preview's tag box (G17, G19).</summary>
+    /// <summary>The open preview's name in edit: a text field whose keys are its own, but for <c>Ctrl+T</c> and PageUp/PageDown (G17, G19).</summary>
     PreviewName,
+
+    /// <summary>The open preview's tag box: a text field whose keys are its own, but for PageUp/PageDown, which commit and step (G17, G19).</summary>
+    PreviewTags,
 
     /// <summary>The open editor, over everything else, with no text field focused: its keys are its own (G20, G25).</summary>
     Editor,
@@ -163,9 +166,11 @@ public static class StashKeys
     /// <param name="boxHasText">Whether the box contains any text, including spaces that yield no search terms.</param>
     public static KeyAction Route(Key key, KeyModifiers modifiers, KeyPlace place, bool boxTextSelected = false, bool boxHasText = true) => place switch
     {
-        KeyPlace.Field or KeyPlace.PreviewName => (key, modifiers) switch
+        KeyPlace.Field or KeyPlace.PreviewName or KeyPlace.PreviewTags => (key, modifiers) switch
         {
             (Key.T, KeyModifiers.Control) when place == KeyPlace.PreviewName => KeyAction.AddTags,
+            (Key.PageUp, KeyModifiers.None) when place is KeyPlace.PreviewName or KeyPlace.PreviewTags => KeyAction.StepBack,
+            (Key.PageDown, KeyModifiers.None) when place is KeyPlace.PreviewName or KeyPlace.PreviewTags => KeyAction.StepOn,
             (Key.O, KeyModifiers.Control) => KeyAction.ImportFiles,
             (Key.V, KeyModifiers.Control) => KeyAction.Paste,
             (Key.OemPlus or Key.Add, KeyModifiers.Control or (KeyModifiers.Control | KeyModifiers.Shift)) => KeyAction.LargerThumbnails,
@@ -193,8 +198,8 @@ public static class StashKeys
             (Key.T, KeyModifiers.Control) => KeyAction.AddTags,
             (Key.Escape, KeyModifiers.None) => KeyAction.Escape,
             (Key.Space, KeyModifiers.None) when place == KeyPlace.Preview => KeyAction.TogglePreview,
-            (Key.Left or Key.Up, KeyModifiers.None) => KeyAction.StepBack,
-            (Key.Right or Key.Down, KeyModifiers.None) => KeyAction.StepOn,
+            (Key.Left or Key.Up or Key.PageUp, KeyModifiers.None) => KeyAction.StepBack,
+            (Key.Right or Key.Down or Key.PageDown, KeyModifiers.None) => KeyAction.StepOn,
             (Key.O, KeyModifiers.Control) => KeyAction.ImportFiles,
             (Key.V, KeyModifiers.Control) => KeyAction.Paste,
             (Key.OemPlus or Key.Add, KeyModifiers.Control or (KeyModifiers.Control | KeyModifiers.Shift)) => KeyAction.LargerThumbnails,
@@ -206,11 +211,12 @@ public static class StashKeys
 
     /// <summary>
     /// Where the window's keys go: a text field other than the search box keeps its own, the preview's name in edit
-    /// (<paramref name="inPreviewName"/>) told apart; the open editor covers all the rest, so it is next; then the open
-    /// preview, which covers the box and the grid, its own focused button apart; then the box, else the grid.
+    /// (<paramref name="inPreviewName"/>) and tag box (<paramref name="inPreviewTags"/>) told apart; the open editor covers
+    /// all the rest, so it is next; then the open preview, which covers the box and the grid, its own focused button apart;
+    /// then the box, else the grid.
     /// </summary>
-    public static KeyPlace PlaceOf(bool inSearchBox, bool inOtherField, bool previewOpen, bool onPreviewButton, bool editOpen, bool inPreviewName = false) =>
-        inOtherField ? (inPreviewName && previewOpen && !editOpen ? KeyPlace.PreviewName : KeyPlace.Field)
+    public static KeyPlace PlaceOf(bool inSearchBox, bool inOtherField, bool previewOpen, bool onPreviewButton, bool editOpen, bool inPreviewName = false, bool inPreviewTags = false) =>
+        inOtherField ? (previewOpen && !editOpen ? (inPreviewName ? KeyPlace.PreviewName : inPreviewTags ? KeyPlace.PreviewTags : KeyPlace.Field) : KeyPlace.Field)
         : editOpen ? KeyPlace.Editor
         : previewOpen ? (onPreviewButton ? KeyPlace.PreviewButton : KeyPlace.Preview)
         : inSearchBox ? KeyPlace.SearchBox

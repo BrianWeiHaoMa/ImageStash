@@ -64,9 +64,14 @@ public sealed class StashKeysTests
     public void PlainPageAndEndpointKeysMoveOnlyInTheGrid(Key key)
     {
         Assert.IsNotNull(StashKeys.Direction(StashKeys.Route(key, KeyModifiers.None, KeyPlace.Grid)));
+        var isPage = key is Key.PageUp or Key.PageDown;
+        var previewStep = key == Key.PageUp ? KeyAction.StepBack : KeyAction.StepOn;
         foreach (var place in Enum.GetValues<KeyPlace>().Where(place => place != KeyPlace.Grid))
         {
-            Assert.AreEqual(KeyAction.None, StashKeys.Route(key, KeyModifiers.None, place));
+            var expected = isPage && place is KeyPlace.Preview or KeyPlace.PreviewButton or KeyPlace.PreviewName or KeyPlace.PreviewTags
+                ? previewStep
+                : KeyAction.None;
+            Assert.AreEqual(expected, StashKeys.Route(key, KeyModifiers.None, place));
         }
 
         Assert.AreEqual(KeyAction.None, StashKeys.Route(key, KeyModifiers.Shift, KeyPlace.Grid));

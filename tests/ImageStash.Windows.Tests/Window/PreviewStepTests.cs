@@ -235,6 +235,57 @@ public sealed class PreviewStepTests
         });
     }
 
+    [TestMethod]
+    public async Task PageDownAndPageUpStepFromTagBoxAndNameFieldKeepingRealFocusInTheSameField()
+    {
+        using var shown = ShownWindow.Open();
+        await shown.OpenStash(shown.Picture("run one.png"), shown.Picture("run two.png"));
+        TransferredStash.CloseNotices(shown);
+        await TrayDesktop.Get(() => shown.Listing.ShowScope(Scope.All));
+        var items = TrayDesktop.Get(() => shown.Listing.Items.ToArray());
+
+        TrayDesktop.Run(() =>
+        {
+            shown.OpenPreview(items[0]);
+            Tap(shown.PreviewPicture, Key.T, KeyModifiers.Control);
+            Assert.AreSame(shown.PreviewTagBox, shown.Focused);
+            Type(shown.PreviewTagBox, "cat");
+            Tap(shown.PreviewTagBox, Key.PageDown);
+        });
+        await Eventually(() => TrayDesktop.Get(() => shown.Preview.Item?.Id == items[1].Id && ReferenceEquals(shown.Focused, shown.PreviewTagBox)));
+        CollectionAssert.AreEqual(new[] { "cat" }, shown.TagsOf(items[0].Id));
+        Assert.IsEmpty(shown.TagsOf(items[1].Id));
+
+        // PageDown at the end keeps text and focus in the tag box and commits nothing.
+        TrayDesktop.Run(() =>
+        {
+            Type(shown.PreviewTagBox, "kept");
+            Tap(shown.PreviewTagBox, Key.PageDown);
+            Assert.AreEqual(items[1].Id, shown.Preview.Item?.Id);
+            Assert.AreSame(shown.PreviewTagBox, shown.Focused);
+            Assert.AreEqual("kept", shown.PreviewTagBox.Text);
+        });
+        Assert.IsEmpty(shown.TagsOf(items[1].Id));
+
+        // PageUp from the name field commits the rename and puts the previous picture's name in edit, selected.
+        TrayDesktop.Run(() =>
+        {
+            Tap(shown.PreviewTagBox, Key.Escape);
+            Tap(shown.PreviewPicture, Key.F2);
+            shown.Window.UpdateLayout();
+            Assert.AreSame(shown.NameBox, shown.Focused);
+            Type(shown.NameBox, "renamed two");
+            Tap(shown.NameBox, Key.PageUp);
+        });
+        await Eventually(() => TrayDesktop.Get(() => shown.Preview.Item?.Id == items[0].Id && shown.Preview.EditingName && ReferenceEquals(shown.Focused, shown.NameBox)));
+        TrayDesktop.Run(() =>
+        {
+            Assert.AreEqual(items[0].Name, shown.NameBox.Text);
+            Assert.AreEqual(items[0].Name, shown.NameBox.SelectedText);
+        });
+        Assert.AreEqual("renamed two", (await shown.Listing.Store!.Item(items[1].Id)).Value!.Name);
+    }
+
     private static void AssertPreview(ShownWindow shown, StashItem item, string when)
     {
         Assert.IsTrue(shown.Preview.IsOpen, when);

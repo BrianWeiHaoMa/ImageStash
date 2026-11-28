@@ -23,7 +23,7 @@ public sealed class PreviewTags : Grid
     {
         ColumnDefinitions = new ColumnDefinitions("Auto,*");
         var label = new TextBlock { Text = "Tags", FontSize = 12, Opacity = 0.6, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 9, 14, 0) };
-        Field = new TagField();
+        Field = new TagField(reserveSuggestionLineWhenFocused: true);
         // The box and its suggestions end the row: while focus is in it, they stay in view as the row grows.
         var scroller = new TagFieldScroller(Field);
         SetColumn(scroller, 1);

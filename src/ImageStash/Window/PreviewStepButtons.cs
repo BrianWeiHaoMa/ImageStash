@@ -22,13 +22,27 @@ public sealed class PreviewStepButtons : Panel
     // one is fainter still (LookStyles).
     private const double AtRest = 0.3;
 
+    /// <summary>The diameter of ‹ and › in device-independent units.</summary>
+    public const double ButtonSize = 32;
+
+    // Preview layout heights in device-independent units: head (36 + 10 + 8 = 54), actions (32 + 12 = 44),
+    // two lines of facts + one-line unfocused tag box (~106), three lines of facts + tags at TagFieldScroller.MaxHeight 148 (~236).
+    private const double HeadAndActionsHeight = 54 + 44;
+    private const double MinBottomHeight = 106;
+    private const double MaxBottomHeight = 236;
+
+    private readonly Border backSlot;
+    private readonly Border onSlot;
+
     public PreviewStepButtons()
     {
         Opacity = AtRest;
-        Back = Made(StepWay.Back, "", HorizontalAlignment.Left);
-        On = Made(StepWay.On, "", HorizontalAlignment.Right);
-        Children.Add(Back);
-        Children.Add(On);
+        Back = Made(StepWay.Back, "");
+        On = Made(StepWay.On, "");
+        backSlot = Slot(Back, HorizontalAlignment.Left);
+        onSlot = Slot(On, HorizontalAlignment.Right);
+        Children.Add(backSlot);
+        Children.Add(onSlot);
         Show(back: false, on: false);
     }
 
@@ -68,25 +82,81 @@ public sealed class PreviewStepButtons : Panel
     /// <summary>The tooltip of the button stepping <paramref name="way"/>: what it does and the key that does the same.</summary>
     public static string Tip(StepWay way) => way == StepWay.Back ? "Previous (Left)" : "Next (Right)";
 
+    /// <summary>
+    /// The fixed top offset of ‹ and › inside the picture row for a preview of <paramref name="previewHeight"/> (G19):
+    /// worked out from the preview's height alone, never from the picture row's changing height, so both buttons stand at
+    /// one height across pictures regardless of facts lines, tag count, or suggestions, while staying inside the picture's
+    /// band at every window size down to <see cref="Store.WindowSize.Minimum"/>.
+    /// </summary>
+    public static double ButtonTop(double previewHeight)
+    {
+        if (!double.IsFinite(previewHeight) || previewHeight <= 0)
+        {
+            return 0;
+        }
+
+        var minBand = Math.Max(ButtonSize, previewHeight - HeadAndActionsHeight - MaxBottomHeight);
+        var maxBand = Math.Max(minBand, previewHeight - HeadAndActionsHeight - MinBottomHeight);
+        var centre = (minBand + maxBand) / 4;
+        return Math.Clamp(Math.Round(centre - ButtonSize / 2), 0, Math.Max(0, minBand - ButtonSize));
+    }
+
+    /// <summary>Places ‹ and › at the fixed height for a preview of <paramref name="previewHeight"/>.</summary>
+    public void PlaceForPreview(double previewHeight)
+    {
+        var margin = new Thickness(8, ButtonTop(previewHeight), 8, 0);
+        backSlot.Margin = margin;
+        onSlot.Margin = margin;
+    }
+
+    /// <summary>The top offset currently applied to ‹ and › inside the picture row.</summary>
+    public double PlacedTop => backSlot.Margin.Top;
+
     private void Show(bool back, bool on)
     {
         Back.IsEnabled = back;
         On.IsEnabled = on;
     }
 
-    private Button Made(StepWay way, string glyph, HorizontalAlignment side)
+    /// <summary>
+    /// Holds a button at its fixed height and absorbs presses while the button is disabled, so a click on an unavailable
+    /// ‹ or › never falls through to the picture behind it to steal focus or commit a field's draft (G19).
+    /// </summary>
+    private static Border Slot(Button button, HorizontalAlignment side)
+    {
+        var slot = new Border
+        {
+            Child = button,
+            Background = Avalonia.Media.Brushes.Transparent,
+            Width = ButtonSize,
+            Height = ButtonSize,
+            HorizontalAlignment = side,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(8, 0),
+            Focusable = false,
+        };
+        slot.PointerPressed += (_, e) =>
+        {
+            if (!button.IsEnabled)
+            {
+                e.Handled = true;
+            }
+        };
+        return slot;
+    }
+
+    private Button Made(StepWay way, string glyph)
     {
         var button = new Button
         {
             Content = IconGlyph.Of(glyph, 14),
-            Width = 32,
-            Height = 32,
+            Width = ButtonSize,
+            Height = ButtonSize,
             Padding = default,
-            HorizontalAlignment = side,
+            HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(8, 0),
             // As the chips: a click leaves focus, and a name or tag in edit, where they are (G19).
             Focusable = false,
         };

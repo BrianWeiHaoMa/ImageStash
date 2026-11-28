@@ -211,6 +211,13 @@ public sealed class Preview : Border
         KeyboardNavigation.SetTabNavigation(this, KeyboardNavigationMode.Cycle);
         this.Bind(BackgroundProperty, this.GetResourceObservable(LookKeys.Surface));
         IsVisible = false;
+        PropertyChanged += (_, change) =>
+        {
+            if (change.Property == BoundsProperty)
+            {
+                StepButtons.PlaceForPreview(Bounds.Height);
+            }
+        };
 
         listing.Changed += () =>
         {
@@ -339,15 +346,42 @@ public sealed class Preview : Border
     /// </summary>
     public bool HoldsTypedText => (name.IsEditing && name.Text != name.Shown) || !string.IsNullOrWhiteSpace(tags.Field.Text);
 
+    /// <summary>Which editable field of the preview holds focus now, if any (G19).</summary>
+    public PreviewField ActiveField =>
+        name.IsEditing ? PreviewField.Name
+        : tags.Field.BoxFocused || tags.Field.OwnsFocus(TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement()) ? PreviewField.Tags
+        : PreviewField.None;
+
+    /// <summary>Gives focus to <paramref name="field"/> on the item now shown, as a step from that field does (G19).</summary>
+    public void FocusField(PreviewField field)
+    {
+        switch (field)
+        {
+            case PreviewField.Name:
+                EditName();
+                break;
+            case PreviewField.Tags:
+                FocusTags();
+                break;
+        }
+    }
+
     /// <summary>
-    /// A click on ‹ or ›, which takes no focus, and the window closing it to show an import's result (G19, G12): its name
-    /// in edit, else the words typed in its tag field, committed through that field's own Enter, as Enter would commit
-    /// them there, a chosen suggestion included; the commit with the read of its answer, or null when neither holds an edit.
+    /// A click on ‹ or ›, PageUp/PageDown from inside a field, and the window closing it to show an import's result (G19, G12):
+    /// its name in edit (when changed), else the words typed in its tag field, committed through that field's own Enter, as
+    /// Enter would commit them there, a chosen suggestion included; the commit with the read of its answer, or null when
+    /// neither holds a change.
     /// </summary>
     public Task<Outcome>? CommitDraft()
     {
         if (name.IsEditing)
         {
+            if (name.Text == name.Shown)
+            {
+                name.StopEditing();
+                return null;
+            }
+
             name.CommitAsEnter();
         }
         else if (!string.IsNullOrWhiteSpace(tags.Field.Text))

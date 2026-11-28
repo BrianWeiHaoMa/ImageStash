@@ -467,4 +467,48 @@ public sealed class TagFieldTests
             }
         });
     }
+
+    [TestMethod]
+    public void PreviewTagFieldReservesSuggestionRoomOnlyWhileFocusedSoSuggestionsComingAndGoingKeepTheSameHeight() => ControlThread.Run(() =>
+    {
+        var previewField = new PreviewTags().Field;
+        previewField.Show([], [new("reaction", 3), new("cat", 2)], []);
+        var box = previewField.GetVisualDescendants().OfType<TextBox>().Single();
+
+        // Unfocused with no suggestions: no wasted line reserved on every preview.
+        Assert.IsFalse(previewField.SuggestionRowVisible, "no room reserved when unfocused");
+        Assert.AreEqual(0d, previewField.SuggestionRowMinHeight);
+
+        // Focused with nothing typed: reserves one suggestion line and bounds max height to one line.
+        previewField.UpdateSuggestionRow(boxFocused: true);
+        Assert.IsTrue(previewField.SuggestionRowVisible, "reserves a line while focused");
+        Assert.AreEqual(TagField.SuggestionLineHeight, previewField.SuggestionRowMinHeight);
+        Assert.AreEqual(TagField.SuggestionLineHeight, previewField.SuggestionRowMaxHeight, "bounded to one line so wrapping never shifts the picture");
+
+        // Suggestions appear: same reserved height.
+        box.Text = "rea";
+        previewField.UpdateSuggestionRow(boxFocused: true);
+        Assert.IsNotEmpty(previewField.Suggestions);
+        Assert.IsTrue(previewField.SuggestionRowVisible);
+        Assert.AreEqual(TagField.SuggestionLineHeight, previewField.SuggestionRowMinHeight);
+
+        // Suggestions vanish (no match or Tab): still the same reserved height while focused.
+        box.Text = "zzz";
+        previewField.UpdateSuggestionRow(boxFocused: true);
+        Assert.IsEmpty(previewField.Suggestions);
+        Assert.IsTrue(previewField.SuggestionRowVisible);
+        Assert.AreEqual(TagField.SuggestionLineHeight, previewField.SuggestionRowMinHeight);
+
+        // Focus leaves with nothing matching: reserved line collapses so unfocused previews waste no space.
+        previewField.UpdateSuggestionRow(boxFocused: false);
+        Assert.IsFalse(previewField.SuggestionRowVisible);
+        Assert.AreEqual(0d, previewField.SuggestionRowMinHeight);
+
+        // Grid overlay's TagField does not reserve a line when focused with no suggestions.
+        var overlayField = new TagField();
+        overlayField.Show([], [new("reaction", 3)], []);
+        overlayField.UpdateSuggestionRow(boxFocused: true);
+        Assert.IsFalse(overlayField.SuggestionRowVisible);
+        Assert.AreEqual(0d, overlayField.SuggestionRowMinHeight);
+    });
 }

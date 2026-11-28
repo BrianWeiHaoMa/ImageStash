@@ -91,4 +91,50 @@ public sealed class StepStashKeysTests
             Assert.AreEqual(step, held.Acting(key, StashKeys.Route(key, KeyModifiers.None, KeyPlace.Preview)), $"repeat {repeat}, never let go");
         }
     }
+
+    [TestMethod]
+    [DataRow(KeyPlace.Preview)]
+    [DataRow(KeyPlace.PreviewButton)]
+    [DataRow(KeyPlace.PreviewName)]
+    [DataRow(KeyPlace.PreviewTags)]
+    public void PageUpAndPageDownStepFromAnywhereInThePreviewItsNameAndTagFieldsIncluded(KeyPlace place)
+    {
+        Assert.AreEqual(KeyAction.StepBack, StashKeys.Route(Key.PageUp, KeyModifiers.None, place));
+        Assert.AreEqual(KeyAction.StepOn, StashKeys.Route(Key.PageDown, KeyModifiers.None, place));
+        Assert.AreEqual(KeyAction.None, StashKeys.Route(Key.PageUp, KeyModifiers.Shift, place));
+        Assert.AreEqual(KeyAction.None, StashKeys.Route(Key.PageDown, KeyModifiers.Control, place));
+        Assert.AreEqual(KeyAction.None, StashKeys.Route(Key.PageDown, KeyModifiers.Alt, place));
+    }
+
+    [TestMethod]
+    [DataRow(KeyPlace.SearchBox)]
+    [DataRow(KeyPlace.Field)]
+    [DataRow(KeyPlace.Editor)]
+    public void PageUpAndPageDownDoNotStepInTheSearchBoxGridTagOverlayOrEditor(KeyPlace place)
+    {
+        Assert.AreEqual(KeyAction.None, StashKeys.Route(Key.PageUp, KeyModifiers.None, place));
+        Assert.AreEqual(KeyAction.None, StashKeys.Route(Key.PageDown, KeyModifiers.None, place));
+    }
+
+    [TestMethod]
+    public void PlaceOfTellsThePreviewsTagBoxApartFromTheGridOverlayAndTheEditor()
+    {
+        Assert.AreEqual(KeyPlace.PreviewTags, StashKeys.PlaceOf(inSearchBox: false, inOtherField: true, previewOpen: true, onPreviewButton: false, editOpen: false, inPreviewName: false, inPreviewTags: true));
+        Assert.AreEqual(KeyPlace.PreviewName, StashKeys.PlaceOf(inSearchBox: false, inOtherField: true, previewOpen: true, onPreviewButton: false, editOpen: false, inPreviewName: true, inPreviewTags: false));
+        Assert.AreEqual(KeyPlace.Field, StashKeys.PlaceOf(inSearchBox: false, inOtherField: true, previewOpen: false, onPreviewButton: false, editOpen: false, inPreviewName: false, inPreviewTags: true), "grid tag overlay has no open preview");
+        Assert.AreEqual(KeyPlace.Field, StashKeys.PlaceOf(inSearchBox: false, inOtherField: true, previewOpen: true, onPreviewButton: false, editOpen: true, inPreviewName: false, inPreviewTags: true), "editor covers the preview");
+        Assert.AreEqual(KeyAction.MovePageUp, StashKeys.Route(Key.PageUp, KeyModifiers.None, KeyPlace.Grid));
+        Assert.AreEqual(KeyAction.MovePageDown, StashKeys.Route(Key.PageDown, KeyModifiers.None, KeyPlace.Grid));
+    }
+
+    [TestMethod]
+    [DataRow(KeyPlace.Preview)]
+    [DataRow(KeyPlace.PreviewButton)]
+    [DataRow(KeyPlace.PreviewName)]
+    [DataRow(KeyPlace.PreviewTags)]
+    public void WhileAListOfEveryTagIsOpenInThePreviewPageUpAndPageDownStepNothing(KeyPlace place)
+    {
+        Assert.AreEqual(KeyAction.None, StashKeys.WithTagListOpen(Key.PageUp, KeyModifiers.None, StashKeys.Route(Key.PageUp, KeyModifiers.None, place)));
+        Assert.AreEqual(KeyAction.None, StashKeys.WithTagListOpen(Key.PageDown, KeyModifiers.None, StashKeys.Route(Key.PageDown, KeyModifiers.None, place)));
+    }
 }

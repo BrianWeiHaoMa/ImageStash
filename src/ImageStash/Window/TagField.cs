@@ -32,12 +32,16 @@ public sealed class TagField : StackPanel
     /// <summary>How many suggestions show at most.</summary>
     public const int MostSuggestions = 5;
 
+    /// <summary>Height of one suggestion row in device-independent units, reserved while the preview tag box has focus.</summary>
+    public const double SuggestionLineHeight = 28;
+
     /// <summary>What the empty tag box reads, in "Tags of …" and the preview alike.</summary>
     public const string BoxPlaceholder = "Add tags · Ctrl+T";
 
     /// <summary>What the tag box's tooltip says, in "Tags of …" and the preview alike.</summary>
     public const string BoxToolTip = "A space separates tags";
 
+    private readonly bool reserveSuggestionLineWhenFocused;
     private readonly WrapPanel tagsAndBox;
     private readonly TextBox box;
     private readonly Button everyTag;
@@ -57,8 +61,9 @@ public sealed class TagField : StackPanel
     /// <summary>Counts the edits the box has ended, by Enter, Esc or emptying, so a paste asked in one never lands in the next.</summary>
     private int edits;
 
-    public TagField()
+    public TagField(bool reserveSuggestionLineWhenFocused = false)
     {
+        this.reserveSuggestionLineWhenFocused = reserveSuggestionLineWhenFocused;
         Spacing = 8;
         Picker.RowRenamed += everyTagList.Renamed;
         box = new TextBox { PlaceholderText = BoxPlaceholder, MinWidth = 160, Height = 32, VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2) };
@@ -78,11 +83,13 @@ public sealed class TagField : StackPanel
             ShowSuggestions();
             ShowEveryTag();
         };
+        box.GotFocus += (_, _) => UpdateSuggestionRow(boxFocused: true);
         box.LostFocus += (_, _) =>
         {
             backspace.Released();
             openPickerAfterRead = null;
             ClearRemovalHighlight();
+            UpdateSuggestionRow(boxFocused: false);
         };
         // Not focusable, so a click leaves focus in the box and the field open (G17).
         everyTag = new Button { Content = IconGlyph.Of("\uE70D", 12), Width = 32, Height = 32, Padding = default, Focusable = false, VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
@@ -505,11 +512,34 @@ public sealed class TagField : StackPanel
         }
     }
 
+    /// <summary>Whether the suggestion row currently takes its line height (showing suggestions, or reserved while focused in the preview).</summary>
+    public bool SuggestionRowVisible => suggestionRow.IsVisible;
+
+    /// <summary>The minimum height held for the suggestion row now: <see cref="SuggestionLineHeight"/> while reserved or showing, zero otherwise.</summary>
+    public double SuggestionRowMinHeight => suggestionRow.MinHeight;
+
+    /// <summary>The maximum height bound on the suggestion row: one line in the preview so wrapping never shifts the picture.</summary>
+    public double SuggestionRowMaxHeight => suggestionRow.MaxHeight;
+
+    /// <summary>Whether the suggestion row keeps its line: whenever suggestions show, or while the box has focus in a preview that reserves it.</summary>
+    public static bool KeepsSuggestionRow(bool reserveWhenFocused, bool boxFocused, int suggestionCount) =>
+        suggestionCount > 0 || (reserveWhenFocused && boxFocused);
+
+    /// <summary>Updates the suggestion row's reserved room for the given focus state.</summary>
+    internal void UpdateSuggestionRow(bool boxFocused)
+    {
+        var keep = KeepsSuggestionRow(reserveSuggestionLineWhenFocused, boxFocused, suggested.Count);
+        suggestionRow.MinHeight = keep ? SuggestionLineHeight : 0;
+        suggestionRow.MaxHeight = reserveSuggestionLineWhenFocused ? SuggestionLineHeight : double.PositiveInfinity;
+        suggestionRow.IsVisible = keep;
+    }
+
     private void ShowSuggestions()
     {
         var counted = SuggestionsFor(Text, existing ?? [], Tags);
         if (counted.SequenceEqual(suggested))
         {
+            UpdateSuggestionRow(box.IsFocused);
             return;
         }
 
@@ -520,7 +550,7 @@ public sealed class TagField : StackPanel
         foreach (var (suggestion, count) in counted)
         {
             // Not focusable, so a click commits it without taking focus from the box.
-            var button = new Button { Content = TagCountText.Beside(suggestion, count), Height = 28, Padding = new Thickness(10, 0), VerticalContentAlignment = VerticalAlignment.Center, Focusable = false };
+            var button = new Button { Content = TagCountText.Beside(suggestion, count), Height = SuggestionLineHeight, Padding = new Thickness(10, 0), VerticalContentAlignment = VerticalAlignment.Center, Focusable = false };
             button.Classes.Add(LookStyles.TagChip);
             // Found by its words alone, its number aside.
             AutomationProperties.SetName(button, suggestion);
@@ -528,7 +558,7 @@ public sealed class TagField : StackPanel
             suggestionRow.Children.Add(button);
         }
 
-        suggestionRow.IsVisible = counted.Count > 0;
+        UpdateSuggestionRow(box.IsFocused);
     }
 
     private Control TagWithRemove(string tag)
