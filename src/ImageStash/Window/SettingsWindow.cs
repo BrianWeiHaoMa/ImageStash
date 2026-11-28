@@ -12,8 +12,7 @@ using ImageStash.Store;
 namespace ImageStash.Window;
 
 /// <summary>
-/// Settings, F4's one separate page: a normal window titled "ImageStash settings", its title bar drawn without the
-/// icon, that draws its
+/// Settings, F4's one separate page: a normal window titled "ImageStash settings" that draws its
 /// <see cref="SettingsPage"/> as one scrolling page of grouped rows (L2), each control named by its row's
 /// title, a shortcut row's Reset beside its field (<see cref="ShortcutResetButton"/>), a failed act's sentence under
 /// its row, and the start's read failure, a refused write and the paused shortcuts line at the top (G33, G35); while
@@ -159,12 +158,12 @@ public sealed class SettingsWindow : Avalonia.Controls.Window
 
     /// <summary>
     /// The one Settings window (F4): <paramref name="open"/> brought forward where it is when it is still open (G32),
-    /// else a new window on a new <paramref name="page"/>, its title bar asked of <paramref name="quietWindows"/> to draw
-    /// no icon, shown where <see cref="Summon.SettingsPlace"/> puts it: beside the stash window standing at
-    /// <paramref name="asker"/> when asked from it, else centred on the primary display, wholly inside the working area
-    /// (E1); with <paramref name="row"/>, on that shortcut's field, whose row shows why it is unavailable (G33).
+    /// else a new window on a new <paramref name="page"/>, shown where <see cref="Summon.SettingsPlace"/> puts it: beside
+    /// the stash window standing at <paramref name="asker"/> when asked from it, else centred on the primary display,
+    /// wholly inside the working area (E1); with <paramref name="row"/>, on that shortcut's field, whose row shows why it
+    /// is unavailable (G33).
     /// </summary>
-    public static SettingsWindow Open(IQuietWindows quietWindows, SettingsWindow? open, Func<SettingsPage> page, ShortcutAct? row = null, PixelRect? asker = null)
+    public static SettingsWindow Open(SettingsWindow? open, Func<SettingsPage> page, ShortcutAct? row = null, PixelRect? asker = null)
     {
         SettingsWindow window;
         if (open is { HasClosed: false })
@@ -180,8 +179,6 @@ public sealed class SettingsWindow : Avalonia.Controls.Window
         else
         {
             window = new SettingsWindow(page()) { asker = asker };
-            // Before it first shows, so its title bar is never drawn with the icon.
-            quietWindows.PlainTitleBar(window);
             window.ShowPlaced();
         }
 

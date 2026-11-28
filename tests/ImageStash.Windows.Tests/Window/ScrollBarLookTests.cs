@@ -173,7 +173,7 @@ public sealed class ScrollBarLookTests
         var window = TrayDesktop.Get(() =>
         {
             Application.Current!.RequestedThemeVariant = theme == "Light" ? ThemeVariant.Light : ThemeVariant.Dark;
-            return SettingsWindow.Open(settings.TitleBars, null, () => settings.Page());
+            return SettingsWindow.Open(null, () => settings.Page());
         });
         try
         {

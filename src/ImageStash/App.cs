@@ -334,7 +334,7 @@ public sealed class App : Application
         }
 
         var open = settingsWindow;
-        settingsWindow = SettingsWindow.Open(seams.QuietWindows, open, () => new SettingsPage(settings, load, bound, seams.Locations, seams.StartWithWindows, seams.DialogsAndExplorer,
+        settingsWindow = SettingsWindow.Open(open, () => new SettingsPage(settings, load, bound, seams.Locations, seams.StartWithWindows, seams.DialogsAndExplorer,
             move, transfer, stash.ThumbnailSizing, listed, ApplyTheme, Environment.ProcessPath!),
             row, asker);
         if (!ReferenceEquals(open, settingsWindow))

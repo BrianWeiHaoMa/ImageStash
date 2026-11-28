@@ -11,8 +11,7 @@ namespace ImageStash.Windows.Tests.Window;
 /// <summary>
 /// The Settings page opened from the flyout's gear comes in front of it, the two taking the front by turns as two
 /// ordinary windows do, the flyout above every window again once the page closes and at the next summon; the page opens
-/// beside the flyout on its display, and an open page comes forward where it was left (G32); the pinned window and each
-/// page ask for a title bar without the icon, at every pin.
+/// beside the flyout on its display, and an open page comes forward where it was left (G32).
 /// </summary>
 [TestClass]
 public sealed class SettingsInFrontTests
@@ -118,42 +117,6 @@ public sealed class SettingsInFrontTests
         }
     }
 
-    [TestMethod]
-    public async Task ThePinnedWindowAsksForAPlainTitleBarAtEveryPinAndEachNewPageOnce()
-    {
-        using var settings = new SettingsFolder();
-        using var shown = ShownWindow.Open();
-        await shown.OpenStash();
-        TrayDesktop.Run(() => shown.Window.SummonPinned());
-        await Task.Delay(300);
-        Assert.AreEqual(1, TrayDesktop.Get(() => shown.QuietWindows.PlainTitled.Count(asked => asked == shown.Window)), "the first pinned show");
-
-        TrayDesktop.Run(() => shown.Click(ShownPin.Of(shown)));
-        await Task.Delay(300);
-        Assert.AreEqual(1, TrayDesktop.Get(() => shown.QuietWindows.PlainTitled.Count), "the flyout has no title bar to ask for");
-
-        TrayDesktop.Run(() => shown.Click(ShownPin.Of(shown)));
-        await Task.Delay(300);
-        Assert.AreEqual(2, TrayDesktop.Get(() => shown.QuietWindows.PlainTitled.Count(asked => asked == shown.Window)), "pinned again, its frame drawn afresh");
-
-        SettingsWindow? first = null;
-        SettingsWindow? second = null;
-        try
-        {
-            first = TrayDesktop.Get(() => SettingsWindow.Open(settings.TitleBars, null, () => settings.Page()));
-            var again = TrayDesktop.Get(() => SettingsWindow.Open(settings.TitleBars, first, () => settings.Page()));
-            Assert.AreSame(first, again);
-            TrayDesktop.Run(first.Close);
-            second = TrayDesktop.Get(() => SettingsWindow.Open(settings.TitleBars, first, () => settings.Page()));
-
-            CollectionAssert.AreEqual(new Avalonia.Controls.Window[] { first, second }, TrayDesktop.Get(() => settings.TitleBars.PlainTitled.ToArray()), "each page made asks once, before it shows");
-        }
-        finally
-        {
-            TrayDesktop.Run(() => second?.Close());
-        }
-    }
-
     /// <summary>
     /// The flyout summoned and moved to the primary display's left edge, so a page beside it has room on most displays,
     /// its gear and <c>Ctrl+,</c> opening the page as the app wires them.
@@ -164,7 +127,7 @@ public sealed class SettingsInFrontTests
         flyout.SettingsRequested += () =>
         {
             var was = open();
-            var page = SettingsWindow.Open(settings.TitleBars, was, () => settings.Page(), null, flyout.Outer);
+            var page = SettingsWindow.Open(was, () => settings.Page(), null, flyout.Outer);
             opened(page);
             if (!ReferenceEquals(was, page))
             {

@@ -21,7 +21,7 @@ public sealed class SettingsWindowSearchTests
     {
         using var settings = new SettingsFolder("""{"version":1,"searchLooksIn":"wholeStash"}""");
         TrayDesktop.UseProductTheme();
-        var window = TrayDesktop.Get(() => SettingsWindow.Open(settings.TitleBars, null, () => settings.Page()));
+        var window = TrayDesktop.Get(() => SettingsWindow.Open(null, () => settings.Page()));
         try
         {
             await ShownWindow.Eventually(() => TrayDesktop.Get(() => window.IsVisible));

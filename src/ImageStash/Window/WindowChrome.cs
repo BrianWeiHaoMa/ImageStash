@@ -9,8 +9,8 @@ namespace ImageStash.Window;
 /// <summary>
 /// The stash window's frame in its two states and where it is placed (G1, G2): the flyout, with no frame of its own but
 /// the edge it draws (<see cref="FlyoutEdge"/>), above other windows but its own Settings page while that is active
-/// (<see cref="FlyoutTopmost"/>), and without a taskbar button; the pinned window, with a title bar drawn without the
-/// icon and a taskbar button, at the position the user last gave it, or the first pin gave it where the flyout
+/// (<see cref="FlyoutTopmost"/>), and without a taskbar button; the pinned window, with a title bar and a taskbar button,
+/// at the position the user last gave it, or the first pin gave it where the flyout
 /// stood. Each is resized by dragging its border, and each size is remembered apart from the other's: the flyout's for
 /// every later flyout, the pinned window's for every later pin. In either state never smaller than the window's minimum,
 /// at which the editor fits whole (G20, G21). Only a resize or move the user makes is remembered, and the first pin's
@@ -23,7 +23,6 @@ public sealed class WindowChrome
     private readonly SettingsKeeper settings;
     private readonly WindowPin pin;
     private readonly FlyoutEdge edge;
-    private readonly IQuietWindows quietWindows;
     private readonly FlyoutTopmost topmost = new();
     private bool pinned;
     private bool placing;
@@ -33,7 +32,6 @@ public sealed class WindowChrome
         this.window = window;
         this.settings = settings;
         this.pin = pin;
-        this.quietWindows = quietWindows;
         edge = new FlyoutEdge(window.BeginResizeDrag);
         // Rounded as Windows 11 rounds its windows, in either state, the flyout's edge following the same corner (F10).
         quietWindows.RoundCorners(window);
@@ -131,13 +129,6 @@ public sealed class WindowChrome
         // The flyout has no frame: a resizing one would add borders Windows does not draw, so the window it reports would
         // not be the flyout a person sees, and a band along its top. Its edge and grips are its own, over its content.
         window.WindowDecorations = pinned ? WindowDecorations.Full : WindowDecorations.None;
-        if (pinned)
-        {
-            // Asked at every change to the titled frame, which Windows may draw afresh: the first pinned show, Pin, and
-            // Pin again after Unpin.
-            quietWindows.PlainTitleBar(window);
-        }
-
         window.CanResize = true;
         edge.Shown = !pinned;
         window.CanMinimize = pinned;
