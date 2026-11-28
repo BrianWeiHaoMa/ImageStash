@@ -305,7 +305,7 @@ public sealed class TagRenameWindowTests
             return TrayDesktop.Get(() => shown.Chip("#" + tag));
         }
 
-        var scroll = TrayDesktop.Get(() => (ScrollViewer)((Border)picker.Child!).Child!);
+        var scroll = TrayDesktop.Get(() => ((Control)picker.Child!).GetVisualDescendants().OfType<ScrollViewer>().First());
         await Eventually(() => TrayDesktop.Get(() => picker.IsOpen && scroll.Extent.Height > scroll.Viewport.Height));
         TrayDesktop.Run(atStart ? scroll.ScrollToHome : scroll.ScrollToEnd);
         await Eventually(() => TrayDesktop.Get(() => scroll.GetVisualDescendants().OfType<Button>()

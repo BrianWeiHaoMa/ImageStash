@@ -175,7 +175,7 @@ public sealed class TagManagementWindowTests
             TrayDesktop.Run(() => RaiseClick(opener));
         }
 
-        var scroll = TrayDesktop.Get(() => (ScrollViewer)((Border)picker.Child!).Child!);
+        var scroll = TrayDesktop.Get(() => ((Control)picker.Child!).GetVisualDescendants().OfType<ScrollViewer>().First());
         await Eventually(() => TrayDesktop.Get(() => picker.IsOpen && scroll.Extent.Height > scroll.Viewport.Height));
         TrayDesktop.Run(scroll.ScrollToEnd);
         await Eventually(() => TrayDesktop.Get(() => scroll.GetVisualDescendants().OfType<Button>()

@@ -81,10 +81,17 @@ internal static class TagMenuControls
     internal static Button EveryTag(Control host) => host.GetVisualDescendants().OfType<Button>()
         .Single(button => AutomationProperties.GetName(button) == "Every tag");
 
+    internal static ItemsControl PickerItems(TagPicker picker)
+    {
+        var host = ((Border)picker.Child!).Child!;
+        var scroll = host as ScrollViewer ?? ((Panel)host).Children.OfType<ScrollViewer>().Single();
+        return (ItemsControl)scroll.Content!;
+    }
+
     internal static Button PickerRow(TagPicker picker, string tag)
     {
         Assert.IsTrue(picker.IsOpen);
-        var items = (ItemsControl)((ScrollViewer)((Border)picker.Child!).Child!).Content!;
+        var items = PickerItems(picker);
         var index = picker.Entries.ToList().FindIndex(entry => entry.Tag == tag);
         return (Button)items.ItemTemplate!.Build(items.Items[index])!;
     }

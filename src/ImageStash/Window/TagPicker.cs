@@ -68,6 +68,8 @@ public sealed class TagPicker : Popup
     private Button? keyboardEntry;
     private double widestName;
     private double widestCount;
+    private double widestHeader;
+    private UntaggedPickerHeader? headerView;
     private TagManagementMenu? renaming;
     private IDisposable? windowPresses;
 
@@ -114,6 +116,11 @@ public sealed class TagPicker : Popup
 
     /// <summary>The entries shown, in order.</summary>
     public IReadOnlyList<TagPickerEntry> Entries { get; private set; } = [];
+
+    /// <summary>The pinned header entry above the tag list, if any (G4, G5).</summary>
+    public TagPickerHeader? Header { get; private set; }
+
+    internal Button? HeaderButton => headerView?.Button;
 
     internal bool Contains(Visual target) => ReferenceEquals(target, card) || card.IsVisualAncestorOf(target) ||
         OpenedPopups.Any(popup => popup.IsInsidePopup(target));
@@ -186,20 +193,32 @@ public sealed class TagPicker : Popup
     /// <paramref name="onPick"/> with its tag. A press on the anchor is left to it, so it can close the list. Its width is
     /// found from the names and counts before opening, and grows if a later entry needs more room.
     /// </summary>
-    public void Open(Control anchor, IReadOnlyList<TagPickerEntry> entries, Action<string> onPick)
+    public void Open(Control anchor, IReadOnlyList<TagPickerEntry> entries, Action<string> onPick,
+        TagPickerHeader? header = null, Action? onPickHeader = null)
     {
         picked = onPick;
         PlacementTarget = anchor;
         OverlayInputPassThroughElement = anchor;
-        list.MaxHeight = TagListHeight.For(anchor);
+        list.MaxHeight = Math.Max(0, TagListHeight.For(anchor) - (header is null ? 0 : UntaggedPickerHeader.ReservedHeight));
         measuredText.Clear();
-        widestName = widestCount = 0;
-        if (TopLevel.GetTopLevel(anchor) is { } host)
+        widestName = widestCount = widestHeader = 0;
+        if (header is not null)
         {
-            MeasureEntries(entries, host.RenderScaling);
+            headerView ??= new UntaggedPickerHeader(MarkColumn, EntryLeft, EntryRight);
+            headerView.Attach(card, list);
+            headerView.Update(header, entries.Count > 0, onPickHeader);
+        }
+        else
+        {
+            headerView?.Detach(card, list);
         }
 
-        Show(entries);
+        if (TopLevel.GetTopLevel(anchor) is { } host)
+        {
+            MeasureEntries(entries, header, host.RenderScaling);
+        }
+
+        Show(entries, header);
         windowPresses?.Dispose();
         // The window's root: the top level the anchor shows in.
         windowPresses = anchor.GetSelfAndVisualAncestors().OfType<Interactive>().Last()
@@ -222,7 +241,7 @@ public sealed class TagPicker : Popup
         if (window is not null)
         {
             window.ScalingChanged += Rescaled;
-            MeasureEntries(Entries, window.RenderScaling);
+            MeasureEntries(Entries, Header, window.RenderScaling);
         }
     }
 
@@ -230,23 +249,35 @@ public sealed class TagPicker : Popup
     {
         if (openIn is { } window)
         {
-            card.Width = CardWidth(widestName, widestCount, window.RenderScaling);
+            card.Width = CardWidthFor(window.RenderScaling);
         }
     }
 
     /// <summary>
     /// Shows the current names, counts and marks. A row whose place stays keeps its button through a refresh.
     /// </summary>
-    public void Show(IReadOnlyList<TagPickerEntry> entries)
+    public void Show(IReadOnlyList<TagPickerEntry> entries, TagPickerHeader? header = null)
     {
-        if (entries.SequenceEqual(Entries))
+        if (entries.SequenceEqual(Entries) && Equals(header, Header))
         {
             return;
         }
 
+        Header = header;
+        if (header is not null)
+        {
+            headerView ??= new UntaggedPickerHeader(MarkColumn, EntryLeft, EntryRight);
+            headerView.Attach(card, list);
+            headerView.Update(header, entries.Count > 0, pick: null);
+        }
+        else
+        {
+            headerView?.Detach(card, list);
+        }
+
         if (openIn is not null)
         {
-            MeasureEntries(entries, openIn.RenderScaling);
+            MeasureEntries(entries, header, openIn.RenderScaling);
         }
 
         var focusedTag = FocusedEntry?.Tag as string;
@@ -401,28 +432,36 @@ public sealed class TagPicker : Popup
     /// Round each fixed measure the same way as layout, with each text column rounded up to a whole physical pixel.
     /// Adding up layout units first can leave either column a fraction of a pixel short at fractional scaling.
     /// </summary>
-    public static double CardWidth(double nameWidth, double countWidth, double scaling)
+    public static double CardWidth(double nameWidth, double countWidth, double scaling) =>
+        WidthFor(nameWidth, countWidth, CountGap, scaling);
+
+    private static double WidthFor(double firstWidth, double secondWidth, double gap, double scaling)
     {
         double Rounded(double length) => Math.Round(length * scaling, MidpointRounding.ToEven);
-        var pixels = 2 * Rounded(Edge) + Rounded(EntryLeft) + Rounded(MarkColumn) + Math.Ceiling(nameWidth * scaling)
-            + Rounded(CountGap) + Math.Ceiling(countWidth * scaling) + Rounded(EntryRight);
+        var pixels = 2 * Rounded(Edge) + Rounded(EntryLeft) + Rounded(MarkColumn) + Math.Ceiling(firstWidth * scaling)
+            + (gap > 0 ? Rounded(gap) + Math.Ceiling(secondWidth * scaling) : 0) + Rounded(EntryRight);
         return Math.Clamp(pixels / scaling, NarrowestCard, WidestCard);
     }
 
     /// <summary>
     /// The list sizes from text alone. The row controls are made as they scroll into view (E4).
     /// </summary>
-    private void MeasureEntries(IReadOnlyList<TagPickerEntry> entries, double scaling)
+    private void MeasureEntries(IReadOnlyList<TagPickerEntry> entries, TagPickerHeader? header, double scaling)
     {
         var typeface = new Typeface(TextElement.GetFontFamily(list), TextElement.GetFontStyle(list), TextElement.GetFontWeight(list), TextElement.GetFontStretch(list));
         var size = TextElement.GetFontSize(list);
+        if (header is not null)
+        {
+            widestHeader = Math.Max(widestHeader, Measure(header.Label));
+        }
+
         foreach (var entry in entries)
         {
             widestName = Math.Max(widestName, Measure(entry.Tag));
             widestCount = Math.Max(widestCount, Measure(entry.CountText));
         }
 
-        card.Width = CardWidth(widestName, widestCount, scaling);
+        card.Width = CardWidthFor(scaling);
 
         double Measure(string text)
         {
@@ -435,6 +474,10 @@ public sealed class TagPicker : Popup
             return width;
         }
     }
+
+    private double CardWidthFor(double scaling) => Math.Max(
+        CardWidth(widestName, widestCount, scaling),
+        widestHeader > 0 ? WidthFor(widestHeader, 0, 0, scaling) : NarrowestCard);
 
     private sealed class RowButton : Button, IWeakEventSubscriber<AvaloniaPropertyChangedEventArgs>
     {

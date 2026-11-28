@@ -382,7 +382,7 @@ public sealed class TagPickerTests
         return (Button)items.ItemTemplate!.Build(items.Items[picker.Entries.ToList().IndexOf(entry)])!;
     }
 
-    private static ItemsControl PickerItems(TagPicker picker) => (ItemsControl)((ScrollViewer)((Border)picker.Child!).Child!).Content!;
+    private static ItemsControl PickerItems(TagPicker picker) => TagMenuControls.PickerItems(picker);
 
     private static void AssertEntries(TagPicker picker, params (string Tag, string Count, bool Marked)[] expected)
     {

@@ -67,6 +67,9 @@ public sealed class ChipRow : Panel
     private readonly ClipboardPaste? paste;
     private readonly Func<OwnDrag?> ownDrag;
     private readonly (Button Chip, Scope Scope)[] scopes;
+    private readonly Border separator;
+    private readonly Button untaggedChip;
+    private readonly UntaggedChipSlot untaggedSlot = new();
     private readonly List<(Button Chip, string Tag)> tagChips = [];
 
     /// <summary>The chip that lists every tag anchors its popup at the row's right edge.</summary>
@@ -108,6 +111,10 @@ public sealed class ChipRow : Panel
                 TakesOwnDrag(chip, tag: null);
             }
         }
+
+        separator = new Border { Width = SeparatorWidth, Height = 20, Margin = new Thickness(SeparatorMargin, 0) };
+        separator.Bind(Border.BackgroundProperty, separator.GetResourceObservable(LookKeys.Divider));
+        untaggedChip = UntaggedChip.CreateChip(TagChipPadding, () => _ = listing.SetUntaggedOnly(false));
 
         everyTag = EveryTagChip();
         everyTag.Click += (_, _) => _ = ToggleEveryTag();
@@ -184,9 +191,10 @@ public sealed class ChipRow : Panel
         // Reserve the picker even before it first appears, so adding a tag never evicts an existing target.
         var besidePicker = width - Spacing - everyTag.DesiredSize.Width;
         fitting = Fitting(besidePicker);
-        var selectable = tagChips.Take(Math.Max(0, fitting - scopes.Length - 1))
+        var shownTagChips = Math.Max(0, fitting - scopes.Length - 1 - (untaggedSlot.Shown ? 1 : 0));
+        var selectable = tagChips.Take(shownTagChips)
             .Count(entry => !entry.Chip.Classes.Contains(LookStyles.FilterUnavailable));
-        everyTagShown = picker.IsOpen || listing.PickerTagsNeedRetry || selectable < listing.Tags.Count;
+        everyTagShown = UntaggedChip.ShouldShowEveryTag(picker.IsOpen, listing, selectable);
     }
 
     /// <summary>
@@ -222,6 +230,7 @@ public sealed class ChipRow : Panel
         }
 
         var tags = listing.Chips.Select(count => count.Tag).ToList();
+        SyncUntaggedChip();
         if (!tags.SequenceEqual(chipTags))
         {
             chipTags = tags;
@@ -231,16 +240,49 @@ public sealed class ChipRow : Panel
         // The chips can stay the same while the stash's tags change, and with them whether the last chip shows.
         InvalidateMeasure();
         LightTagChips();
-        // An open list keeps its rows as tags lose their last items (G4); it closes on counts it cannot trust, or with no stash.
-        if (picker.IsOpen && (listing.PickerTagsStale || listing.Store is null))
+        // An open list keeps its rows as tags lose their last items (G4); it closes on counts it cannot trust (unless Untagged is on), or with no stash.
+        if (picker.IsOpen && ((!listing.UntaggedOnly && listing.PickerTagsStale) || listing.Store is null))
         {
             picker.Close();
         }
         else if (picker.IsOpen)
         {
-            picker.Show(EveryTag());
+            picker.Show(EveryTag(), UntaggedHeader());
         }
     }
+
+    private void SyncUntaggedChip()
+    {
+        var show = untaggedSlot.Sync(listing);
+        var present = Children.Contains(untaggedChip);
+        if (show && !present)
+        {
+            if (!Children.Contains(separator))
+            {
+                Children.Insert(scopes.Length, separator);
+            }
+
+            Children.Insert(scopes.Length + 1, untaggedChip);
+        }
+        else if (!show && present)
+        {
+            Children.Remove(untaggedChip);
+            if (tagChips.Count == 0 && Children.Contains(separator))
+            {
+                Children.Remove(separator);
+            }
+        }
+
+        if (show)
+        {
+            UntaggedChip.ApplyState(untaggedChip, listing.UntaggedOnly);
+        }
+    }
+
+    private TagPickerHeader UntaggedHeader() =>
+        new(UntaggedChip.EntryLabel(listing.UntaggedCount), listing.UntaggedOnly);
+
+    private void PickUntagged() => _ = listing.ToggleUntagged();
 
     private void LightTagChips()
     {
@@ -312,10 +354,11 @@ public sealed class ChipRow : Panel
             return;
         }
 
-        if (await ReadEveryTag() && everyTag.IsEffectivelyVisible && !picker.IsOpen && listing.Tags.Count > 0)
+        var ready = await ReadEveryTag();
+        if ((ready || (listing.UntaggedOnly && listing.Store is not null)) && everyTag.IsEffectivelyVisible && !picker.IsOpen && UntaggedChip.CanOpenEveryTag(listing))
         {
             everyTagList.Close();
-            picker.Open(everyTag, EveryTag(), tag => _ = PickEveryTag(tag));
+            picker.Open(everyTag, EveryTag(), tag => _ = PickEveryTag(tag), UntaggedHeader(), PickUntagged);
         }
     }
 
@@ -354,6 +397,7 @@ public sealed class ChipRow : Panel
             keep++;
         }
 
+        var tagStart = scopes.Length + 1 + (untaggedSlot.Shown ? 1 : 0);
         if (tagChips.Count > keep)
         {
             foreach (var (chip, _) in tagChips.Skip(keep))
@@ -361,19 +405,18 @@ public sealed class ChipRow : Panel
                 EndRing(chip);
             }
 
-            Children.RemoveRange(scopes.Length + 1 + keep, tagChips.Count - keep);
+            Children.RemoveRange(tagStart + keep, tagChips.Count - keep);
             tagChips.RemoveRange(keep, tagChips.Count - keep);
         }
 
-        var hasSeparator = Children.Count > scopes.Length + 1;
-        if (made == 0 && hasSeparator)
+        var needSeparator = made > 0 || untaggedSlot.Shown;
+        var hasSeparator = Children.Contains(separator);
+        if (!needSeparator && hasSeparator)
         {
-            Children.RemoveAt(scopes.Length);
+            Children.Remove(separator);
         }
-        else if (made > 0 && !hasSeparator)
+        else if (needSeparator && !hasSeparator)
         {
-            var separator = new Border { Width = SeparatorWidth, Height = 20, Margin = new Thickness(SeparatorMargin, 0) };
-            separator.Bind(Border.BackgroundProperty, separator.GetResourceObservable(LookKeys.Divider));
             Children.Insert(scopes.Length, separator);
         }
 

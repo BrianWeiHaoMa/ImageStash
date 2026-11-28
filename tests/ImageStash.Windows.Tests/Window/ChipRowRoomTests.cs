@@ -362,6 +362,7 @@ public sealed class ChipRowRoomTests
         const string rightmost = "#tag-6";
         var labels = Enumerable.Range(1, 6).Select(i => $"tag-{i}").ToArray();
         await shown.Tag([items[0]], string.Join(' ', labels));
+        await shown.Tag([items[1], items[2]], "tag-1");
         await TrayDesktop.Get(() => shown.Listing.ShowScope(Scope.All));
         TrayDesktop.Run(() => shown.ChipRow.Measure(new Size(3000, 40)));
         await Eventually(() => TrayDesktop.Get(() => shown.ChipRow.Children.OfType<Button>().Count(chip => ChipLabel(chip).StartsWith('#')) == labels.Length));

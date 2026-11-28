@@ -19,12 +19,14 @@ internal sealed class TagChipOrder
 
     public IReadOnlyList<TagCount> Live { get; private set; } = [];
     public int Revision { get; private set; }
+    public int OrderRevision { get; private set; }
     public Task PendingChoice { get; set; } = Task.CompletedTask;
 
     public void Edited()
     {
         held = null;
         typed = null;
+        OrderRevision++;
         ClearPendingChoices();
     }
 

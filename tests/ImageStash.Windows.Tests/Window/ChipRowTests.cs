@@ -30,7 +30,7 @@ public sealed class ChipRowTests
 
         TrayDesktop.Run(() =>
         {
-            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#Dog", "#cat" }, shown.ShownChips(), "the scopes, then the tags by how many items carry them (G4)");
+            CollectionAssert.AreEqual(new[] { "Hot", "Recent", "Favorites", "All", "#Dog", "#cat", "Every tag" }, shown.ShownChips(), "the scopes, then the tags by how many items carry them, and Every tag while an item carries no tag (G4)");
             Assert.IsTrue(shown.ChipRow.Children.OfType<Button>().All(chip => !chip.Focusable), "Tab goes from the box to the grid (G7)");
             ShownWindow.RaiseClick(shown.Chip("Favorites"));
         });
