@@ -590,10 +590,11 @@ public sealed class ListedStash : IDisposable
     /// and the notifications <paramref name="told"/> makes following its shortcuts, and <paramref name="held"/> another
     /// program's from before the shortcuts start.
     /// </summary>
-    public static async Task<ListedStash> OpenWithTray(Func<ListedStash, TrayMenu> tray, Func<ListedStash, ShortcutNotifications> told, IReadOnlyList<Shortcut> held)
+    public static async Task<ListedStash> OpenWithTray(Func<ListedStash, TrayMenu> tray, Func<ListedStash, ShortcutNotifications> told, IReadOnlyList<Shortcut> held,
+        ClipOpener? opener = null, SteppedClock? captureClock = null)
     {
         var stash = new TestStash { Retry = TestStash.ShortRetry };
-        var listed = new ListedStash(stash, stash.Clock, opener: null, tray: tray, told: told, held: held);
+        var listed = new ListedStash(stash, (TimeProvider?)captureClock ?? stash.Clock, opener: opener, tray: tray, told: told, held: held) { Stepped = captureClock };
         await listed.OpenStash();
         return listed;
     }

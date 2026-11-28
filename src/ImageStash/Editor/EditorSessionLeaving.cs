@@ -27,6 +27,13 @@ public sealed partial class EditorSession
     /// </summary>
     public bool Differs => !Layers.Equals(Edit.RenderedLayers);
 
+    /// <summary>
+    /// Whether leaving the edit now would lose unsaved changes (G3, G20), judged by the same rules leaving applies
+    /// (<see cref="Differs"/> and <see cref="SnapshotForPress"/>): text still being typed in a layer counts, a blank
+    /// newly added text draft does not, and asking changes nothing in the session.
+    /// </summary>
+    public bool WouldLoseChanges => !closed && !SnapshotForPress().Layers.Equals(Edit.RenderedLayers);
+
     /// <summary>The asking words while the row says them, or null; read from the clock, so they are gone on time whenever read.</summary>
     public string? Asking => askedUntil is { } until && clock.GetUtcNow() < until ? AskingWords : null;
 

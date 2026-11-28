@@ -55,6 +55,40 @@ public sealed class TrayMenuTests
     }
 
     [TestMethod]
+    public void SeparatorsStandAfterOpenAfterStashClipboardImageAndBeforeQuitWhileUpdatesStillReachEachEntry()
+    {
+        var tray = new RecordingTray();
+        var shortcuts = Shortcuts();
+        var menu = new TrayMenu(tray, () => { }, () => { }, () => { }, () => { }, () => { }, () => { });
+        menu.Show(shortcuts);
+
+        CollectionAssert.AreEqual(
+            new[] { TrayMenu.OpenHeader, TrayMenu.TakeScreenshotHeader, TrayMenu.RecordClipHeader, TrayMenu.StashClipboardImageHeader, TrayMenu.PauseHeader, TrayMenu.SettingsHeader, TrayMenu.QuitHeader },
+            tray.Entries.Select(e => e.Header).ToList());
+        CollectionAssert.AreEqual(
+            new[] { false, true, false, false, true, false, true },
+            tray.Entries.Select(e => e.SeparatorBefore).ToList(),
+            "separators after Open ImageStash, after Stash clipboard image and before Quit ImageStash (G34)");
+
+        // Pause check mark, Record a clip's words and remapped shortcuts still update the right entries.
+        shortcuts.TogglePause();
+        Assert.IsTrue(tray.Entries.Single(e => e.Header == TrayMenu.PauseHeader).Checked!.Value);
+        menu.SetRecording(RecordingStage.Waiting);
+        Assert.AreEqual(TrayMenu.StartRecordingHeader, tray.HeaderOf(TrayMenu.RecordClipHeader));
+        menu.SetRecording(RecordingStage.Sampling);
+        Assert.AreEqual(TrayMenu.StopRecordingHeader, tray.HeaderOf(TrayMenu.RecordClipHeader));
+        menu.SetRecording(RecordingStage.None);
+        Assert.AreEqual(TrayMenu.RecordClipHeader, tray.HeaderOf(TrayMenu.RecordClipHeader));
+        var remapped = Shortcut.Parse("Ctrl+Alt+F9").Value!;
+        using (shortcuts.Suspend())
+        {
+            Assert.IsNull(shortcuts.Rebind(ShortcutAct.Open, remapped));
+        }
+
+        Assert.AreEqual(remapped.Gesture, tray.Entries.Single(e => e.Header == TrayMenu.OpenHeader).Gesture);
+    }
+
+    [TestMethod]
     public void AnOutcomeThatFailedIsNamedInTheTooltipAndOneThatSucceededIsNot()
     {
         var tray = new RecordingTray(toolTipLength: 1000);

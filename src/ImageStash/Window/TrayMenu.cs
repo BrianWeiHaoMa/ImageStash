@@ -65,6 +65,9 @@ public sealed class TrayMenu
     /// <summary>Run once the menu has closed after Settings: the page comes forward again (G32).</summary>
     public Action? SettingsMenuClosed { get; init; }
 
+    /// <summary>Run once the menu has closed after Quit ImageStash: the summoned window comes forward again when Quit asked (G3, G34).</summary>
+    public Action? QuitMenuClosed { get; init; }
+
     /// <summary>
     /// Shows the icon with Open ImageStash, Take a screenshot, Record a clip and Stash clipboard image, each beside its
     /// shortcut as the settings read it, whether or not it could be registered, an unavailable one's entry saying so
@@ -82,10 +85,12 @@ public sealed class TrayMenu
         ShowIcon();
         tray.Show(
             [
-                .. ShortcutEntries.Select(entry => new TrayMenuEntry(entry.Header, ChosenOf(entry.Act), shortcuts.ShortcutOf(entry.Act)?.Gesture, MenuClosed: entry.Act == ShortcutAct.Open ? OpenedMenuClosed : null)),
-                new TrayMenuEntry(PauseHeader, shortcuts.TogglePause, Checked: shortcuts.Paused),
+                .. ShortcutEntries.Select(entry => new TrayMenuEntry(entry.Header, ChosenOf(entry.Act), shortcuts.ShortcutOf(entry.Act)?.Gesture,
+                    MenuClosed: entry.Act == ShortcutAct.Open ? OpenedMenuClosed : null,
+                    SeparatorBefore: entry.Act == ShortcutAct.Screenshot)),
+                new TrayMenuEntry(PauseHeader, shortcuts.TogglePause, Checked: shortcuts.Paused, SeparatorBefore: true),
                 new TrayMenuEntry(SettingsHeader, openSettings, MenuClosed: SettingsMenuClosed),
-                new TrayMenuEntry(QuitHeader, quit),
+                new TrayMenuEntry(QuitHeader, quit, MenuClosed: QuitMenuClosed, SeparatorBefore: true),
             ],
             ToolTip(),
             open);

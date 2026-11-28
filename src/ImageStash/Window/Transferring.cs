@@ -96,6 +96,9 @@ public sealed class Transferring
     /// <summary>True from the moment an export has its path, or an import is confirmed, until it has ended, in success or failure.</summary>
     public bool Asked => asked is not null;
 
+    /// <summary>The export's or import's busy state in words while one is asked, or null once it has ended (G35, G36).</summary>
+    public string? Busy => busy;
+
     /// <summary>The Export row's line: the export's busy state while one is asked, else where the last one wrote its file, or null.</summary>
     public string? ExportLine => exporting ? busy : exported;
 

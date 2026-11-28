@@ -32,6 +32,11 @@ public sealed class WindowsTray : ITray, IDisposable
         var menu = new NativeMenu();
         foreach (var entry in entries)
         {
+            if (entry.SeparatorBefore)
+            {
+                menu.Add(new NativeMenuItemSeparator());
+            }
+
             var item = new NativeMenuItem(entry.Header) { Gesture = entry.Gesture };
             if (entry.Checked is { } isChecked)
             {

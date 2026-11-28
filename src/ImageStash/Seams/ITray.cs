@@ -42,6 +42,6 @@ public enum TrayIconState { Plain, Recording, Paused, Unavailable }
 /// A tray menu entry; <paramref name="Chosen"/> runs on the UI thread when the user picks it. <paramref name="Gesture"/>
 /// is the shortcut shown beside it (G34); <paramref name="Checked"/> makes it a toggle shown checked or not, and is
 /// null for a plain entry; <paramref name="MenuClosed"/>, when given, runs on the UI thread after <paramref name="Chosen"/>,
-/// once the menu has closed.
+/// once the menu has closed; <paramref name="SeparatorBefore"/> places a separator above this entry (G34).
 /// </summary>
-public sealed record TrayMenuEntry(string Header, Action Chosen, KeyGesture? Gesture = null, bool? Checked = null, Action? MenuClosed = null);
+public sealed record TrayMenuEntry(string Header, Action Chosen, KeyGesture? Gesture = null, bool? Checked = null, Action? MenuClosed = null, bool SeparatorBefore = false);

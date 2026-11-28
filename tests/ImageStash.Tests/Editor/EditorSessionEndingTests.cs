@@ -51,6 +51,38 @@ public sealed class EditorSessionEndingTests
     }
 
     [TestMethod]
+    public async Task WouldLoseChangesCountsTypedTextIgnoresBlankNewDraftsAndNeverMutatesTheSession()
+    {
+        using var stash = new TestStash();
+        await stash.OpenCleanly();
+        var cat = await stash.ImportFixture("cat", "still.png");
+        using var session = await Open(stash, cat);
+
+        Assert.IsFalse(session.WouldLoseChanges, "untouched session has nothing to lose");
+
+        session.Tool = session.Text();
+        session.Click(4, 4);
+        Assert.IsTrue(session.Typing);
+        Assert.IsFalse(session.WouldLoseChanges, "a blank newly added text draft is dismissed on close");
+        Assert.IsTrue(session.Typing, "asking leaves the open field untouched");
+
+        session.SetTypedText("draft");
+        Assert.IsTrue(session.WouldLoseChanges, "words still being typed count as unsaved changes");
+        Assert.IsTrue(session.Typing, "asking still leaves the open field and its words untouched");
+        Assert.AreEqual("DRAFT", ((TextLayer)session.SelectedLayer!).Text);
+
+        session.SetTypedText("");
+        Assert.IsFalse(session.WouldLoseChanges, "clearing the new draft back to blank leaves nothing to lose");
+
+        session.SetTypedText("kept");
+        session.EndTyping();
+        Assert.IsTrue(session.WouldLoseChanges);
+
+        session.Undo();
+        Assert.IsFalse(session.WouldLoseChanges, "undone back to rendered layers leaves nothing to lose");
+    }
+
+    [TestMethod]
     public async Task ARefusedRenderIsNamedAndTheSessionStaysOpenOnItsLayers()
     {
         using var stash = new TestStash();

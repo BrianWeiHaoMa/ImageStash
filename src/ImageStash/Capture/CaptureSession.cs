@@ -77,8 +77,14 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
     /// <summary>True while the released region waits to be recorded: from the frame's showing until Record or Cancel answers it.</summary>
     public bool RecordingWaiting { get; private set; }
 
+    // UI thread. True from Record (RecordLive) until the clip is saved or the recording ends.
+    private bool recordingLive;
+
     /// <summary>True while the recording samples: from Record until Stop, the cap, Cancel or a failure ended the sampling.</summary>
     public bool RecordingSampling { get; private set; }
+
+    /// <summary>True from Record until the clip is saved into the stash, false while selecting, waiting, or once cancelled (G3, G15).</summary>
+    public bool RecordingUnfinished => recordingLive && !cancelled;
 
     /// <summary>The recording's stage as the tray shows it.</summary>
     public RecordingStage Stage => RecordingWaiting ? RecordingStage.Waiting : RecordingSampling ? RecordingStage.Sampling : RecordingStage.None;
@@ -314,6 +320,7 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
         }
 
         recorder = running;
+        recordingLive = true;
         try
         {
             if (Shown(() => frame.Recording(running), name).Failure is { } unseen)
@@ -348,6 +355,7 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
         finally
         {
             // Whatever ended this, no thread of the recording samples past it; after its end, Cancel does nothing.
+            recordingLive = false;
             running.Cancel();
         }
     }

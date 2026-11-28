@@ -69,6 +69,44 @@ public sealed class WindowsTrayTests
     });
 
     [TestMethod]
+    public void TheRealMenuCarriesSeparatorsAtEachGroupBoundaryWhileUpdatesStillReachEachEntry() => TrayDesktop.Run(() =>
+    {
+        using var tray = new WindowsTray();
+        var open = new KeyGesture(Key.Space, KeyModifiers.Control | KeyModifiers.Alt);
+        var remapped = new KeyGesture(Key.F8, KeyModifiers.Control | KeyModifiers.Shift);
+        tray.Show(
+            [
+                new TrayMenuEntry("Open ImageStash", () => { }, open),
+                new TrayMenuEntry("Take a screenshot", () => { }, SeparatorBefore: true),
+                new TrayMenuEntry("Record a clip", () => { }),
+                new TrayMenuEntry("Stash clipboard image", () => { }),
+                new TrayMenuEntry("Pause shortcuts", () => { }, Checked: false, SeparatorBefore: true),
+                new TrayMenuEntry("Settings", () => { }),
+                new TrayMenuEntry("Quit ImageStash", () => { }, SeparatorBefore: true),
+            ],
+            "ImageStash separator check",
+            () => { });
+
+        var raw = tray.Icon!.Menu!.Items.ToList();
+        Assert.HasCount(10, raw, "seven entries plus three separators (G34)");
+        Assert.IsInstanceOfType<NativeMenuItemSeparator>(raw[1], "separator after Open ImageStash");
+        Assert.IsInstanceOfType<NativeMenuItemSeparator>(raw[5], "separator after Stash clipboard image");
+        Assert.IsInstanceOfType<NativeMenuItemSeparator>(raw[8], "separator before Quit ImageStash");
+
+        var items = raw.OfType<NativeMenuItem>().ToList();
+        CollectionAssert.AreEqual(
+            new[] { "Open ImageStash", "Take a screenshot", "Record a clip", "Stash clipboard image", "Pause shortcuts", "Settings", "Quit ImageStash" },
+            items.Select(i => i.Header).ToList());
+
+        tray.SetChecked("Pause shortcuts", true);
+        tray.SetHeader("Record a clip", "Stop recording");
+        tray.SetGesture("Open ImageStash", remapped);
+        Assert.IsTrue(items[4].IsChecked);
+        Assert.AreEqual("Stop recording", items[2].Header);
+        Assert.AreEqual(remapped, items[0].Gesture);
+    });
+
+    [TestMethod]
     public void AnEntrysWordsChangeUnderItsOwnHeaderAndTheIconCarriesTheRedDotWhileRecording() => TrayDesktop.Run(() =>
     {
         using var tray = new WindowsTray();

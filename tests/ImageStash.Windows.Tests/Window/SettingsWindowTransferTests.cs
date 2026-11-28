@@ -79,6 +79,49 @@ public sealed class SettingsWindowTransferTests
     }
 
     [TestMethod]
+    public async Task ExportShowsItsBusyWordsInTheStashWindowsFooterAndClearsWhenDone()
+    {
+        using var settings = new SettingsFolder();
+        var dialogs = new PresetDialogs();
+        var shown = ShownWindow.Open(dialogs: dialogs);
+        var archive = Path.Combine(Path.GetTempPath(), "imagestash-footer-export-" + Guid.NewGuid().ToString("N") + ".zip");
+        SettingsWindow? window = null;
+        try
+        {
+            await shown.OpenStash(shown.Picture("export check.png"));
+            TransferredStash.CloseNotices(shown);
+            dialogs.Saves = archive;
+            var standing = TrayDesktop.Get(() => shown.Notices.Raise("Deleted “export check”.", "Undo", () => Task.FromResult(Outcome.Done)));
+            var opened = window = TrayDesktop.Get(() => SettingsWindow.Open(settings.TitleBars, null, () => settings.Page(moving: shown.Moving, transferring: shown.Transferring)));
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() => opened.IsVisible));
+
+            TrayDesktop.Run(() => ShownWindow.RaiseClick((Button)Control(opened, SettingsPage.ExportWords)));
+            const string waiting = "Waiting for the Undo of a notice before exporting your stash…";
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() =>
+                shown.Window.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == waiting && text.IsEffectivelyVisible)));
+
+            TrayDesktop.Run(() => shown.Notices.Close(standing));
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() => !shown.Transferring.Asked));
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() =>
+                !shown.Window.GetVisualDescendants().OfType<TextBlock>().Any(text => (text.Text ?? "").Contains("exporting your stash", StringComparison.OrdinalIgnoreCase) && text.IsEffectivelyVisible)));
+            Assert.IsTrue(File.Exists(archive));
+        }
+        finally
+        {
+            if (window is not null)
+            {
+                TrayDesktop.Run(window.Close);
+            }
+
+            shown.Dispose();
+            if (File.Exists(archive))
+            {
+                File.Delete(archive);
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task ExportAndImportFollowTheStashLocationAndTheImportsOfferIsPartOfThePageWithNoWindowOfItsOwn()
     {
         using var settings = new SettingsFolder();

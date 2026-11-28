@@ -30,11 +30,12 @@ public sealed class ShownWindow : IDisposable
     private ContextMenu? openMenu;
     private IDisposable? menus;
 
-    private ShownWindow(StashWindow window, Notices notices, Notices notifications, PresetTarget target, Listing listing, Import import, Handoff handoff, Editing editing, OpenWith openWith, Moving moving, SettingsKeeper settings, string settingsFolder, NoTrayIcon quietWindows)
+    private ShownWindow(StashWindow window, Notices notices, Notices notifications, PresetTarget target, Listing listing, Import import, Handoff handoff, Editing editing, OpenWith openWith, Moving moving, Transferring transferring, SettingsKeeper settings, string settingsFolder, NoTrayIcon quietWindows)
     {
         Window = window;
         QuietWindows = quietWindows;
         Moving = moving;
+        Transferring = transferring;
         // The store a Move opened is the one the check closes at its end.
         moving.Moved += opened => store = opened;
         Editing = editing;
@@ -76,6 +77,9 @@ public sealed class ShownWindow : IDisposable
 
     /// <summary>Move…, waiting for the window's parts as the product's does, opening the folder it moves to as <see cref="OpenStash"/> opens the first.</summary>
     public Moving Moving { get; }
+
+    /// <summary>Export stash… and Import stash…, wired into the window's footer busy list as the app wires them (G36).</summary>
+    public Transferring Transferring { get; }
 
     /// <summary>The settings the window reads and remembers its sizes in, as the keeper holds them.</summary>
     public SettingsKeeper Settings { get; }
@@ -610,7 +614,8 @@ public sealed class ShownWindow : IDisposable
             var editing = new Editing(listing, notices, handoff, FinishedPicture.Render, new ColorChoices(), HeldFileRetry.Duration);
             var openWith = new OpenWith(listing, notifications, editing, seams.DialogsAndExplorer, LocalClock.Instance, action => Dispatcher.UIThread.Post(action));
             var moving = new Moving(listing, notices, keeper, seams.DialogsAndExplorer, handoff, folder => OpenStore(settingsFolder, folder), NextTurn);
-            var window = new StashWindow(listing, notices, keeper, import, handoff, editing, openWith, moving, seams)
+            var transferring = new Transferring(listing, notices, keeper, seams.DialogsAndExplorer, new WindowsRecycleBin(), handoff, openWith, moving, _ => Outcome.Done, LocalClock.Instance, HeldFileRetry.Duration);
+            var window = new StashWindow(listing, notices, keeper, import, handoff, editing, openWith, moving, transferring, seams)
             {
                 ShowActivated = false,
                 // Where Windows would put it on showing, at the primary display's left edge: a window created off every
@@ -621,7 +626,7 @@ public sealed class ShownWindow : IDisposable
                 Height = WindowSize.FlyoutDefault.Height,
             };
             window.Show();
-            shown = new ShownWindow(window, notices, notifications, targets, listing, import, handoff, editing, openWith, moving, keeper, settingsFolder, quietWindows);
+            shown = new ShownWindow(window, notices, notifications, targets, listing, import, handoff, editing, openWith, moving, transferring, keeper, settingsFolder, quietWindows);
             // The item menu is a popup of its own, outside the window's tree: it is found as it opens on the grid, and the
             // preview's ⋯ menu as it opens on its button.
             var opening = shown;

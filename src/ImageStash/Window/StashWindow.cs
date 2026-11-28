@@ -51,7 +51,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     private readonly TagFieldOverlay tagField;
     private readonly Preview preview;
     private readonly Editing editing;
-    private readonly Moving moving;
+    private readonly WindowBusy busy;
     private readonly EditorOverlay editor;
     private readonly Thumbnails<Bitmap> thumbnails;
     private readonly TextBox search;
@@ -74,10 +74,9 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     private OwnDrag? ownDrag;
     private readonly WindowActivation activation;
 
-    public StashWindow(Listing listing, Notices notices, SettingsKeeper settings, Import import, Handoff handoff, Editing editing, OpenWith openWith, Moving moving, PlatformSeams seams)
+    public StashWindow(Listing listing, Notices notices, SettingsKeeper settings, Import import, Handoff handoff, Editing editing, OpenWith openWith, Moving moving, Transferring transferring, PlatformSeams seams)
     {
         this.listing = listing;
-        this.moving = moving;
         this.editing = editing;
         this.notices = notices;
         this.settings = settings;
@@ -93,6 +92,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         paste = new ClipboardPaste(listing, notices, import, drops, notices.Clock, HeldClipboard.Retry);
         pasteKey = new PasteKey(paste, editing);
         itemMenu = new ItemMenu(listing, notices, handoff, organising, deletion, editing, openWith, dialogs, HeldFileRetry.Duration);
+        busy = new WindowBusy(paste, import, handoff, deletion, renaming, editing, moving, transferring);
         // What a Move waits for in this window (State: Move); the wait itself is Moving's.
         moving.WaitForWindow(paste, import, handoff, deletion, renaming, organising, editing, itemMenu, notices);
         Title = "ImageStash";
@@ -370,17 +370,8 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         notices.Changed += status.ShowNotices;
         // The notices' clock runs only while the window shows, a hide of any kind or a minimise stopping it (G16).
         new WindowShowing(notices, status.NoticesShowing).Follow(this);
-        import.Changed += ShowBusy;
-        handoff.Changed += ShowBusy;
-        editing.Changed += ShowBusy;
-        deletion.Changed += ShowBusy;
-        renaming.Changed += ShowBusy;
-        paste.Changed += () =>
-        {
-            ShowBusy();
-            editor.ShowPasteProgress(paste.Busy);
-        };
-        moving.Changed += ShowBusy;
+        busy.Follow(ShowBusy);
+        paste.Changed += () => editor.ShowPasteProgress(paste.Busy);
         pasteTarget.Changed += status.ShowHints;
         footerHints.Changed += status.ShowHints;
         grid.TileDoubleClicked += HandOverSelection;
@@ -750,7 +741,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     /// </summary>
     public void Follow(SettingsWindow page) => activation.SettingsPageOpened(page);
 
-    private void ShowBusy() => status.ShowBusy([paste.Busy, import.Busy, handoff.Busy, deletion.Busy, renaming.Busy, editing.Busy, moving.Busy]);
+    private void ShowBusy() => status.ShowBusy(busy.Current());
 
     private void Pin()
     {

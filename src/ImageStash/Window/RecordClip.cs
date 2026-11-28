@@ -63,6 +63,12 @@ public sealed class RecordClip
     public bool InProgress { get; private set; }
 
     /// <summary>
+    /// True from Record until the clip is saved into the stash, false while selecting, while the region only waits to be
+    /// recorded, or once cancelled (G3, G15).
+    /// </summary>
+    public bool RecordingUnfinished => capture.RecordingUnfinished;
+
+    /// <summary>
     /// From now on the recording's bar names the record shortcut of <paramref name="shortcuts"/> while a press of it would
     /// act, and follows each change of them (a pause, its toggle back, a rebind, one made unavailable) while it shows.
     /// </summary>

@@ -36,6 +36,7 @@ public sealed class App : Application
     private SettingsWindow? settingsWindow;
     private Moving? moving;
     private Transferring? transferring;
+    private QuitGuard? quitGuard;
 
     /// <param name="args">The start's command-line arguments, which tell the start at sign-in from a launch by hand (G3).</param>
     public App(PlatformSeams seams, IReadOnlyList<string> args)
@@ -53,10 +54,11 @@ public sealed class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         var desktop = (IClassicDesktopStyleApplicationLifetime)ApplicationLifetime!;
-        var trayMenu = new TrayMenu(seams.Tray, ShowWindow, TakeScreenshot, RecordClip, StashFromTray, OpenSettings, () => desktop.Shutdown())
+        var trayMenu = new TrayMenu(seams.Tray, ShowWindow, TakeScreenshot, RecordClip, StashFromTray, OpenSettings, RequestQuit)
         {
             OpenedMenuClosed = () => window?.KeepForward(),
             SettingsMenuClosed = () => settingsWindow?.KeepForward(),
+            QuitMenuClosed = () => quitGuard?.MenuClosed(),
         };
         var settings = ReadSettings(trayMenu);
         ApplyTheme(settings.Settings.Theme);
@@ -76,7 +78,7 @@ public sealed class App : Application
         var shortcuts = this.shortcuts = Shortcuts(keeper, trayMenu, shortcutNotifications);
         trayMenu.Show(shortcuts);
         shortcutNotifications.Follow(shortcuts);
-        var listing = CreateWindow(notices, notifications, keeper, trayMenu);
+        var listing = CreateWindow(desktop, notices, notifications, keeper, trayMenu);
         // The + menu and the empty stash show a shortcut remapped in Settings, and one unavailable marked so (G2, G34).
         window!.FollowShortcuts(shortcuts);
         // G33's check "at start", once the window the open shortcut summons exists and the notifications are drawn.
@@ -139,7 +141,7 @@ public sealed class App : Application
     /// stash… and Import stash…, which wait as Move waits, the import's reopened store kept as Move's is and the
     /// settings it brought put in effect at once (G36).
     /// </summary>
-    private Listing CreateWindow(Notices notices, Notices notifications, SettingsKeeper keeper, TrayMenu trayMenu)
+    private Listing CreateWindow(IClassicDesktopStyleApplicationLifetime desktop, Notices notices, Notices notifications, SettingsKeeper keeper, TrayMenu trayMenu)
     {
         var listing = this.listing = new Listing(failure => notices.Raise(failure), () => keeper.Current.SearchLooksIn);
         // Where every notifications window stands, clear of the stash window while it shows over their place (G16).
@@ -157,7 +159,8 @@ public sealed class App : Application
         moving.Moved += opened => store = opened;
         transferring = new Transferring(listing, notices, keeper, seams.DialogsAndExplorer, seams.RecycleBin, handoff, openWith, moving, ApplyTravelling,
             LocalClock.Instance, HeldFileRetry.Duration);
-        window = new StashWindow(listing, notices, keeper, new Import(listing, notices, HeldFileRetry.Duration), handoff, editing, openWith, moving, seams);
+        var import = new Import(listing, notices, HeldFileRetry.Duration);
+        window = new StashWindow(listing, notices, keeper, import, handoff, editing, openWith, moving, transferring, seams);
         window.Follow(notification, captured);
         places.Follow(window);
         // Each other display's stack, drawn and followed as the tray's is, before its first notification shows; the one
@@ -175,6 +178,7 @@ public sealed class App : Application
         window.RecordRequested += RecordClip;
         window.SettingsRequested += OpenSettingsFromWindow;
         window.StashClipboardImageRequested += StashFromTray;
+        quitGuard = new QuitGuard(notices, editing, import, recordClip, ShowWindow, () => desktop.Shutdown(), () => window?.KeepForward());
         moving.WaitForTray(screenshot, recordClip, stashClipboardImage, captured, openWith, stacks);
         return listing;
     }
@@ -285,6 +289,9 @@ public sealed class App : Application
 
     private void ListenForShowRequests() =>
         seams.OneInstance.ListenForShowRequests(() => Dispatcher.UIThread.Post(ShowWindow));
+
+    /// <summary>The tray menu's Quit ImageStash: quits at once unless unfinished work must be named first (G3, G34).</summary>
+    private void RequestQuit() => quitGuard?.Request();
 
     /// <summary>A left-click on the tray icon, Open ImageStash, and a second launch all summon the window alike (G3, G34).</summary>
     private void ShowWindow() => window?.SummonFromTray();
