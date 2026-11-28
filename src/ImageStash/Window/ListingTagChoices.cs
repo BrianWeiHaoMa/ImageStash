@@ -29,7 +29,7 @@ public sealed partial class Listing
         {
             tagsVersion = version;
             ApplyUntaggedCount(catalogue.Untagged);
-            order.Tags.Counted(catalogue.Tags, catalogue.Pinned);
+            order.Tags.Counted(catalogue.Tags, catalogue.Pinned, catalogue.StoredPinned);
         }
 
         Chips = order.Tags.Shown(query, searching, rank: itemsLoaded && counted.Succeeded);

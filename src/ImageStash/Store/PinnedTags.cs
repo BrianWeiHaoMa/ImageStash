@@ -136,22 +136,23 @@ internal static class PinnedTags
 
     /// <summary>
     /// Every pinned tag carried by at least one listed item, in pin order and in each tag's current stored spelling,
+    /// together with every tag word currently stored in <c>pinned_tags</c> (including dormant zero-carrier pins),
     /// read inside the caller's read transaction alongside the tag counts (one statement over <c>pinned_tags</c>, E4).
     /// </summary>
-    public static IReadOnlyList<string> Live(StoreContext store, IReadOnlyDictionary<string, string> liveByWord)
+    public static (IReadOnlyList<string> Live, IReadOnlyList<string> Stored) Read(StoreContext store, IReadOnlyDictionary<string, string> liveByWord)
     {
         var rows = store.Query("SELECT tag FROM pinned_tags ORDER BY pin_order, id", r => r.GetString(0));
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var result = new List<string>();
+        var live = new List<string>();
         foreach (var tag in rows)
         {
             if (liveByWord.TryGetValue(tag, out var spelling) && seen.Add(spelling))
             {
-                result.Add(spelling);
+                live.Add(spelling);
             }
         }
 
-        return result;
+        return (live, rows);
     }
 
     /// <summary>Keeps a pin on a case-corrected tag in place under <paramref name="requested"/>, inside the rename's transaction.</summary>

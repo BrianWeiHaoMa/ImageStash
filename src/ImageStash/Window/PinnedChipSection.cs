@@ -20,7 +20,9 @@ internal sealed class PinnedChipSection
     private const double DividerMargin = 2;
 
     /// <summary>Segoe Fluent Icons Pinned glyph (F10), matching <see cref="WindowPin"/>.</summary>
-    private const string PinGlyph = "\uE840";
+    internal const string PinGlyph = "\uE840";
+    internal const double PinGlyphSize = 11;
+    internal const double PinGlyphGap = 4;
 
     private readonly List<(Button Chip, string Tag)> chips = [];
     private IReadOnlyList<string> tags = [];
@@ -147,8 +149,8 @@ internal sealed class PinnedChipSection
             return content as Control;
         }
 
-        var pin = IconGlyph.Of(PinGlyph, 11);
-        pin.Margin = new Thickness(0, 0, 4, 0);
+        var pin = IconGlyph.Of(PinGlyph, PinGlyphSize);
+        pin.Margin = new Thickness(0, 0, PinGlyphGap, 0);
         var words = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
         ToolTipRule.ShowWhenTrimmed(chip, words, label);
         Grid.SetColumn(words, 1);

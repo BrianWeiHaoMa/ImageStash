@@ -368,8 +368,8 @@ internal static class ItemTags
                 row => row.IsDBNull(0) ? null : row.GetString(0))
                 .Count(steps => StashItem.IsListed(store.Folder, steps));
             var liveByWord = tags.ToDictionary(count => count.Tag, count => count.Tag, StringComparer.OrdinalIgnoreCase);
-            var pinned = PinnedTags.Live(store, liveByWord);
-            return new TagCatalogue(tags, untagged, pinned);
+            var (pinned, storedPinned) = PinnedTags.Read(store, liveByWord);
+            return new TagCatalogue(tags, untagged, pinned, storedPinned);
         });
 
     private static IReadOnlyList<TagCount> CountListedTags(StoreContext store, IReadOnlyList<TagMembership> rows)

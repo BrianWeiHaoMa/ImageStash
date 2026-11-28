@@ -19,6 +19,9 @@ public sealed partial class Listing
     /// <summary>Whether <paramref name="tag"/> is among the live pinned tags read from the stash, ignoring case.</summary>
     public bool IsPinned(string tag) => order.Tags.IsPinned(tag);
 
+    /// <summary>Whether <paramref name="tag"/> is pinned in the stash, including a dormant pin with no live carrier, ignoring case (G17).</summary>
+    internal bool HasPin(string tag) => order.Tags.HasPin(tag);
+
     /// <summary>Reorders held pinned places before <see cref="Refresh"/> reconciles them, keeping dead pinned places in their slots.</summary>
     internal void PinnedTagMoved(string tag, string neighborTag, bool after)
     {
@@ -33,7 +36,7 @@ public sealed partial class Listing
     /// <summary>Applies a freshly requested chip order in memory on a summon that needed no store read (G4).</summary>
     private bool RefreshShownChips()
     {
-        order.Tags.Counted(Tags, order.Tags.LivePinned);
+        order.Tags.Counted(Tags, order.Tags.LivePinned, order.Tags.StoredPinned);
         var nextChips = order.Tags.Shown(Query, IsSearch);
         var nextPinned = order.Tags.ShownPinned();
         var changed = !Chips.SequenceEqual(nextChips) || !PinnedChips.SequenceEqual(nextPinned);

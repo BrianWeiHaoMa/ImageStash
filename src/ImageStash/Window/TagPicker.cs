@@ -17,8 +17,8 @@ using ImageStash.Store;
 
 namespace ImageStash.Window;
 
-/// <summary>A tag's stash-wide carrier count, whether the opener marks it, and whether its row is inert, as a dead chip place is (G4).</summary>
-public sealed record TagPickerEntry(string Tag, int Count, bool Marked, bool Inert = false)
+/// <summary>A tag's stash-wide carrier count, whether the opener marks it, whether its row is inert as a dead chip place is, and whether it is pinned (G4).</summary>
+public sealed record TagPickerEntry(string Tag, int Count, bool Marked, bool Inert = false, bool Pinned = false)
 {
     public static IReadOnlyList<TagPickerEntry> FromCounts(IEnumerable<TagCount> counts, IEnumerable<string> markedTags)
     {
@@ -67,6 +67,8 @@ public sealed class TagPicker : Popup
     private Control? keyboardReturn;
     private Button? keyboardEntry;
     private double widestName;
+    private double widestPinnedName;
+    private double pinGlyphWidth;
     private double widestCount;
     private double widestHeader;
     private UntaggedPickerHeader? headerView;
@@ -217,7 +219,7 @@ public sealed class TagPicker : Popup
         OverlayInputPassThroughElement = anchor;
         list.MaxHeight = Math.Max(0, TagListHeight.For(anchor) - (header is null ? 0 : UntaggedPickerHeader.ReservedHeight));
         measuredText.Clear();
-        widestName = widestCount = widestHeader = 0;
+        widestName = widestPinnedName = pinGlyphWidth = widestCount = widestHeader = 0;
         if (header is not null)
         {
             headerView ??= new UntaggedPickerHeader(MarkColumn, EntryLeft, EntryRight);
@@ -499,10 +501,15 @@ public sealed class TagPicker : Popup
     public static double CardWidth(double nameWidth, double countWidth, double scaling) =>
         WidthFor(nameWidth, countWidth, CountGap, scaling);
 
-    private static double WidthFor(double firstWidth, double secondWidth, double gap, double scaling)
+    internal static double CardWidth(double nameWidth, double countWidth, double scaling, double pinWidth) =>
+        WidthFor(nameWidth, countWidth, CountGap, scaling, pinWidth, PinnedChipSection.PinGlyphGap);
+
+    private static double WidthFor(double firstWidth, double secondWidth, double gap, double scaling, double prefixWidth = 0, double prefixGap = 0)
     {
         double Rounded(double length) => Math.Round(length * scaling, MidpointRounding.ToEven);
-        var pixels = 2 * Rounded(Edge) + Rounded(EntryLeft) + Rounded(MarkColumn) + Math.Ceiling(firstWidth * scaling)
+        var pixels = 2 * Rounded(Edge) + Rounded(EntryLeft) + Rounded(MarkColumn)
+            + (prefixWidth > 0 ? Math.Ceiling(prefixWidth * scaling) + Rounded(prefixGap) : 0)
+            + Math.Ceiling(firstWidth * scaling)
             + (gap > 0 ? Rounded(gap) + Math.Ceiling(secondWidth * scaling) : 0) + Rounded(EntryRight);
         return Math.Clamp(pixels / scaling, NarrowestCard, WidestCard);
     }
@@ -521,7 +528,18 @@ public sealed class TagPicker : Popup
 
         foreach (var entry in entries)
         {
-            widestName = Math.Max(widestName, Measure(entry.Tag));
+            var nameWidth = Measure(entry.Tag);
+            widestName = Math.Max(widestName, nameWidth);
+            if (entry.Pinned)
+            {
+                if (pinGlyphWidth <= 0)
+                {
+                    pinGlyphWidth = IconGlyph.MeasureWidth(PinnedChipSection.PinGlyph, PinnedChipSection.PinGlyphSize);
+                }
+
+                widestPinnedName = Math.Max(widestPinnedName, nameWidth);
+            }
+
             widestCount = Math.Max(widestCount, Measure(entry.CountText));
         }
 
@@ -539,13 +557,26 @@ public sealed class TagPicker : Popup
         }
     }
 
-    private double CardWidthFor(double scaling) => Math.Max(
-        CardWidth(widestName, widestCount, scaling),
-        widestHeader > 0 ? WidthFor(widestHeader, 0, 0, scaling) : NarrowestCard);
+    private double CardWidthFor(double scaling)
+    {
+        var width = CardWidth(widestName, widestCount, scaling);
+        if (widestPinnedName > 0)
+        {
+            width = Math.Max(width, CardWidth(widestPinnedName, widestCount, scaling, pinGlyphWidth));
+        }
+
+        if (widestHeader > 0)
+        {
+            width = Math.Max(width, WidthFor(widestHeader, 0, 0, scaling));
+        }
+
+        return width;
+    }
 
     private sealed class RowButton : Button, IWeakEventSubscriber<AvaloniaPropertyChangedEventArgs>
     {
         private readonly TextBlock mark = IconGlyph.Of("", 12);
+        private readonly TextBlock pin = IconGlyph.Of(PinnedChipSection.PinGlyph, PinnedChipSection.PinGlyphSize, new Thickness(0, 0, PinnedChipSection.PinGlyphGap, 0));
         private readonly TextBlock count = TagCountText.Block();
         private TagPickerEntry shown;
 
@@ -556,11 +587,18 @@ public sealed class TagPicker : Popup
             Tag = tag;
             var words = new TextBlock { Text = tag, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(words, 1);
+            var label = new Grid
+            {
+                ColumnDefinitions = [new ColumnDefinition(GridLength.Auto), new ColumnDefinition(1, GridUnitType.Star)],
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { pin, words },
+            };
+            Grid.SetColumn(label, 1);
             Grid.SetColumn(count, 2);
             Content = new Grid
             {
                 ColumnDefinitions = [new ColumnDefinition(MarkColumn, GridUnitType.Pixel), new ColumnDefinition(1, GridUnitType.Star), new ColumnDefinition(1, GridUnitType.Auto)],
-                Children = { mark, words, count },
+                Children = { mark, label, count },
             };
             // FocusEntry enables focus for the keyboard's current row. Pointer-only lists keep the opener's focus.
             Focusable = false;
@@ -597,8 +635,10 @@ public sealed class TagPicker : Popup
             shown = entry;
             IsEnabled = !entry.Inert;
             mark.Opacity = entry.Marked ? 1 : 0;
+            pin.IsVisible = entry.Pinned;
             count.Text = entry.CountText;
-            AutomationProperties.SetHelpText(this, entry.CountText + (entry.Count == 1 ? " item" : " items"));
+            var countHelp = entry.CountText + (entry.Count == 1 ? " item" : " items");
+            AutomationProperties.SetHelpText(this, entry.Pinned ? countHelp + ", pinned" : countHelp);
         }
     }
 

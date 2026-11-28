@@ -361,7 +361,8 @@ public sealed class ChipRow : Panel
     private IReadOnlyList<TagPickerEntry> EveryTag()
     {
         var lit = listing.LitTags.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return everyTagList.Rows(listing.Tags).Select(row => new TagPickerEntry(row.Tag, row.Items, lit.Contains(row.Tag), Inert: row.Items == 0)).ToList();
+        return everyTagList.Rows(listing.Tags).Select(row =>
+            new TagPickerEntry(row.Tag, row.Items, lit.Contains(row.Tag), Inert: row.Items == 0, Pinned: listing.HasPin(row.Tag))).ToList();
     }
 
     private async Task ToggleEveryTag()

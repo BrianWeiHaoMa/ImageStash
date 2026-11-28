@@ -408,7 +408,7 @@ public sealed class TagPickerTests
             Assert.AreEqual("999", count.Text);
             Assert.AreEqual(TextAlignment.Right, count.TextAlignment);
             Assert.IsLessThan(1, count.Opacity);
-            Assert.AreEqual(TextTrimming.CharacterEllipsis, ((TextBlock)grid.Children[1]).TextTrimming);
+            Assert.AreEqual(TextTrimming.CharacterEllipsis, ((TextBlock)((Grid)grid.Children[1]).Children[1]).TextTrimming);
 
             picker.Show([new("long-name", 1000, false)]);
             Assert.AreEqual("1000", count.Text);

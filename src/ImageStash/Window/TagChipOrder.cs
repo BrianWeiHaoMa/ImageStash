@@ -10,7 +10,9 @@ internal sealed class TagChipOrder
     private IReadOnlyList<TagCount>? typed;
     private IReadOnlyList<TagCount> pinnedPlaces = [];
     private IReadOnlyList<string> livePinned = [];
+    private IReadOnlyList<string> storedPinned = [];
     private HashSet<string> pinnedSet = new(SameTag);
+    private HashSet<string> storedPinnedSet = new(SameTag);
     private readonly List<string> newlyUnpinned = [];
     private bool takeUnfilteredOrder = true;
     private bool takePinnedOrder = true;
@@ -22,10 +24,13 @@ internal sealed class TagChipOrder
 
     public IReadOnlyList<TagCount> Live { get; private set; } = [];
     public IReadOnlyList<string> LivePinned => livePinned;
+    public IReadOnlyList<string> StoredPinned => storedPinned;
     public int Revision { get; private set; }
     public Task PendingChoice { get; set; } = Task.CompletedTask;
 
     public bool IsPinned(string tag) => pinnedSet.Contains(tag);
+
+    public bool HasPin(string tag) => storedPinnedSet.Contains(tag);
 
     public IReadOnlyList<TagCount> ShownPinned() => pinnedPlaces;
 
@@ -51,7 +56,9 @@ internal sealed class TagChipOrder
         Live = [];
         live.Clear();
         livePinned = [];
+        storedPinned = [];
         pinnedSet.Clear();
+        storedPinnedSet = new(SameTag);
         newlyUnpinned.Clear();
         matchedQuery = null;
         carried.Clear();
@@ -81,6 +88,15 @@ internal sealed class TagChipOrder
                 pinnedSet.Add(to);
                 pinnedPlaces = HeldOrder.Renamed(pinnedPlaces, place => place.Tag, from, to, (place, tag) => place with { Tag = tag }, SameTag);
             }
+        }
+
+        if (storedPinnedSet.Contains(from))
+        {
+            var nextStored = new HashSet<string>(storedPinnedSet, SameTag);
+            nextStored.Remove(from);
+            nextStored.Add(to);
+            storedPinnedSet = nextStored;
+            storedPinned = nextStored.ToList();
         }
 
         unfiltered = RenamedUnpinned(unfiltered, from, to, merged, destinationPinned);
@@ -157,13 +173,15 @@ internal sealed class TagChipOrder
         return matchedQuery == query ? carriedAnywhere.Contains(tag) : null;
     }
 
-    public void Counted(IReadOnlyList<TagCount> counts, IReadOnlyList<string>? pinned = null)
+    public void Counted(IReadOnlyList<TagCount> counts, IReadOnlyList<string>? pinned = null, IReadOnlyList<string>? stored = null)
     {
         Live = counts;
         live = counts.ToDictionary(count => count.Tag, SameTag);
         livePinned = pinned ?? [];
+        storedPinned = stored ?? livePinned;
         var livePinnedCounts = livePinned.Where(live.ContainsKey).Select(tag => live[tag]).ToList();
         pinnedSet = livePinnedCounts.Select(tag => tag.Tag).ToHashSet(SameTag);
+        storedPinnedSet = storedPinned.ToHashSet(SameTag);
 
         // Compare against pinnedPlaces (which survives ForgetRead across Move/Withdraw) so an unpin whose refresh failed still reaches the search row.
         foreach (var place in pinnedPlaces)
