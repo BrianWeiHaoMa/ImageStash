@@ -427,11 +427,11 @@ try {
         foreach ($element in $found) {
             $word = $element.Current.Name
             $pressed = $element.Current.ControlType -eq [Windows.Automation.ControlType]::Button
-            if ($word -match '^(Screenshot|Recording) \d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d') { $owner = $word }
+            if ($word -match '^(Pasted|Screenshot|Recording) \d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d') { $owner = $word }
             elseif ($pressed -and ($word -in 'Edit', 'Trim')) { $offers += "$owner=$word"; $owner = $null }
             elseif ($pressed -and ($word -eq 'Undo')) { $undos++ }
         }
-        $mismatched = @($offers | Where-Object { -not (($_ -like 'Screenshot *=Edit') -or ($_ -like 'Recording *=Trim')) })
+        $mismatched = @($offers | Where-Object { -not (($_ -like 'Pasted *=Edit') -or ($_ -like 'Screenshot *=Edit') -or ($_ -like 'Recording *=Trim')) })
         $settings = @($found | Where-Object { $_.Current.Name -eq 'Settings' }).Count
         Check (($offers -contains "$($clip.Name)=Trim") -and ($mismatched.Count -eq 0) -and ($offers.Count -eq $undos) -and ($settings -eq 0)) "each card offers Edit for its still or Trim for its clip, beside Undo, and none offers Settings, which is not built (G16): $($offers -join ' | '); $undos Undo"
     }
