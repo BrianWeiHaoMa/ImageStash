@@ -53,7 +53,8 @@ internal static class SearchBoxQuery
 
     private static (int Start, int End) KeepSelection(string before, string after, int start, int end, bool positioned)
     {
-        if (!positioned && start == end && end == before.Length)
+        // A caret the person never placed, or one in an empty box, goes after the words a chip added, ready for more typing.
+        if (!positioned || before.Length == 0)
         {
             return (after.Length, after.Length);
         }
