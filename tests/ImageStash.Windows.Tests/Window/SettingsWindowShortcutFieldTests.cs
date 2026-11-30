@@ -77,6 +77,8 @@ public sealed class SettingsWindowShortcutFieldTests
                 Assert.AreEqual("Ctrl+Shift+F9 is already used by another app. Press a different combination.", TrayDesktop.Get(() => WarningUnder(window, SettingsPage.TakeScreenshotTitle)),
                     "a combination another app holds is refused and said so (Done when 5)");
 
+                TestHotKeys.Tap(VkEscape);
+                await ShownWindow.Eventually(() => TrayDesktop.Get(() => !window.Page.ShortcutField(SettingsPage.TakeScreenshotTitle)!.IsRecording));
                 await Record(window, SettingsPage.RecordClipTitle);
                 TestHotKeys.PressReleasingModifiersFirst(held);
                 await ShownWindow.Eventually(() => TrayDesktop.Get(() => WarningUnder(window, SettingsPage.RecordClipTitle))?.Contains("F9") == true);
@@ -90,6 +92,8 @@ public sealed class SettingsWindowShortcutFieldTests
             using (var holder = OtherProgramHoldingAHotKey.Start(heldWithoutShift))
             {
                 Assert.IsNotNull(holder, "Ctrl+F9 free for the check's holder");
+                TestHotKeys.Tap(VkEscape);
+                await ShownWindow.Eventually(() => TrayDesktop.Get(() => !window.Page.ShortcutField(SettingsPage.RecordClipTitle)!.IsRecording));
                 await Record(window, SettingsPage.StashClipboardImageTitle);
                 TestHotKeys.Tap(VkShift);
                 TestHotKeys.Press(heldWithoutShift);
@@ -125,6 +129,8 @@ public sealed class SettingsWindowShortcutFieldTests
                 Assert.AreEqual(open, TrayDesktop.Get(() => settings.Shortcuts.ShortcutOf(ShortcutAct.Open)));
             }
 
+            TestHotKeys.Tap(VkEscape);
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() => !window.Page.ShortcutField(SettingsPage.OpenTitle)!.IsRecording));
             await Record(window, SettingsPage.TakeScreenshotTitle);
             TestHotKeys.Press(free);
             await ShownWindow.Eventually(() => TrayDesktop.Get(() => WarningUnder(window, SettingsPage.TakeScreenshotTitle)) is null);

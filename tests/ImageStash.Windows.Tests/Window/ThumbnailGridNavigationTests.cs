@@ -176,9 +176,13 @@ public sealed partial class ThumbnailGridTests
 
             shown.OpenPreview(middle);
             Assert.IsTrue(shown.Preview.IsOpen);
-            Tap(shown.PreviewPicture, Key.PageDown);
             Tap(shown.PreviewPicture, Key.Home);
+            Tap(shown.PreviewPicture, Key.End);
             Assert.AreEqual(middle.Id, shown.Listing.Focused);
+            Tap(shown.PreviewPicture, Key.PageDown);
+            Assert.AreEqual(shown.Listing.Items[2].Id, shown.Listing.Focused, "PageDown steps the preview on (G19)");
+            Tap(shown.PreviewPicture, Key.PageUp);
+            Assert.AreEqual(middle.Id, shown.Listing.Focused, "PageUp steps the preview back (G19)");
             Tap(shown.PreviewPicture, Key.Right);
             Assert.AreEqual(shown.Listing.Items[2].Id, shown.Listing.Focused, "the preview still steps on Right");
         });

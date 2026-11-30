@@ -15,7 +15,9 @@ public sealed partial class StashWindowPathTests
     public async Task ScopeKeysKeepTheSearchTheLitScopesKeyClearsItEachSelectsTheFirstPictureAndKeepsFocus(bool pinned)
     {
         using var shown = ShownWindow.Open();
-        var items = await shown.OpenStash(shown.Picture("cat recent.png"), shown.Picture("cat favorite.png"), shown.Picture("cat all.png"));
+        var clock = new StoppedClock();
+        clock.Advance(TimeSpan.FromHours(-3));
+        var items = await shown.OpenStash(clock, shown.Picture("cat recent.png"), shown.Picture("cat favorite.png"), shown.Picture("cat all.png"));
         var store = shown.Listing.Store!;
         // Two uses an hour apart make the first picture hot as well as recent (G4).
         await store.RecordUses([items[0]], DateTimeOffset.UtcNow.AddHours(-2));
@@ -270,6 +272,7 @@ public sealed partial class StashWindowPathTests
                 order.Add("Settings");
                 asked.TrySetResult();
             };
+            shown.Window.Hide();
             shown.Window.SummonFromShortcut(new ForegroundReading(false, relay), new SummonAnchor(null));
         });
         if (fromPreview)

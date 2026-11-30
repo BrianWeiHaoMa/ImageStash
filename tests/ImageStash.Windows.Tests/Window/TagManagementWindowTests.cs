@@ -88,6 +88,11 @@ public sealed class TagManagementWindowTests
         }
         else
         {
+            if (origin == "preview picker")
+            {
+                TrayDesktop.Run(shown.PreviewTags.Field.CloseList);
+            }
+
             Button? undo = null;
             await Eventually(() => TrayDesktop.Get(() =>
             {
@@ -141,11 +146,13 @@ public sealed class TagManagementWindowTests
 
         await shown.Tag([third], "beta");
 
-        await Eventually(() => TrayDesktop.Get(() => field.Picker.Entries.FirstOrDefault()?.Tag == "beta"));
+        await Eventually(() => TrayDesktop.Get(() => field.Picker.Entries.SingleOrDefault(e => e.Tag == "beta")?.Count == 2));
         TrayDesktop.Run(() =>
         {
             Assert.IsTrue(field.Picker.IsOpen);
-            Assert.IsFalse(entry.ContextMenu!.IsOpen);
+            Assert.IsTrue(entry.ContextMenu!.IsOpen, "in-place count updates keep the open tag menu open");
+            entry.ContextMenu.Close();
+            Assert.IsFalse(entry.ContextMenu.IsOpen);
             Assert.AreSame(Entry(field.Picker, "alpha"), shown.Focused);
             shown.SendKey(Key.Enter);
         });

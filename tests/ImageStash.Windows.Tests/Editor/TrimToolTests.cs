@@ -182,8 +182,11 @@ public sealed class TrimToolTests
             editor.Choose("Trim");
             editor.DragOnStrip(editor.Edge(0), editor.Edge(1));
             Assert.AreEqual(new FrameRange(2, 2), ((TextLayer)editor.Session!.Layers.Layers[0]).Range, "a trim moved later does not move it (G22)");
-            Assert.IsTrue(editor.Session.Playing);
+            Assert.IsFalse(editor.Session.Playing, "dragging a Trim handle pauses on that frame");
             editor.Canvas.Focus();
+            ShownWindow.Press(editor.Canvas, Key.Space);
+            ShownWindow.Release(editor.Canvas, Key.Space);
+            Assert.IsTrue(editor.Session.Playing, "Space plays under Trim (G25)");
             ShownWindow.Press(editor.Canvas, Key.Space);
             ShownWindow.Release(editor.Canvas, Key.Space);
             Assert.IsFalse(editor.Session.Playing, "Space pauses under Trim (G25)");

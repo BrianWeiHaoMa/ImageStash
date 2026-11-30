@@ -93,7 +93,7 @@ public sealed class WindowsTrayTests
         Assert.IsInstanceOfType<NativeMenuItemSeparator>(raw[5], "separator after Stash clipboard image");
         Assert.IsInstanceOfType<NativeMenuItemSeparator>(raw[8], "separator before Quit ImageStash");
 
-        var items = raw.OfType<NativeMenuItem>().ToList();
+        var items = raw.OfType<NativeMenuItem>().Where(i => i is not NativeMenuItemSeparator).ToList();
         CollectionAssert.AreEqual(
             new[] { "Open ImageStash", "Take a screenshot", "Record a clip", "Stash clipboard image", "Pause shortcuts", "Settings", "Quit ImageStash" },
             items.Select(i => i.Header).ToList());
@@ -174,7 +174,7 @@ public sealed class WindowsTrayTests
             menu.Show(shortcuts);
             shortcuts.Start();
 
-            var items = tray.Icon!.Menu!.Items.OfType<NativeMenuItem>().ToList();
+            var items = tray.Icon!.Menu!.Items.OfType<NativeMenuItem>().Where(i => i is not NativeMenuItemSeparator).ToList();
             Assert.AreEqual("Take a screenshot (shortcut unavailable)", items[1].Header, "said unavailable at the menu's next opening (G33)");
             Assert.AreEqual(screenshot.Gesture, items[1].Gesture, "beside its shortcut, still shown (G34)");
             Assert.AreEqual("Open ImageStash", items[0].Header, "a shortcut that works is not marked");

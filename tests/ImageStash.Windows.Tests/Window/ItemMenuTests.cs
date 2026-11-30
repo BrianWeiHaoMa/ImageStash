@@ -26,8 +26,12 @@ public sealed class ItemMenuTests
         using var shown = ShownWindow.Open(dialogs: dialogs);
         var items = await shown.OpenStash(shown.Picture("menu one.png"), shown.Picture("menu two.png"), shown.Picture("menu three.png"));
         var previewed = items[1];
-        TrayDesktop.Run(() => shown.OpenPreview(previewed));
-        TrayDesktop.Run(() => shown.Listing.Select(items.Select(item => item.Id), items[0].Id));
+        TrayDesktop.Run(() =>
+        {
+            shown.Window.SummonPinned();
+            shown.OpenPreview(previewed);
+            shown.Listing.Select(items.Select(item => item.Id), items[0].Id);
+        });
 
         var labels = TrayDesktop.Get(shown.ClickMore);
 
@@ -138,7 +142,7 @@ public sealed class ItemMenuTests
         });
         TrayDesktop.Run(() => Assert.AreEqual("Delete", (shown.Focused as MenuItem)?.Header as string, "Down goes through the menu's entries, past its separators"));
         TrayDesktop.Run(() => shown.SendKey(Key.Enter));
-        await ShownWindow.Eventually(() => TrayDesktop.Get(() => !shown.Preview.IsOpen && shown.Notices.Shown.Any(notice => notice.Text == "Deleted “menu keys one”.")));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Preview.Item?.Id == items[1].Id && shown.Notices.Shown.Any(notice => notice.Text == "Deleted “menu keys one”.")));
 
         Assert.IsEmpty(target.Pasted, "Enter chose the entry and handed nothing off (G7, G8)");
         Assert.AreEqual(0L, shown.Uses());
@@ -162,7 +166,11 @@ public sealed class ItemMenuTests
         using var shown = ShownWindow.Open(target: target);
         var items = await shown.OpenStash(shown.Picture("menu held one.png"), shown.Picture("menu held two.png"));
         TrayDesktop.Run(() => shown.Window.PasteTarget.FromPress(new ForegroundReading(false, PresetTarget.App("Relay"))));
-        TrayDesktop.Run(() => shown.RightClick(items[0].Id));
+        TrayDesktop.Run(() =>
+        {
+            shown.Listing.Select([items[0].Id], items[0].Id);
+            shown.RightClick(items[0].Id);
+        });
 
         TrayDesktop.Run(() =>
         {

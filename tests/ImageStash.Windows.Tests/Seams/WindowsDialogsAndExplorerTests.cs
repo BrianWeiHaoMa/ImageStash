@@ -29,7 +29,7 @@ public sealed class WindowsDialogsAndExplorerTests
 
         Assert.HasCount(2, types);
         Assert.AreEqual("Pictures (GIF, PNG, JPG, WebP)", types[0].Name);
-        CollectionAssert.AreEqual(new[] { "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp" }, types[0].Patterns!.ToList());
+        CollectionAssert.AreEqual(new[] { "*.png", "*.jpg", "*.jpeg", "*.jfif", "*.jpe", "*.pjpeg", "*.gif", "*.webp" }, types[0].Patterns!.ToList());
         Assert.AreEqual("All files", types[1].Name);
         CollectionAssert.AreEqual(new[] { "*.*" }, types[1].Patterns!.ToList());
     }

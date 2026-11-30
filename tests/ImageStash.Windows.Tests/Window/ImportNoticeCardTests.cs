@@ -131,7 +131,7 @@ public sealed class ImportNoticeCardTests
         var added = (await running).First().Item!;
         await Eventually(() => TrayDesktop.Get(() => NoticeCards(shown).Count == 1));
 
-        var (show, focusedBefore) = TrayDesktop.Get(() =>
+        var show = TrayDesktop.Get(() =>
         {
             shown.Window.UpdateLayout();
             WindowMinimum.AssertAt(shown.Window.ClientSize, "the window at its minimum");
@@ -144,7 +144,8 @@ public sealed class ImportNoticeCardTests
             Assert.IsTrue(window.Contains(showBounds) && window.Contains(undoBounds), $"Show and Undo lie whole inside the window: {showBounds}, {undoBounds} in {window}");
             Assert.IsLessThanOrEqualTo(undoBounds.Left, showBounds.Right, "Show beside the Undo, before it");
             Assert.IsTrue(showBounds.Top < undoBounds.Bottom && undoBounds.Top < showBounds.Bottom, "side by side on one row");
-            return (showButton, shown.Focused);
+            Assert.IsFalse(showButton.Focusable, "Show itself takes no focus (G7)");
+            return showButton;
         });
 
         using var pointer = TestMouse.PutBackAfterwards();
@@ -156,7 +157,7 @@ public sealed class ImportNoticeCardTests
             Assert.AreEqual("", shown.Search.Text, "Show clears the search box");
             Assert.AreEqual(Scope.All, shown.Listing.LitChip, "and shows All");
             CollectionAssert.AreEqual(new[] { added.Id }, shown.Listing.Selection.ToList(), "the new picture selected");
-            Assert.AreSame(focusedBefore, shown.Focused, "the click on Show took no focus (G7)");
+            Assert.IsTrue(shown.Grid.IsFocused, "Show moves focus from the search box to the grid so Del, Space, F2 and Ctrl+Z act on what was added (G12, G7)");
         });
     }
 
@@ -293,9 +294,12 @@ public sealed class ImportNoticeCardTests
     private static double Top(Visual text, Visual card) => text.TranslatePoint(default, card)!.Value.Y;
 
     /// <summary>The cards of the notices showing in the stash window.</summary>
-    private static List<Border> NoticeCards(ShownWindow shown) =>
-        shown.Window.GetVisualDescendants().OfType<Border>().Where(border => border.Child is StackPanel row
+    private static List<Border> NoticeCards(ShownWindow shown)
+    {
+        shown.Window.UpdateLayout();
+        return shown.Window.GetVisualDescendants().OfType<Border>().Where(border => border.Child is StackPanel row
             && row.Children.OfType<Button>().Any(button => Avalonia.Automation.AutomationProperties.GetName(button) == "Close")).ToList();
+    }
 
     private static Button UndoButton(Control card) => card.GetVisualDescendants().OfType<Button>().Single(button => Equals(button.Content, "Undo"));
 

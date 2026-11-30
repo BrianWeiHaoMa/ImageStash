@@ -70,8 +70,8 @@ public sealed class PreviewPictureTests
         var hovered = shown.Fixture("animated.gif", "preview hovered.gif");
         var items = await shown.OpenStash(dancing, hovered);
         var (animated, other) = (items.Single(item => item.Name == "preview dancing"), items.Single(item => item.Name == "preview hovered"));
-        TrayDesktop.Run(() => shown.MovePointer(other.Id, 0, 0));
-        await ShownWindow.Eventually(() => ShownWindow.Held(other.FilePath));
+        TestMouse.MoveTo(TrayDesktop.Get(() => shown.TileOnScreen(other.Id)));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Grid.IsPlaying(other)));
 
         TrayDesktop.Run(() => shown.OpenPreview(animated));
         var colors = await ColorsOver(shown, TimeSpan.FromSeconds(1.5));
@@ -84,9 +84,9 @@ public sealed class PreviewPictureTests
         }
 
         Assert.IsGreaterThanOrEqualTo(2, drawn.Count, "and the window draws them, not only decodes them");
-        await ShownWindow.Eventually(() => !ShownWindow.Held(other.FilePath));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => !shown.Grid.IsPlaying(other)));
         await Task.Delay(500);
-        Assert.IsFalse(ShownWindow.Held(other.FilePath), "the hovered tile beneath plays nothing while the preview's animation plays (G6)");
+        TrayDesktop.Run(() => Assert.IsFalse(shown.Grid.IsPlaying(other), "the hovered tile beneath plays nothing while the preview's animation plays (G6)"));
 
         // Paused mid-clip, so that a restart from the first frame could not show one just ahead of the paused one.
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.PreviewPicture.Image is { } image && FrameOf(ColorOf(image)) is >= 15 and <= 30));
@@ -111,8 +111,9 @@ public sealed class PreviewPictureTests
         Assert.IsTrue((resumed - paused + 60) % 60 is >= 1 and <= 15, $"it goes on from the frame after the one it paused on ({paused}), not from the first: {resumed}");
 
         TrayDesktop.Run(() => ShownWindow.Press(shown.PreviewPicture, Key.Escape));
-        await ShownWindow.Eventually(() => ShownWindow.Held(other.FilePath));
-        await ShownWindow.Eventually(() => !ShownWindow.Held(animated.FilePath));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => !shown.Preview.IsOpen));
+        TestMouse.MoveTo(TrayDesktop.Get(() => shown.TileOnScreen(other.Id)));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Grid.IsPlaying(other)));
         TrayDesktop.Run(() => Assert.IsNull(shown.PreviewPicture.Image, "the preview's play stopped and its file closed"));
     }
 

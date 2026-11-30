@@ -103,19 +103,23 @@ public sealed class StashClipboardImageTests
         var act = Act(shown, new StoppedClock());
         var listed = shown.Picture("stash files only.png");
 
+        const string noImage = "Can't stash clipboard image: the clipboard holds no image.";
         TestClipboard.Put(TestClipboard.FileList(listed));
         await Stash(act);
+        TrayDesktop.Run(() => Assert.AreEqual(noImage, shown.Notifications.Shown.Single().Text, "files do not count (G13)"));
         TestClipboard.Put(TestClipboard.Text("pasted words"));
         await Stash(act);
+        TrayDesktop.Run(() => Assert.AreEqual(noImage, shown.Notifications.Shown.Single().Text, "words do not count (G13)"));
         TestClipboard.Put(TestClipboard.Text("https://example.com/cat.gif"));
         await Stash(act);
+        TrayDesktop.Run(() => Assert.AreEqual(noImage, shown.Notifications.Shown.Single().Text, "nothing is fetched (G13, N2)"));
         TestClipboard.Put();
         await Stash(act);
 
         TrayDesktop.Run(() => CollectionAssert.AreEqual(
-            Enumerable.Repeat("Can't stash clipboard image: the clipboard holds no image.", 4).ToList(),
+            new[] { noImage },
             shown.Notifications.Shown.Select(notice => notice.Text).ToList(),
-            "files do not count, and nothing is fetched (G13, N2)"));
+            "same-action refusals replace the earlier one (G16)"));
         Assert.IsEmpty(TrayDesktop.Get(() => shown.Listing.Store!.All()).GetAwaiter().GetResult().Value!);
     }
 

@@ -132,6 +132,9 @@ public sealed partial class ThumbnailGrid : Control
     /// <summary>The rows as last laid out, which the arrow keys move through (Listing.MoveFocus).</summary>
     public IReadOnlyList<GridRow> Rows => rows;
 
+    /// <summary>Whether <paramref name="item"/> currently has a playing animation frame in the grid.</summary>
+    internal bool IsPlaying(StashItem item) => playback.Frame(ThumbnailKey.Of(item, size())) is not null;
+
     /// <summary>Set while the preview covers the grid, whose animation is then the one playing, so no tile plays (G6).</summary>
     public bool Covered
     {

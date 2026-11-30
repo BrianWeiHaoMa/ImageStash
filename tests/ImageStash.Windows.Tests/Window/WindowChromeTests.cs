@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using ImageStash.Seams;
 using ImageStash.Store;
 using ImageStash.Window;
@@ -381,7 +382,8 @@ public sealed class WindowChromeTests
             Assert.IsFalse(shown.Window.ShowInTaskbar, "unpinned (G2)");
             Assert.IsTrue(shown.Window.Topmost);
             Assert.AreEqual(WindowDecorations.None, shown.Window.WindowDecorations);
-            Assert.AreEqual("Keep open", ToolTip.GetTip(Pin(shown)));
+            var pin = shown.Window.GetVisualDescendants().OfType<ToggleButton>().Single(control => Avalonia.Automation.AutomationProperties.GetName(control) is "Keep open" or "Unpin");
+            Assert.AreEqual("Keep open", ToolTip.GetTip(pin));
         });
     }
 

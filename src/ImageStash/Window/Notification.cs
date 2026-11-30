@@ -32,6 +32,7 @@ public sealed class Notification
     private readonly Action<Failure> named;
     private readonly NotificationPlaces places;
     private readonly NotificationPlaces.Placed placing;
+    private readonly Func<IReadOnlyList<Display>>? displays;
     private readonly DispatcherTimer sweep;
     private readonly NoticeStack stack;
     private Avalonia.Controls.Window? window;
@@ -42,12 +43,14 @@ public sealed class Notification
     /// Where every notifications window stands, told where the stash window stands; none given, one of its own, which
     /// knows no stash window.
     /// </param>
-    public Notification(Notices notifications, IQuietWindows quietWindows, IScreen screen, Action<Failure> named, Func<Display?>? on = null, NotificationPlaces? places = null)
+    /// <param name="displays">The displays a placing may use; none given, the screen's own. Desktop checks give a display of their own.</param>
+    public Notification(Notices notifications, IQuietWindows quietWindows, IScreen screen, Action<Failure> named, Func<Display?>? on = null, NotificationPlaces? places = null, Func<IReadOnlyList<Display>>? displays = null)
     {
         this.notifications = notifications;
         this.quietWindows = quietWindows;
         this.screen = screen;
         this.named = named;
+        this.displays = displays;
         this.places = places ?? new NotificationPlaces();
         placing = this.places.Track(() => window is { } shown ? Room(shown) : null, on, MoveTo);
         stack = new NoticeStack(notifications, notice => (notice.Card ?? NoticeCard.For)(notice, notifications), quietWindows.AnimationEffectsShown, inWindow: false);
@@ -217,7 +220,7 @@ public sealed class Notification
     {
         stack.View.Measure(Size.Infinity);
         var wanted = stack.View.DesiredSize;
-        return new StackRoom(new Store.WindowSize(wanted.Width, wanted.Height), Summon.DisplaysOf(shown.Screens), quietWindows.TrayIconRectangle());
+        return new StackRoom(new Store.WindowSize(wanted.Width, wanted.Height), displays?.Invoke() ?? Summon.DisplaysOf(shown.Screens), quietWindows.TrayIconRectangle());
     }
 
     /// <summary>Puts the window at <paramref name="place"/>, above the tray icon, on its own display, or clear of the stash window (G16).</summary>

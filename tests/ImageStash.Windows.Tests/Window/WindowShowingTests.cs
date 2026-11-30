@@ -36,6 +36,12 @@ public sealed class WindowShowingTests
         TrayDesktop.Run(shown.Notices.Sweep);
         TrayDesktop.Run(() => Assert.IsTrue(CardSays(shown, notice.Text), "still on screen just short of six seconds shown"));
         clock.Advance(TimeSpan.FromMilliseconds(100));
+        TrayDesktop.Run(() =>
+        {
+            shown.Notices.Sweep();
+            Assert.IsEmpty(shown.Notices.Shown);
+            NoticeMotion.Advance(shown, NoticeMotion.Exit);
+        });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => !CardSays(shown, notice.Text)));
     }
 
@@ -66,6 +72,12 @@ public sealed class WindowShowingTests
             Assert.IsTrue(CardSays(shown, notice.Text), "the notice kept through the unpin");
         });
         clock.Advance(TimeSpan.FromSeconds(2));
+        TrayDesktop.Run(() =>
+        {
+            shown.Notices.Sweep();
+            Assert.IsEmpty(shown.Notices.Shown);
+            NoticeMotion.Advance(shown, NoticeMotion.Exit);
+        });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => !CardSays(shown, notice.Text)));
     }
 

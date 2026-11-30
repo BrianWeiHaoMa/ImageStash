@@ -207,8 +207,9 @@ public sealed class PreviewTests
     public async Task WithATargetEnterPastesThePreviewsItemTheFlyoutHidesClosingThePreviewAndTheNextSummonTypesIntoTheBoxAndPastesWhatThatSelects()
     {
         var target = new PresetTarget { Before = null };
+        var earlier = new StoppedClock();
         using var shown = ShownWindow.Open(target: target);
-        var items = await shown.OpenStash(shown.Picture("preview paste one.png"), shown.Picture("preview paste two.png"));
+        var items = await shown.OpenStash(earlier, shown.Picture("preview paste one.png"), shown.Picture("preview paste two.png"));
         var (one, two) = (items.Single(item => item.Name == "preview paste one"), items.Single(item => item.Name == "preview paste two"));
         TrayDesktop.Run(() =>
         {
@@ -219,7 +220,8 @@ public sealed class PreviewTests
         TrayDesktop.Run(() => shown.OpenPreview(two));
 
         TrayDesktop.Run(() => ShownWindow.Tap(shown.PreviewPicture, Key.Enter));
-        await ShownWindow.Eventually(() => target.Pasted.Count == 1);
+        await ShownWindow.Eventually(() => target.Pasted.Count == 1 && TrayDesktop.Get(() => shown.Handoff.Busy is null));
+        await TrayDesktop.Get(() => shown.Listing.Settle());
         TrayDesktop.Run(() =>
         {
             Assert.IsFalse(shown.Window.IsVisible, "the flyout hid for the paste (G2, G8)");
@@ -266,11 +268,18 @@ public sealed class PreviewTests
         TrayDesktop.Run(() => ShownWindow.Press(shown.PreviewPicture, Key.D, KeyModifiers.Control));
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Preview.Item is { Favorite: true }));
         TrayDesktop.Run(() => ShownWindow.Tap(shown.PreviewPicture, Key.Enter));
-        await ShownWindow.Eventually(() => target.Pasted.Count == 1);
+        await ShownWindow.Eventually(() => target.Pasted.Count == 1 && TrayDesktop.Get(() => shown.Handoff.Busy is null));
+        await TrayDesktop.Get(() => shown.Listing.Settle());
 
         Assert.AreEqual(1, (await shown.Listing.Store!.UseHistory(favorite.Id)).Value!.Count, "handed off once, the item the preview shows");
         Assert.AreEqual(1L, shown.Uses());
 
+        await TrayDesktop.Get(() => shown.Listing.ShowScope(Scope.Favorites));
+        TrayDesktop.Run(() =>
+        {
+            shown.Window.SummonFromTray();
+            shown.OpenPreview(favorite);
+        });
         var listed = new List<int>();
         TrayDesktop.Run(() => shown.Listing.Changed += () => listed.Add(shown.Listing.Items.Count));
         using (shown.HoldStore())
@@ -458,7 +467,7 @@ public sealed class PreviewTests
         TrayDesktop.Run(() => ShownWindow.Press(shown.PreviewPicture, Key.D, KeyModifiers.Control));
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => !shown.Preview.IsOpen));
 
-        TrayDesktop.Run(() => Assert.IsTrue(shown.Notices.Shown.Any(notice => notice.Text.Contains("preview gone") && notice.Text.EndsWith("it is no longer in the stash")),
+        TrayDesktop.Run(() => Assert.IsTrue(shown.Notices.Shown.Any(notice => notice.Text.Contains("preview gone") && notice.Text.EndsWith("is no longer in the stash.")),
             string.Join(" | ", shown.Notices.Shown.Select(notice => notice.Text))));
         await shown.Listing.Store!.UndoDelete(deleted.Select(outcome => outcome.Value!).ToList());
         Assert.IsEmpty(RecycleBinEntries.Of(items[0].FilePath), "the check leaves nothing in the bin");
@@ -536,7 +545,7 @@ public sealed class PreviewTests
         var previewed = items.Single();
         TransferredStash.CloseNotices(shown);
         TrayDesktop.Run(() => shown.OpenPreview(previewed));
-        await ShownWindow.Eventually(() => ShownWindow.Held(previewed.FilePath));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.PreviewPicture.Image is not null));
         var folder = TrayDesktop.Get(() => shown.Listing.Store!.Folder.Root);
         // The imported item 1 is another picture: the preview must show neither it nor the replaced one (G19).
         var blue = new SKColor(0x20, 0x30, 0xD0);

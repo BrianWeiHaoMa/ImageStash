@@ -340,7 +340,7 @@ try {
             Write-Host "skipped: the stash is the user's and empty, so no item is selected and the footer shows no paste hints"
         }
         else {
-            Check ($footer -eq "Enter $dot Paste into Windows PowerShell | Ctrl+C $dot Copy") "the footer names the app it came from (G8, In use): '$footer'"
+            Check ($footer -eq "Enter $dot Paste into $($target.AppName) | Ctrl+C $dot Copy") "the footer names the app it came from (G8, In use): '$footer'"
         }
     }
 
@@ -438,11 +438,19 @@ try {
     Check ((Lines $holderLog | Select-Object -First 1) -eq 'registered') "another program registered Ctrl+Alt+Space first: $(Lines $holderLog | Select-Object -First 1)"
     # As Windows starts it at sign-in, from a hidden window, so the tray click below is timed from nothing showing (G3, G1).
     $restarted = Start-Process -FilePath $Exe -ArgumentList ([StashWindows]::SignInArgument) -PassThru
-    # G33, G16: the taken shortcut is said at once in a notification above the tray, which then goes after its six
-    # seconds, so the checks below start from nothing of ImageStash showing.
+    # G33, G16: the taken shortcut is said at once in a notification above the tray. It names a problem, so it stays past
+    # its six seconds until its Close, which the check clicks so the checks below start from nothing of ImageStash showing.
     $takenOpen = 'Ctrl+Alt+Space is used by another app, so Open ImageStash has no shortcut.'
     Check (WaitFor { [PasteDesk]::Titled($restarted.Id, $takenOpen) -ne [IntPtr]::Zero } 5000) "a notification above the tray said '$takenOpen' at the start (G33, G16)"
-    Check (WaitFor { [StashWindows]::Showing($restarted.Id) -eq '' } 12000) "the notification gone after its six seconds, nothing else of ImageStash showing at a start at sign-in (G16, G3): '$([StashWindows]::Showing($restarted.Id))'"
+    Start-Sleep -Seconds 7
+    $taken = [PasteDesk]::Titled($restarted.Id, $takenOpen)
+    Check ($taken -ne [IntPtr]::Zero) 'the notification, naming a problem, stays past its six seconds (G16, G35)'
+    if ($taken -ne [IntPtr]::Zero) {
+        $closeName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Close')
+        $close = [Windows.Automation.AutomationElement]::FromHandle($taken).FindFirst([Windows.Automation.TreeScope]::Descendants, $closeName)
+        if ($close) { $close.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+    }
+    Check (WaitFor { [StashWindows]::Showing($restarted.Id) -eq '' } 5000) "its Close took the notification away, nothing else of ImageStash showing at a start at sign-in (G16, G3): '$([StashWindows]::Showing($restarted.Id))'"
     Start-Sleep -Seconds 3
     $showing = [StashWindows]::Showing($restarted.Id)
     Check (-not $restarted.HasExited) "ImageStash started after it and keeps running, showing '$showing'"

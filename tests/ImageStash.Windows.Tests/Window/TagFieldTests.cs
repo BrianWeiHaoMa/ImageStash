@@ -65,7 +65,7 @@ public sealed class TagFieldTests
         {
             CollectionAssert.AreEqual(new[] { "reaction", "Scream" }, shown.TagField.Field.Suggestions.ToList(),
                 "existing tags containing the word, the one starting with it first; never the name red (G17, N6)");
-            Assert.IsTrue(shown.TagField.GetVisualDescendants().OfType<Button>().Any(button => button.Content as string == "reaction" && button.IsEffectivelyVisible), "drawn inside the window");
+            Assert.IsTrue(shown.TagField.GetVisualDescendants().OfType<Button>().Any(button => AutomationProperties.GetName(button) == "reaction" && button.IsEffectivelyVisible), "drawn inside the window");
             shown.TagBox.Text = "#Dog cat";
             ShownWindow.Tap(shown.TagBox, Key.Enter);
             Assert.IsTrue(shown.TagField.IsVisible, "Enter leaves the field open for the next tag (G17)");
@@ -134,7 +134,7 @@ public sealed class TagFieldTests
             ShownWindow.Type(shown.TagBox, "scr");
         });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.TagField.Field.Suggestions.SequenceEqual(["Scream"])));
-        TrayDesktop.Run(() => shown.TagField.GetVisualDescendants().OfType<Button>().Single(button => button.Content as string == "Scream").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+        TrayDesktop.Run(() => shown.TagField.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Scream").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
         await ShownWindow.Eventually(() => shown.TagsOf(items[1].Id).Count == 3);
 
         CollectionAssert.AreEqual(new[] { "funny", "reaction", "Scream" }, shown.TagsOf(items[1].Id));
@@ -538,11 +538,13 @@ public sealed class TagFieldTests
         var removable = TrayDesktop.Get(() => shown.Submenu("Remove tag"));
         TrayDesktop.Run(() => shown.ClickSubmenuEntry("Remove tag", "x"));
         await ShownWindow.Eventually(() => shown.TagsOf(items[0].Id).SequenceEqual(["y"]));
-        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Submenu("Remove tag").SequenceEqual(["y"])));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() =>
+            shown.Submenu("Remove tag").SequenceEqual(["y", "x"])
+            && !shown.MenuEntry("Remove tag").Items.OfType<MenuItem>().Single(item => AutomationProperties.GetName(item) == "x").IsChecked));
         TrayDesktop.Run(shown.CloseMenu);
 
         CollectionAssert.AreEqual(new[] { "Copy 2 items", "Add to Favorites", "Add tags…", "Add tag", "Remove tag", "Delete 2 items" }, labels);
-        CollectionAssert.AreEqual(new[] { "x", "y" }, removable, "every tag either carries, not only those both carry (G17)");
+        CollectionAssert.AreEqual(new[] { "y", "x" }, removable, "every tag either carries, commonest first, not only those both carry (G17)");
 
         await shown.Tag([items[0]], "x");
         await OpenField(shown, items[0].Id);
@@ -846,7 +848,7 @@ public sealed class TagFieldTests
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.TagField.Field.Tags.Count == 40));
         TrayDesktop.Run(() => ShownWindow.Type(shown.TagBox, "label"));
         await ShownWindow.Eventually(() => TrayDesktop.Get(() =>
-            shown.TagField.GetVisualDescendants().OfType<Button>().FirstOrDefault(button => button.Content as string == "labelless") is { } suggestion
+            shown.TagField.GetVisualDescendants().OfType<Button>().FirstOrDefault(button => AutomationProperties.GetName(button) == "labelless") is { } suggestion
             && InView(shown, suggestion) && InView(shown, shown.TagBox)));
 
         TrayDesktop.Run(() =>

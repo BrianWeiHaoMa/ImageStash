@@ -400,7 +400,7 @@ public sealed class EditorCanvasTests
             Assert.IsGreaterThan(size * 3 / 2, Text(editor).FontSize, "the corner grew the text by half again or more (G21)");
             var at = RotateHandle(editor);
             var canvas = editor.Canvas.Bounds;
-            Assert.IsTrue(at.X >= 8 && at.Y >= 8 && at.X <= canvas.Width - 8 && at.Y <= canvas.Height - 8, $"the grown text's round handle at {at} lies inside the {canvas.Size} canvas, where it can be pressed (G21)");
+            Assert.IsTrue(at.X >= 8 - 1e-4 && at.Y >= 8 - 1e-4 && at.X <= canvas.Width - 8 + 1e-4 && at.Y <= canvas.Height - 8 + 1e-4, $"the grown text's round handle at {at} lies inside the {canvas.Size} canvas, where it can be pressed (G21)");
             editor.Drag(at, Centre(editor) + new Vector(80, 0));
             Assert.AreEqual(90, Text(editor).Rotation, 1, "and turns the text");
         });

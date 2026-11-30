@@ -97,9 +97,7 @@ public sealed class CaptureCardTests
                     asked.Add(opening.Item.Id);
                 }
             };
-            capture.Raise(item, CaptureKind.Screenshot, onClipboard: false, lengthMs: null);
-            var notice = notifications.Shown.Single();
-            var window = new Avalonia.Controls.Window { Width = 460, Height = 220, ShowActivated = false, Position = new PixelPoint(-8000, 300), Content = notice.Card!(notice, notifications) };
+            var window = new Avalonia.Controls.Window { Width = 460, Height = 220, ShowActivated = false, Position = new PixelPoint(-8000, 300) };
             window.Show();
             return window;
         });
@@ -111,16 +109,38 @@ public sealed class CaptureCardTests
                 on.RaiseEvent(new PointerPressedEventArgs(on, new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, true), host, new Point(2, 2), 0, new PointerPointProperties(modifier, update), KeyModifiers.None, 1));
             }
 
+            CaptureCard RaiseCard()
+            {
+                capture.Raise(item, CaptureKind.Screenshot, onClipboard: false, lengthMs: null);
+                var notice = notifications.Shown.Single();
+                var card = (CaptureCard)notice.Card!(notice, notifications);
+                host.Content = card;
+                host.UpdateLayout();
+                return card;
+            }
+
             TrayDesktop.Run(() =>
             {
-                var card = (CaptureCard)host.Content!;
+                // A press on a card's blank area, picture, or words asks for its item and dismisses the card; once
+                // dismissed, it takes no further presses while fading (G16).
+                var card = RaiseCard();
                 Pressed(card);
                 CollectionAssert.AreEqual(new[] { item.Id }, asked, "on its blank area (G16)");
                 Assert.IsEmpty(notifications.Shown, "and the card goes at the press (G16)");
                 Pressed(card.GetVisualDescendants().OfType<Image>().Single());
+                Assert.HasCount(1, asked, "once dismissed, the card takes no press while fading (G16)");
+
+                card = RaiseCard();
+                Pressed(card.GetVisualDescendants().OfType<Image>().Single());
                 Assert.HasCount(2, asked, "on its picture");
+                Assert.IsEmpty(notifications.Shown, "and the card goes at the press (G16)");
+
+                card = RaiseCard();
                 Pressed(card.GetVisualDescendants().OfType<TextBlock>().First(text => text.Text == card.Words.Title));
                 Assert.HasCount(3, asked, "on its words");
+                Assert.IsEmpty(notifications.Shown, "and the card goes at the press (G16)");
+
+                card = RaiseCard();
                 Pressed(card, MouseButton.Right);
                 Assert.HasCount(3, asked, "only the left button asks");
                 Pressed(NameButton(card));
@@ -220,6 +240,7 @@ public sealed class CaptureCardTests
         {
             Assert.IsEmpty(desk.Notifications.Shown);
             desk.Shown.Editing.Cancel();
+            window.UpdateLayout();
             // G8: “The stash window shown again at the end of a capture (G3) keeps the paste target it had, and so does the stash window a click on a notification opens (G16)”.
             Assert.AreEqual(chat, window.PasteTarget.Current, "the chat remains the target after Cancel (G8)");
             CollectionAssert.AreEqual(pasteHints, desk.Shown.FooterHints(), "the footer names the chat's app after Cancel (G8)");
@@ -336,7 +357,7 @@ public sealed class CaptureCardTests
         Type("zz");
         await Eventually(() => TrayDesktop.Get(() => NameBox(card).Text) == "zz");
         TestHotKeys.Tap(Esc);
-        await Eventually(() => FrontWindow.GetForegroundWindow() == desk.Chat.Window);
+        await Eventually(() => FrontWindow.GetForegroundWindow() == desk.Chat.Window && TrayDesktop.Get(() => !card.Field.IsEditing));
         TrayDesktop.Run(() => Assert.AreEqual("stash kept", card.Field.Shown, "the recorded name (G19)"));
         desk.ChatKeepsTheKeystrokes("after Esc");
 
@@ -363,13 +384,14 @@ public sealed class CaptureCardTests
         TestMouse.MoveTo(TestMouse.Away);
         Thread.Sleep(300);
 
-        TrayDesktop.Run(() => desk.Clock.Advance(TimeSpan.FromSeconds(7)));
+        var lasting = TrayDesktop.Get(() => Notices.LastingFor(desk.Notifications.Shown.Single().Words));
+        TrayDesktop.Run(() => desk.Clock.Advance(lasting + TimeSpan.FromSeconds(1)));
         Thread.Sleep(600);
-        TrayDesktop.Run(() => Assert.HasCount(1, desk.Notifications.Shown, "held past its six seconds while its field has focus (G16)"));
+        TrayDesktop.Run(() => Assert.HasCount(1, desk.Notifications.Shown, "held past its time while its field has focus (G16)"));
 
         TestHotKeys.Tap(Esc);
-        await Eventually(() => FrontWindow.GetForegroundWindow() == desk.Chat.Window);
-        TrayDesktop.Run(() => desk.Clock.Advance(TimeSpan.FromSeconds(5.5)));
+        await Eventually(() => FrontWindow.GetForegroundWindow() == desk.Chat.Window && TrayDesktop.Get(() => !card.Field.IsEditing));
+        TrayDesktop.Run(() => desk.Clock.Advance(lasting - TimeSpan.FromSeconds(0.5)));
         Thread.Sleep(600);
         TrayDesktop.Run(() => Assert.HasCount(1, desk.Notifications.Shown, "its clock stopped while the field had focus"));
         TrayDesktop.Run(() => desk.Clock.Advance(TimeSpan.FromSeconds(1)));

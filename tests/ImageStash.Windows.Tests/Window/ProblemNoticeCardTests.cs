@@ -87,9 +87,12 @@ public sealed class ProblemNoticeCardTests
     }
 
     /// <summary>The cards of the notices showing in the stash window.</summary>
-    private static List<Border> NoticeCards(ShownWindow shown) =>
-        shown.Window.GetVisualDescendants().OfType<Border>().Where(border => border.Child is StackPanel row
+    private static List<Border> NoticeCards(ShownWindow shown)
+    {
+        shown.Window.UpdateLayout();
+        return shown.Window.GetVisualDescendants().OfType<Border>().Where(border => border.Child is StackPanel row
             && row.Children.OfType<Button>().Any(button => Avalonia.Automation.AutomationProperties.GetName(button) == "Close")).ToList();
+    }
 
     private static Button UndoButton(Control card) => card.GetVisualDescendants().OfType<Button>().Single(button => Equals(button.Content, "Undo"));
 }

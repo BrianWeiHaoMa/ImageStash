@@ -298,9 +298,10 @@ public sealed class NameFieldTests
         using var shown = ShownWindow.Open(dialogs: dialogs);
         var items = await shown.OpenStash(shown.Picture("dog.png"), shown.Picture("cat.png"));
         var cat = items[1];
+        TrayDesktop.Run(() => shown.OpenPreview(cat));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Preview.Facts.Count > 0));
         TrayDesktop.Run(() =>
         {
-            shown.OpenPreview(cat);
             ShownWindow.Press(shown.PreviewPicture, Key.F2);
             ShownWindow.Type(shown.NameBox, "dog");
             ShownWindow.Tap(shown.NameBox, Key.Enter);
@@ -362,6 +363,7 @@ public sealed class NameFieldTests
             TrayDesktop.Run(() =>
             {
                 ShownWindow.Tap(shown.NameBox, Key.Enter);
+                shown.Window.UpdateLayout();
                 Assert.AreEqual("cat", shown.NameField.Shown, "the name as it was until the store answers (G28)");
                 Assert.Contains("Renaming “cat”…", Busy(shown), "the busy state names the rename while the held file is retried (G35)");
             });

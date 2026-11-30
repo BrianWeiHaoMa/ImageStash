@@ -104,7 +104,9 @@ function StartTarget([string] $log, [string] $expectedFile = '') {
         $null = WaitFor { (Lines $log | Where-Object { $_ -like 'ready *' }).Count -gt 0 } 60000
         $ready = @(Lines $log | Where-Object { $_ -like 'ready *' })
         if ($ready.Count -eq 0) { throw 'the target window did not start' }
-        $target = @{ Process = $process; Window = [IntPtr][int64]$ready[0].Substring(6); Log = $log }
+        # The name a paste target goes by is its exe's file description, which differs between Windows builds (G8).
+        $appName = $process.MainModule.FileVersionInfo.FileDescription
+        $target = @{ Process = $process; Window = [IntPtr][int64]$ready[0].Substring(6); Log = $log; AppName = $appName }
         $target
     }
     finally {
