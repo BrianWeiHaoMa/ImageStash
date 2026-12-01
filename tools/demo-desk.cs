@@ -330,14 +330,14 @@ namespace ImageStashDemo
 
         public StageRecorder(string folder, int left, int top, int width, int height, double scale, int fps)
         {
-            this.folder = folder;
+            this.folder = Path.GetFullPath(folder);
             this.stageLeft = left;
             this.stageTop = top;
             this.stageWidth = width;
             this.stageHeight = height;
             this.scale = scale;
             this.intervalMs = Math.Max(40, (int)Math.Round(1000.0 / Math.Max(4, fps)));
-            Directory.CreateDirectory(folder);
+            Directory.CreateDirectory(this.folder);
         }
 
         public void Start()
@@ -350,6 +350,14 @@ namespace ImageStashDemo
             worker.Start();
         }
 
+        private void ThrowIfFaultedLocked()
+        {
+            if (workerError != null)
+            {
+                throw new InvalidOperationException("Capture worker failed: " + workerError.Message, workerError);
+            }
+        }
+
         private long VirtualMsLocked()
         {
             long now = paused ? pausedAtMs : wall.ElapsedMilliseconds;
@@ -360,6 +368,7 @@ namespace ImageStashDemo
         {
             lock (gate)
             {
+                ThrowIfFaultedLocked();
                 if (paused)
                 {
                     totalPausedMs += wall.ElapsedMilliseconds - pausedAtMs;
@@ -381,6 +390,7 @@ namespace ImageStashDemo
                 {
                     Monitor.Wait(gate, 100);
                 }
+                ThrowIfFaultedLocked();
             }
         }
 
@@ -388,6 +398,7 @@ namespace ImageStashDemo
         {
             lock (gate)
             {
+                ThrowIfFaultedLocked();
                 currentBeat = beat ?? "";
                 currentKeys = keys ?? new string[0];
                 currentLabel = label ?? "";
@@ -398,13 +409,18 @@ namespace ImageStashDemo
 
         public void SetCompressIdle(bool compressIdle)
         {
-            lock (gate) { currentCompressIdle = compressIdle; }
+            lock (gate)
+            {
+                ThrowIfFaultedLocked();
+                currentCompressIdle = compressIdle;
+            }
         }
 
         public void SetRecordingRect(int left, int top, int width, int height, bool active)
         {
             lock (gate)
             {
+                ThrowIfFaultedLocked();
                 currentRecRect = new[] { left - stageLeft, top - stageTop, width, height };
                 recTimerActive = active;
                 if (active)
@@ -418,6 +434,7 @@ namespace ImageStashDemo
         {
             lock (gate)
             {
+                ThrowIfFaultedLocked();
                 currentRecRect = null;
                 recTimerActive = false;
             }
@@ -427,6 +444,7 @@ namespace ImageStashDemo
         {
             lock (gate)
             {
+                ThrowIfFaultedLocked();
                 clicks.Add(new ClickMeta
                 {
                     Tms = VirtualMsLocked(),
@@ -441,6 +459,7 @@ namespace ImageStashDemo
         {
             lock (gate)
             {
+                ThrowIfFaultedLocked();
                 if (frames.Count > 0)
                 {
                     frames[frames.Count - 1].HoldMs = Math.Max(frames[frames.Count - 1].HoldMs, holdMs);
@@ -634,6 +653,7 @@ namespace ImageStashDemo
                 else if (ch == '\n') sb.Append("\\n");
                 else if (ch == '\r') sb.Append("\\r");
                 else if (ch == '\t') sb.Append("\\t");
+                else if (ch < 0x20) sb.AppendFormat(CultureInfo.InvariantCulture, "\\u{0:X4}", (int)ch);
                 else sb.Append(ch);
             }
             sb.Append('"');
@@ -645,7 +665,7 @@ namespace ImageStashDemo
             stopping = true;
             if (worker != null && worker.IsAlive)
             {
-                worker.Join(2000);
+                worker.Join(5000);
             }
         }
     }

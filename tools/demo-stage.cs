@@ -59,6 +59,29 @@ namespace ImageStashDemo
 
             Application.Run(form);
         }
+
+        internal static void WriteFileAtomic(string path, string content)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            string tmp = path + ".tmp." + Guid.NewGuid().ToString("N");
+            try
+            {
+                File.WriteAllText(tmp, content);
+                if (File.Exists(path))
+                {
+                    File.Replace(tmp, path, null);
+                }
+                else
+                {
+                    File.Move(tmp, path);
+                }
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); }
+                catch { }
+            }
+        }
     }
 
     internal sealed class BackdropForm : Form
@@ -416,10 +439,18 @@ namespace ImageStashDemo
                     var files = Clipboard.GetFileDropList();
                     if (files != null && files.Count > 0 && File.Exists(files[0]))
                     {
-                        // Copy bytes into memory so WinForms never locks ImageStash's stash file on disk.
-                        byte[] bytes = File.ReadAllBytes(files[0]);
-                        ownedStream = new MemoryStream(bytes);
-                        loaded = Image.FromStream(ownedStream);
+                        try
+                        {
+                            // Copy bytes into memory so WinForms never locks ImageStash's stash file on disk.
+                            byte[] bytes = File.ReadAllBytes(files[0]);
+                            ownedStream = new MemoryStream(bytes);
+                            loaded = Image.FromStream(ownedStream);
+                        }
+                        catch
+                        {
+                            if (ownedStream != null) { ownedStream.Dispose(); ownedStream = null; }
+                            loaded = null;
+                        }
                     }
                 }
                 if (loaded == null && Clipboard.ContainsImage())
@@ -455,8 +486,7 @@ namespace ImageStashDemo
             pastedCard.Refresh();
             if (!string.IsNullOrEmpty(markerFile))
             {
-                try { File.WriteAllText(markerFile, pasteCount.ToString(CultureInfo.InvariantCulture)); }
-                catch { }
+                StageApp.WriteFileAtomic(markerFile, pasteCount.ToString(CultureInfo.InvariantCulture));
             }
         }
 
@@ -557,8 +587,7 @@ namespace ImageStashDemo
                         "{0},{1},{2},{3}|{4},{5},{6},{7}",
                         p0.X, p0.Y, p0.X + photoBox.Width, p0.Y + photoBox.Height,
                         c0.X, c0.Y, c0.X + clipPanel.Width, c0.Y + clipPanel.Height);
-                    try { File.WriteAllText(rectsFile, line); }
-                    catch { }
+                    StageApp.WriteFileAtomic(rectsFile, line);
                 };
             }
         }

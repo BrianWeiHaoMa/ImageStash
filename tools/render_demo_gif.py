@@ -105,6 +105,15 @@ def _parse_tuple(raw: object, length: int, name: str) -> Optional[tuple[float, .
     return tuple(_num(v, f"{name}[{i}]") for i, v in enumerate(raw))
 
 
+def _bool_field(entry: dict, key: str, default: bool, name: str) -> bool:
+    raw = entry.get(key)
+    if raw is None:
+        return default
+    if not isinstance(raw, bool):
+        raise ValueError(f"{name} must be a boolean")
+    return raw
+
+
 def _parse_frame(entry: object, idx: int, input_dir: Path, base_resolved: Path, prev_t: float) -> SourceFrame:
     if not isinstance(entry, dict):
         raise ValueError(f"frames[{idx}] must be an object")
@@ -121,10 +130,14 @@ def _parse_frame(entry: object, idx: int, input_dir: Path, base_resolved: Path, 
     t_ms = _num(entry.get("t_ms"), f"frames[{idx}].t_ms")
     if t_ms < 0 or t_ms < prev_t:
         raise ValueError(f"frames[{idx}].t_ms must be >= 0 and non-decreasing")
-    raw_keys = entry.get("keys") or []
+    raw_keys = entry.get("keys")
+    if raw_keys is None:
+        raw_keys = []
     if not isinstance(raw_keys, list) or not all(isinstance(k, str) for k in raw_keys):
         raise ValueError(f"frames[{idx}].keys must be a list of strings")
-    label = entry.get("label") or ""
+    label = entry.get("label")
+    if label is None:
+        label = ""
     if not isinstance(label, str):
         raise ValueError(f"frames[{idx}].label must be a string")
     elapsed_raw = entry.get("recording_elapsed_ms")
@@ -132,12 +145,16 @@ def _parse_frame(entry: object, idx: int, input_dir: Path, base_resolved: Path, 
     hold_ms = _num(entry.get("hold_ms", 0), f"frames[{idx}].hold_ms")
     if hold_ms < 0:
         raise ValueError(f"frames[{idx}].hold_ms must be >= 0")
+    rec_rect = _parse_tuple(entry.get("recording_rect"), 4, f"frames[{idx}].recording_rect")
+    if rec_rect is not None and (rec_rect[2] < 0 or rec_rect[3] < 0):
+        raise ValueError(f"frames[{idx}].recording_rect width and height must be >= 0")
     return SourceFrame(
         path=frame_path, t_ms=t_ms, keys=tuple(raw_keys), label=label,
         cursor=_parse_tuple(entry.get("cursor"), 2, f"frames[{idx}].cursor"),  # type: ignore[arg-type]
-        cursor_visible=bool(entry.get("cursor_visible", False)),
-        recording_rect=_parse_tuple(entry.get("recording_rect"), 4, f"frames[{idx}].recording_rect"),  # type: ignore[arg-type]
-        recording_elapsed_ms=elapsed_ms, hold_ms=hold_ms, compress_idle=bool(entry.get("compress_idle", True)),
+        cursor_visible=_bool_field(entry, "cursor_visible", False, f"frames[{idx}].cursor_visible"),
+        recording_rect=rec_rect,  # type: ignore[arg-type]
+        recording_elapsed_ms=elapsed_ms, hold_ms=hold_ms,
+        compress_idle=_bool_field(entry, "compress_idle", True, f"frames[{idx}].compress_idle"),
     )
 
 
@@ -153,7 +170,8 @@ def load_timeline(input_dir: Path) -> tuple[float, list[SourceFrame], list[Click
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"invalid timeline.json: {exc}") from exc
 
-    if not isinstance(data, dict) or data.get("version") != 1:
+    version = data.get("version") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or isinstance(version, bool) or version != 1:
         raise ValueError("timeline.json must be a JSON object with version == 1")
     raw_frames = data.get("frames")
     if not isinstance(raw_frames, list) or not raw_frames:
@@ -167,7 +185,9 @@ def load_timeline(input_dir: Path) -> tuple[float, list[SourceFrame], list[Click
         prev_t = frame.t_ms
         frames.append(frame)
 
-    raw_clicks = data.get("clicks") or []
+    raw_clicks = data.get("clicks")
+    if raw_clicks is None:
+        raw_clicks = []
     if not isinstance(raw_clicks, list):
         raise ValueError("timeline.json 'clicks' must be a list")
     clicks = []
@@ -177,8 +197,13 @@ def load_timeline(input_dir: Path) -> tuple[float, list[SourceFrame], list[Click
         kind = entry.get("kind", "click")
         if kind not in ("click", "double"):
             raise ValueError(f"clicks[{idx}].kind must be 'click' or 'double'")
-        clicks.append(ClickEvent(_num(entry.get("t_ms"), f"clicks[{idx}].t_ms"), _num(entry.get("x"), f"clicks[{idx}].x"), _num(entry.get("y"), f"clicks[{idx}].y"), kind))
+        click_t = _num(entry.get("t_ms"), f"clicks[{idx}].t_ms")
+        if click_t < 0:
+            raise ValueError(f"clicks[{idx}].t_ms must be >= 0")
+        clicks.append(ClickEvent(click_t, _num(entry.get("x"), f"clicks[{idx}].x"), _num(entry.get("y"), f"clicks[{idx}].y"), kind))
     meta_w = _num(data.get("width", 0), "width") if data.get("width") is not None else 0.0
+    if meta_w < 0:
+        raise ValueError("width must be >= 0")
     return meta_w, frames, clicks
 
 
@@ -275,14 +300,14 @@ def sample_and_compress_frames(
             prev_item.duration_ms = min(prev_item.duration_ms + item.duration_ms, IDLE_MAX_PAUSE_MS)
         else:
             # Give small local UI/text changes (typing keystrokes, tag chips) readable dwell when slowed down.
-            if speed < 1.0 and IDLE_CHANGED_PIXEL_LIMIT < changed <= TYPING_CHANGED_PIXEL_MAX and not _cursor_moved(a, b):
+            if speed < 1.0 and b.compress_idle and IDLE_CHANGED_PIXEL_LIMIT < changed <= TYPING_CHANGED_PIXEL_MAX and not _cursor_moved(a, b):
                 item.duration_ms = max(item.duration_ms, TYPING_MIN_DWELL_MS)
             compressed.append(item)
 
     if speed != 1.0:
         for item in compressed:
-            # Keep live animated clips slightly snappier than UI steps so recorded GIF motion still looks fluid.
-            effective = min(1.0, speed * 1.15) if (not item.source.compress_idle and item.source.hold_ms == 0) else speed
+            # Keep live animated clips slightly snappier when slowed down so recorded GIF motion still looks fluid.
+            effective = min(1.0, speed * 1.15) if (speed < 1.0 and not item.source.compress_idle and item.source.hold_ms == 0) else speed
             item.duration_ms = item.duration_ms / effective
     return compressed
 
@@ -316,7 +341,7 @@ def _draw_recording_overlay(overlay: Image.Image, frame: SourceFrame, coord_scal
     text_w, text_h = bbox[2] - bbox[0], bbox[3] - bbox[1]
     badge_w = pad_x * 2 + (dot_r * 2 + dot_gap if is_rec else 0) + text_w
     badge_h = pad_y * 2 + text_h
-    bx = max(4.0, left)
+    bx = max(4.0, min(left, overlay.size[0] - badge_w - 4.0))
     by = top - badge_h - 4 if top >= badge_h + 6 else top + border_w + 4
     draw.rounded_rectangle([bx, by, bx + badge_w, by + badge_h], radius=max(4, round(6 * ui_scale)), fill=(20, 24, 34, 232), outline=REC_RED + (220,), width=1)
     cur_x = bx + pad_x
@@ -377,7 +402,8 @@ def _draw_caption_pill(overlay: Image.Image, frame: SourceFrame, ui_scale: float
 
     pill_w = keys_w + (sec_gap if frame.keys and frame.label else 0) + lw + pad_x * 2
     pill_h = max_h + pad_y * 2
-    px, py = (img_w - pill_w) / 2.0, img_h - pill_h - max(14, round(20 * ui_scale))
+    px = max(4.0, min((img_w - pill_w) / 2.0, img_w - pill_w - 4.0))
+    py = img_h - pill_h - max(14, round(20 * ui_scale))
     radius = round(pill_h / 2.0)
 
     draw.rounded_rectangle([px + 1, py + 3, px + pill_w + 1, py + pill_h + 3], radius=radius, fill=(0, 0, 0, 90))
@@ -451,8 +477,13 @@ def _write_atomic(output_path: Path, payload: bytes) -> None:
 
 def render_demo_gif(input_dir: Path, output_path: Path, width: int = 840, fps: float = 12.0, no_labels: bool = False, no_cursor: bool = False, max_mb: float = 7.5, speed: float = 1.0) -> tuple[int, int, int, int, int]:
     """Render timeline.json + PNG frames into an optimized animated GIF."""
-    if width <= 0 or fps <= 0 or max_mb <= 0 or speed <= 0:
-        raise ValueError("--width, --fps, --max-mb, and --speed must be positive")
+    if (
+        isinstance(width, bool) or width <= 0
+        or isinstance(fps, bool) or not math.isfinite(fps) or fps <= 0
+        or isinstance(max_mb, bool) or not math.isfinite(max_mb) or max_mb <= 0
+        or isinstance(speed, bool) or not math.isfinite(speed) or speed <= 0
+    ):
+        raise ValueError("--width, --fps, --max-mb, and --speed must be finite positive numbers")
     meta_w, frames, clicks = load_timeline(input_dir)
 
     raw_rgb, raw_rgba = {}, {}
@@ -464,11 +495,13 @@ def render_demo_gif(input_dir: Path, output_path: Path, width: int = 840, fps: f
                 raw_rgb[frame.path] = rgba.convert("RGB")
 
     sampled = sample_and_compress_frames(frames, clicks, fps, raw_rgb, include_cursor=not no_cursor, speed=speed)
+    del raw_rgb
     delays_ms = quantize_delays_ms([s.duration_ms for s in sampled])
 
     src_w, _ = raw_rgba[frames[0].path].size
     fonts = FontPair(max(12, round(15 * max(0.65, src_w / 960.0))))
     composited = [composite_frame(raw_rgba[s.source.path], s, clicks, meta_w, not no_labels, not no_cursor, fonts) for s in sampled]
+    del raw_rgba
 
     initial_w = min(src_w, width)
     floor_w = min(initial_w, FLOOR_WIDTH)
@@ -480,18 +513,21 @@ def render_demo_gif(input_dir: Path, output_path: Path, width: int = 840, fps: f
         candidates.extend([(floor_w, 192), (floor_w, FLOOR_COLORS)])
 
     max_bytes = int(max_mb * 1024 * 1024)
-    best_payload, best_w, best_h = b"", initial_w, composited[0].size[1]
+    best_payload, best_w, best_h, best_colors = b"", initial_w, composited[0].size[1], 256
     seen: set[tuple[int, int]] = set()
     for cand_w, cand_colors in candidates:
         if (cand_w, cand_colors) in seen:
             continue
         seen.add((cand_w, cand_colors))
-        best_payload, best_w, best_h = _encode_gif_bytes(composited, delays_ms, cand_w, cand_colors)
-        if len(best_payload) <= max_bytes:
+        payload, out_w, out_h = _encode_gif_bytes(composited, delays_ms, cand_w, cand_colors)
+        if not best_payload or len(payload) < len(best_payload):
+            best_payload, best_w, best_h, best_colors = payload, out_w, out_h, cand_colors
+        if len(payload) <= max_bytes:
+            best_payload, best_w, best_h, best_colors = payload, out_w, out_h, cand_colors
             break
 
     if len(best_payload) > max_bytes:
-        print(f"warning: encoded GIF is {len(best_payload) / (1024 * 1024):.2f} MB, above --max-mb {max_mb:.2f} MB at floor ({best_w}px, {FLOOR_COLORS} colors)", file=sys.stderr)
+        print(f"warning: encoded GIF is {len(best_payload) / (1024 * 1024):.2f} MB, above --max-mb {max_mb:.2f} MB at floor ({best_w}px, {best_colors} colors)", file=sys.stderr)
 
     _write_atomic(output_path, best_payload)
     return best_w, best_h, len(sampled), sum(delays_ms), len(best_payload)

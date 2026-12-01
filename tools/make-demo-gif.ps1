@@ -41,7 +41,12 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path $PSScriptRoot -Parent
-if (-not $Output) { $Output = Join-Path $repository 'docs\screenshots\demo.gif' }
+function Resolve-CallerPath([string] $path) {
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path)
+}
+$Output = if ($Output) { Resolve-CallerPath $Output } else { Join-Path $repository 'docs\screenshots\demo.gif' }
+if ($ReuseCapture) { $ReuseCapture = Resolve-CallerPath $ReuseCapture }
+if ($SaveCapture) { $SaveCapture = Resolve-CallerPath $SaveCapture }
 $renderer = Join-Path $PSScriptRoot 'render_demo_gif.py'
 $stageSource = Join-Path $PSScriptRoot 'demo-stage.cs'
 $deskSource = Join-Path $PSScriptRoot 'demo-desk.cs'
@@ -49,6 +54,11 @@ $photoAsset = Join-Path $repository 'tests\ImageStash.Tests\DemoPictures\sunflow
 $appData = Join-Path $env:LOCALAPPDATA 'ImageStash'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $dot = [char]0xB7
+
+if (($Width -le 0) -or ($Fps -le 0) -or [double]::IsNaN($MaxMb) -or [double]::IsInfinity($MaxMb) -or ($MaxMb -le 0) -or [double]::IsNaN($Speed) -or [double]::IsInfinity($Speed) -or ($Speed -le 0)) {
+    Write-Host 'refused: -Width, -Fps, -MaxMb, and -Speed must be finite positive numbers'
+    exit 1
+}
 
 function Invoke-Renderer([string] $captureDir, [string] $gifOut) {
     $argsList = @(
@@ -151,7 +161,10 @@ function SearchText($root) { (One (Elements $root $copy.Id 'Search your stash' $
 
 function TypeSlow([string] $words, [int] $delayMs = 155) {
     foreach ($ch in $words.ToUpperInvariant().ToCharArray()) {
-        $null = [ImageStashDemo.DemoDesk]::Press([uint16][char]$ch)
+        $code = [int]$ch
+        $ok = ($code -eq 0x20) -or (($code -ge 0x30) -and ($code -le 0x39)) -or (($code -ge 0x41) -and ($code -le 0x5A))
+        if (-not $ok) { throw "TypeSlow only supports ASCII letters, digits, and spaces (got '$ch')" }
+        $null = [ImageStashDemo.DemoDesk]::Press([uint16]$code)
         Start-Sleep -Milliseconds $delayMs
     }
 }
@@ -235,8 +248,18 @@ function StopProc($proc) {
     }
 }
 
+function QuoteArg([string] $value) {
+    if ($value -eq '') { return '""' }
+    if ($value -notmatch '[\s"]') { return $value }
+    $escaped = $value -replace '(\\*)"', '$1$1\"'
+    $escaped = $escaped -replace '(\\+)$', '$1$1'
+    "`"$escaped`""
+}
+
 function StartStage([string] $exePath, [string[]] $argList, [string] $expectedTitle) {
-    $p = Start-Process -FilePath $exePath -ArgumentList $argList -PassThru
+    # PowerShell 5.1 joins string[] -ArgumentList with spaces without quoting elements containing spaces.
+    $argLine = ($argList | ForEach-Object { QuoteArg $_ }) -join ' '
+    $p = Start-Process -FilePath $exePath -ArgumentList $argLine -PassThru
     $stageProcs.Add($p)
     Need (WaitFor { [ImageStashDemo.DemoDesk]::Titled($p.Id, $expectedTitle) -ne [IntPtr]::Zero } 15000) "stage window '$expectedTitle' did not appear"
     $p
@@ -257,7 +280,7 @@ function SummonFlyoutOver([IntPtr] $targetHwnd, [string] $targetName) {
 try {
     New-Item -ItemType Directory -Path $stageDir, $captureDir -Force | Out-Null
     # Clear stale frames from any previous -SaveCapture run so no extra files linger.
-    Get-ChildItem -Path $captureDir -Filter 'frame_*.png' -File -ErrorAction SilentlyContinue | Remove-Item -Force
+    Get-ChildItem -LiteralPath $captureDir -Filter 'frame_*.png' -File -ErrorAction SilentlyContinue | Remove-Item -Force
     Remove-Item -LiteralPath (Join-Path $captureDir 'timeline.json') -Force -ErrorAction SilentlyContinue
 
     # Stage geometry: 960x640 DIP backdrop; 860x550 DIP inner windows leaving 68 DIP at the bottom for the pill.
@@ -295,7 +318,8 @@ try {
     $createdAppData = $true
     $settings = [ordered]@{
         version = 1; stashFolder = $stash; theme = 'light'; thumbnailSize = 'medium'
-        flyoutSize = [ordered]@{ width = 440; height = 385 }
+        # Matches WindowSize.Minimum (458x508 DIP) in Settings.cs; smaller values are clamped up at runtime.
+        flyoutSize = [ordered]@{ width = 458; height = 508 }
         pinnedSize = [ordered]@{ width = 860; height = 550 }
         pinnedPosition = [ordered]@{ x = $winX; y = $winY }
     }

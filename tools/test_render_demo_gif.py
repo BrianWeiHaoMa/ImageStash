@@ -138,14 +138,33 @@ class RenderDemoGifTests(unittest.TestCase):
                 self.assertTrue(_images_differ(d, nl))
                 self.assertTrue(_images_differ(d, nc))
 
+            # Also verify --no-cursor suppresses click ripples when cursor_visible is False.
+            ripple_cap = root / "ripple_only"
+            ripple_cap.mkdir()
+            _make_solid_png(ripple_cap / "f0.png", (640, 480), (40, 44, 56))
+            _write_timeline(
+                ripple_cap,
+                [
+                    _frame_entry("f0.png", 0, cursor_visible=False),
+                    _frame_entry("f0.png", 100, cursor_visible=False),
+                ],
+                clicks=[{"t_ms": 20, "x": 320, "y": 240, "kind": "click"}],
+                width=640,
+                height=480,
+            )
+            with_ripple = root / "with_ripple.gif"
+            without_ripple = root / "without_ripple.gif"
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(rdg.main(["--input", str(ripple_cap), "--output", str(with_ripple), "--no-labels"]), 0)
+                self.assertEqual(rdg.main(["--input", str(ripple_cap), "--output", str(without_ripple), "--no-labels", "--no-cursor"]), 0)
+            with Image.open(with_ripple) as wr, Image.open(without_ripple) as wor:
+                self.assertGreaterEqual(wr.n_frames, 2)
+                wr.seek(1)
+                self.assertTrue(_images_differ(wr, wor))
+
     def test_double_click_ripple_renders_two_rings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            cap = root / "cap"
-            cap.mkdir()
-            _make_solid_png(cap / "f0.png", (640, 480), (28, 32, 40))
-            _make_solid_png(cap / "f1.png", (640, 480), (28, 32, 40))
-
             single_dir = root / "single"
             double_dir = root / "double"
             for d, kind in ((single_dir, "click"), (double_dir, "double")):
@@ -224,24 +243,32 @@ class RenderDemoGifTests(unittest.TestCase):
                 self.assertEqual(rdg.main(["--input", str(cap), "--output", str(out_idle), "--fps", "10", "--speed", "1.0"]), 0)
             with Image.open(out_idle) as gif:
                 self.assertEqual(gif.n_frames, 1)
-                self.assertLessEqual(gif.info.get("duration", 0), 1300)
+                self.assertEqual(gif.info.get("duration", 0), 1300)
 
-            # compress_idle=False preserves all frames even when whole-frame diff < 1.0.
-            no_collapse_frames = []
+            # Sub-threshold pixel changes (4x4 = 16 px, <= IDLE_CHANGED_PIXEL_LIMIT=48) collapse when compress_idle=True
+            # but are preserved when compress_idle=False.
+            sub_paths = []
             for i in range(5):
-                _make_solid_png(cap / f"sub{i}.png", (640, 480), (40, 40, 40), accent=(50 + i * 20, 50), accent_size=12)
-                no_collapse_frames.append(_frame_entry(f"sub{i}.png", i * 100, compress_idle=False))
-            _write_timeline(cap, no_collapse_frames, width=640, height=480)
+                _make_solid_png(cap / f"sub{i}.png", (640, 480), (40, 40, 40), accent=(50 + i * 20, 50), accent_size=3)
+                sub_paths.append(f"sub{i}.png")
+            _write_timeline(cap, [_frame_entry(p, i * 100, compress_idle=True) for i, p in enumerate(sub_paths)], width=640, height=480)
+            out_sub_collapsed = root / "sub_collapsed.gif"
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(rdg.main(["--input", str(cap), "--output", str(out_sub_collapsed), "--fps", "10"]), 0)
+            with Image.open(out_sub_collapsed) as gif:
+                self.assertEqual(gif.n_frames, 1)
+
+            _write_timeline(cap, [_frame_entry(p, i * 100, compress_idle=False) for i, p in enumerate(sub_paths)], width=640, height=480)
             out_anim = root / "no_collapse.gif"
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(rdg.main(["--input", str(cap), "--output", str(out_anim), "--fps", "10"]), 0)
             with Image.open(out_anim) as gif:
                 self.assertEqual(gif.n_frames, 5)
 
-            # Explicit hold_ms > 0 is preserved and not collapsed even when diff < 1.0.
+            # Explicit hold_ms > 0 is preserved and not collapsed even when adjacent frames differ by <= IDLE_CHANGED_PIXEL_LIMIT.
             hold_frames = [
                 _frame_entry("idle.png", 0, hold_ms=700, compress_idle=True),
-                _frame_entry("anim1.png", 100, hold_ms=0, compress_idle=True),
+                _frame_entry("sub0.png", 100, hold_ms=0, compress_idle=True),
             ]
             _write_timeline(cap, hold_frames, width=640, height=480)
             out_hold = root / "hold.gif"
@@ -250,7 +277,7 @@ class RenderDemoGifTests(unittest.TestCase):
             with Image.open(out_hold) as gif:
                 self.assertEqual(gif.n_frames, 2)
                 gif.seek(0)
-                self.assertGreaterEqual(gif.info.get("duration", 0), 750)
+                self.assertEqual(gif.info.get("duration", 0), 800)
 
     def test_max_mb_budget_steps_down_and_warns_if_over_floor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -304,6 +331,19 @@ class RenderDemoGifTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertNotEqual(rdg.main(["--input", str(bad_dir), "--output", str(out)]), 0)
             self.assertEqual(out.read_bytes(), b"ORIGINAL_GIF_BYTES")
+
+            # Replacement failure inside _write_atomic (destination is a directory) cleans up its temp file.
+            good_dir = root / "good"
+            good_dir.mkdir()
+            _make_solid_png(good_dir / "ok.png", (320, 240), (20, 20, 20))
+            _write_timeline(good_dir, [_frame_entry("ok.png", 0)], width=320, height=240)
+            blocking_dir = root / "blocked.gif"
+            blocking_dir.mkdir()
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc_atomic = rdg.main(["--input", str(good_dir), "--output", str(blocking_dir)])
+            self.assertNotEqual(rc_atomic, 0)
+            self.assertTrue(blocking_dir.is_dir())
+            self.assertEqual(list(root.glob("*.tmp")), [])
 
     def test_quantize_delays_no_cumulative_drift(self) -> None:
         delays = rdg.quantize_delays_ms([1000.0 / 12.0] * 12)
@@ -375,6 +415,99 @@ class RenderDemoGifTests(unittest.TestCase):
             _write_timeline(cap, [_frame_entry("ok.png", 0)], clicks=[{"t_ms": 0, "x": 10, "y": 10, "kind": "triple"}], width=320, height=240)
             with self.assertRaises(ValueError):
                 rdg.load_timeline(cap)
+
+            # Boolean version (True == 1 in Python)
+            (cap / "timeline.json").write_text(json.dumps({"version": True, "frames": [_frame_entry("ok.png", 0)]}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                rdg.load_timeline(cap)
+
+            # Wrong falsy types and non-bool boolean fields
+            for bad_overrides in (
+                {"keys": ""},
+                {"label": 0},
+                {"cursor_visible": "false"},
+                {"compress_idle": "false"},
+                {"recording_rect": [10, 10, -5, 20]},
+            ):
+                _write_timeline(cap, [_frame_entry("ok.png", 0, **bad_overrides)], width=320, height=240)
+                with self.assertRaises(ValueError):
+                    rdg.load_timeline(cap)
+
+            # Non-list falsy clicks, negative width, negative click timestamp
+            (cap / "timeline.json").write_text(json.dumps({"version": 1, "width": 320, "frames": [_frame_entry("ok.png", 0)], "clicks": False}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                rdg.load_timeline(cap)
+
+            _write_timeline(cap, [_frame_entry("ok.png", 0)], width=-100, height=240)
+            with self.assertRaises(ValueError):
+                rdg.load_timeline(cap)
+
+            _write_timeline(cap, [_frame_entry("ok.png", 0)], clicks=[{"t_ms": -1, "x": 10, "y": 10, "kind": "click"}], width=320, height=240)
+            with self.assertRaises(ValueError):
+                rdg.load_timeline(cap)
+
+            # Non-finite CLI parameters rejected
+            _write_timeline(cap, [_frame_entry("ok.png", 0)], width=320, height=240)
+            for kwargs in ({"fps": float("nan")}, {"max_mb": float("inf")}, {"speed": float("nan")}):
+                with self.assertRaises(ValueError):
+                    rdg.render_demo_gif(cap, root / "bad_param.gif", **kwargs)
+
+    def test_speed_above_one_and_compress_idle_false_motion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cap = root / "cap"
+            cap.mkdir()
+            frames = []
+            for i in range(4):
+                _make_solid_png(cap / f"a{i}.png", (960, 640), (30, 34, 44), accent=(200 + i * 14, 120), accent_size=12)
+                frames.append(_frame_entry(f"a{i}.png", i * 100, compress_idle=False))
+            _write_timeline(cap, frames, width=960, height=640)
+
+            raw_rgb = {}
+            for i in range(4):
+                p = cap / f"a{i}.png"
+                with Image.open(p) as im:
+                    raw_rgb[p] = im.convert("RGB")
+            _, parsed, clicks = rdg.load_timeline(cap)
+
+            # speed > 1.0 must speed up compress_idle=False frames too.
+            fast = rdg.sample_and_compress_frames(parsed, clicks, 10.0, raw_rgb, include_cursor=False, speed=2.0)
+            self.assertTrue(all(abs(f.duration_ms - 50.0) < 1e-6 for f in fast))
+
+            # speed < 1.0 must not force TYPING_MIN_DWELL_MS onto compress_idle=False animated frames.
+            slow = rdg.sample_and_compress_frames(parsed, clicks, 10.0, raw_rgb, include_cursor=False, speed=0.75)
+            expected_slow = 100.0 / (0.75 * 1.15)
+            self.assertTrue(all(abs(f.duration_ms - expected_slow) < 1e-6 for f in slow))
+
+    def test_edge_clamping_for_recording_badge_and_caption_pill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cap = root / "cap"
+            cap.mkdir()
+            _make_solid_png(cap / "bg.png", (400, 300), (24, 28, 36))
+            _write_timeline(
+                cap,
+                [
+                    _frame_entry(
+                        "bg.png",
+                        0,
+                        keys=["Ctrl", "Shift", "PrtScn"],
+                        label="A very long publicity label that stretches past narrow edges",
+                        recording_rect=[370, 50, 20, 80],
+                        recording_elapsed_ms=12000,
+                        cursor_visible=False,
+                    )
+                ],
+                width=400,
+                height=300,
+            )
+            out = root / "clamped.gif"
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(rdg.main(["--input", str(cap), "--output", str(out), "--width", "400"]), 0)
+            with Image.open(out) as gif, Image.open(cap / "bg.png") as bg:
+                self.assertEqual(gif.size, (400, 300))
+                # Verify badge rendered inside the canvas rather than being clipped past the right edge.
+                self.assertTrue(_images_differ(gif, bg))
 
     def test_speed_slows_playback_and_typing_dwell(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
