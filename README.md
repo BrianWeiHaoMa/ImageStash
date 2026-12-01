@@ -14,7 +14,7 @@ Fill the stash by dropping files or folders on it, pasting, screenshotting a reg
 screen as a GIF. Find any picture again by thumbnail, tag, name, saved caption, favorite or recent use. Caption,
 crop, trim, blur or draw on it while the original stays untouched.
 
-<img src="docs/screenshots/paste.png" width="600" alt="A chat window: a friend says the movie starts at 8 and asks where you are; you have answered that you are leaving now, once you find your keys and your other shoe, and the message box holds be right there. Over it, beside the message box's caret, the ImageStash flyout: the search box holds my, the Recent chip, a clock, is lit, the one match, a photograph of a snail captioned ON MY WAY and starred as a favorite, is selected, and the footer reads Enter · Paste into Chat and Ctrl+C · Copy.">
+<img src="docs/screenshots/demo.gif" width="840" alt="Animated demo of ImageStash: pressing Ctrl+Alt+Space over Friends Chat, typing my, and double-clicking the ON MY WAY snail reaction to paste it inline; capturing a photo straight to the stash with Ctrl+PrtScn and recording a live animated rocket clip as a GIF with Ctrl+Shift+PrtScn; tagging the new GIF hype, rocket, and launch in the pinned grid with Ctrl+T; trimming it and adding a SHIP IT meme caption in the layered editor with Ctrl+E; and pasting the captioned animated GIF into dark-themed Team Chat via Ctrl+Alt+Space and searching hype.">
 
 ## Install
 
