@@ -1,11 +1,11 @@
 ﻿<#
 .SYNOPSIS
-Records and renders ImageStash's reusable demo GIF (default: docs\screenshots\demo.gif) from the current build.
+Records and renders ImageStash's reusable demo GIF or MP4 (default: docs\screenshots\demo.gif) from the current build.
 
 Publishes ImageStash into %TEMP%, builds the licensed demo stash via DemoStashTests, opens a self-contained visual
 stage (Friends Chat, Reaction Feed with a live animated rocket clip, and dark-themed Team Chat over a clean backdrop),
 drives six real beats with keyboard shortcuts, real mouse input and UI Automation, records frames + timeline.json, and
-invokes tools\render_demo_gif.py to produce an optimized animated GIF.
+invokes tools\render_demo_gif.py to produce an optimized animated GIF (or H.264 MP4 when -Output ends in .mp4).
 
 Beats:
   1. Paste into Friends Chat (Ctrl+Alt+Space -> type "my" -> double-click "ON MY WAY" -> pasted inline).
@@ -27,6 +27,8 @@ powershell.exe -NoProfile -File tools/make-demo-gif.ps1
 powershell.exe -NoProfile -File tools/make-demo-gif.ps1 -SaveCapture C:\Temp\demo-cap
 .EXAMPLE
 powershell.exe -NoProfile -File tools/make-demo-gif.ps1 -ReuseCapture C:\Temp\demo-cap -NoLabels
+.EXAMPLE
+powershell.exe -NoProfile -File tools/make-demo-gif.ps1 -Output docs\screenshots\demo.mp4 -SaveCapture C:\Temp\demo-cap
 #>
 param(
     [string] $Output = '',
@@ -45,6 +47,10 @@ function Resolve-CallerPath([string] $path) {
     $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path)
 }
 $Output = if ($Output) { Resolve-CallerPath $Output } else { Join-Path $repository 'docs\screenshots\demo.gif' }
+if ([IO.Path]::GetExtension($Output).Equals('.mp4', [StringComparison]::OrdinalIgnoreCase)) {
+    if (-not $PSBoundParameters.ContainsKey('Width')) { $Width = 1440 }
+    if (-not $PSBoundParameters.ContainsKey('Fps')) { $Fps = 24 }
+}
 if ($ReuseCapture) { $ReuseCapture = Resolve-CallerPath $ReuseCapture }
 if ($SaveCapture) { $SaveCapture = Resolve-CallerPath $SaveCapture }
 $renderer = Join-Path $PSScriptRoot 'render_demo_gif.py'

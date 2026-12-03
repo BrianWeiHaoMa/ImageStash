@@ -1,11 +1,10 @@
-"""Stage 2 GIF compositor and optimizer for ImageStash demo captures.
+"""Stage 2 GIF/MP4 compositor and optimizer for ImageStash demo captures.
 
 Reads captured PNG frames and timeline.json from an input directory, composites
 recording-frame, cursor/click-ripple, and bottom shortcut-pill overlays in RGBA,
-compresses idle spans, quantizes centisecond delays without cumulative drift,
-and writes an optimized animated GIF atomically.
+compresses idle spans, and writes an optimized animated GIF or H.264 MP4 atomically.
 
-    python tools/render_demo_gif.py --input <capture_dir> --output <gif_path>
+    python tools/render_demo_gif.py --input <capture_dir> --output <gif_or_mp4_path>
 """
 import argparse
 from dataclasses import dataclass
@@ -19,6 +18,8 @@ import tempfile
 from typing import Optional
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
+
+import encode_demo_mp4
 
 RIPPLE_DURATION_MS = 420.0
 IDLE_MAX_PAUSE_MS = 1300.0
@@ -496,12 +497,16 @@ def render_demo_gif(input_dir: Path, output_path: Path, width: int = 840, fps: f
 
     sampled = sample_and_compress_frames(frames, clicks, fps, raw_rgb, include_cursor=not no_cursor, speed=speed)
     del raw_rgb
-    delays_ms = quantize_delays_ms([s.duration_ms for s in sampled])
 
     src_w, _ = raw_rgba[frames[0].path].size
     fonts = FontPair(max(12, round(15 * max(0.65, src_w / 960.0))))
     composited = [composite_frame(raw_rgba[s.source.path], s, clicks, meta_w, not no_labels, not no_cursor, fonts) for s in sampled]
     del raw_rgba
+
+    if output_path.suffix.lower() == ".mp4":
+        return encode_demo_mp4.encode_mp4(composited, [s.duration_ms for s in sampled], output_path, width, fps)
+
+    delays_ms = quantize_delays_ms([s.duration_ms for s in sampled])
 
     initial_w = min(src_w, width)
     floor_w = min(initial_w, FLOOR_WIDTH)
@@ -536,7 +541,7 @@ def render_demo_gif(input_dir: Path, output_path: Path, width: int = 840, fps: f
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--input", required=True, type=Path, help="capture directory with timeline.json and PNGs")
-    parser.add_argument("--output", required=True, type=Path, help="destination .gif path")
+    parser.add_argument("--output", required=True, type=Path, help="destination .gif or .mp4 path")
     parser.add_argument("--width", type=int, default=840, help="max output width in pixels (default: 840)")
     parser.add_argument("--fps", type=float, default=12.0, help="target playback fps (default: 12)")
     parser.add_argument("--no-labels", action="store_true", help="omit bottom shortcut/caption pill")
