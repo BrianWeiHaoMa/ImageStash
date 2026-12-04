@@ -74,6 +74,8 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     private OwnDrag? ownDrag;
     // Set when a quiet sign-in start loaded a remembered pinned state so the run's first summon opens pinned (G2, G3).
     private bool pinnedAtNextSummon;
+    private bool rememberedPinnedConsumed;
+    private bool summoned;
     private readonly WindowActivation activation;
 
     public StashWindow(Listing listing, Notices notices, SettingsKeeper settings, Import import, Handoff handoff, Editing editing, OpenWith openWith, Moving moving, Transferring transferring, PlatformSeams seams)
@@ -226,6 +228,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     /// </summary>
     public void SummonFromTray()
     {
+        summoned = true;
         CaptureHiding.Forget();
         activation.ReadTargetAtSummon();
         SummonFlyoutAt(AboveTrayIcon);
@@ -241,6 +244,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     /// </summary>
     public void KeepForward()
     {
+        activation.TrayMenuClosed();
         if (IsVisible && !IsActive)
         {
             activation.WithOwnActivation(() =>
@@ -248,9 +252,8 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
                 BringForward();
                 FocusContent();
             });
+            activation.ShownForSummon(keepTarget: true);
         }
-
-        activation.TrayMenuClosed();
     }
 
     /// <summary>
@@ -268,6 +271,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     /// <summary>The open shortcut's summon once its anchor is known, the press's reading having set the target at the press.</summary>
     public void SummonFromShortcut(SummonAnchor anchor)
     {
+        summoned = true;
         CaptureHiding.Forget();
         if (IsVisible && !chrome.Pinned)
         {
@@ -284,6 +288,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
                     BringForward();
                     FocusContent();
                 });
+                activation.ShownForSummon(keepTarget: true);
             }
 
             return;
@@ -293,12 +298,54 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     }
 
     /// <summary>Marks a quiet sign-in start whose previous run ended pinned so the first summon opens pinned (G2, G3).</summary>
-    public void OpenPinnedOnNextSummon() => pinnedAtNextSummon = true;
+    public void OpenPinnedOnNextSummon()
+    {
+        pinnedAtNextSummon = true;
+        rememberedPinnedConsumed = false;
+    }
+
+    /// <summary>
+    /// Shows the window for the app's start unless an earlier summon has already opened it or a capture is currently
+    /// hiding it (G2, G3, G8): prevents a queued startup show from clobbering an early shortcut's paste target or
+    /// interrupting a screenshot, while still pinning an early first-run flyout over an empty stash.
+    /// </summary>
+    public void SummonAtStart(bool pinned)
+    {
+        if (CaptureHiding.IsHidden)
+        {
+            return;
+        }
+
+        if (pinned)
+        {
+            if (!summoned)
+            {
+                SummonPinned();
+            }
+            else if (IsVisible && !chrome.Pinned && !rememberedPinnedConsumed)
+            {
+                Pin();
+            }
+
+            return;
+        }
+
+        if (!summoned)
+        {
+            SummonFromTray();
+        }
+    }
 
     /// <summary>Opens the window pinned, at its remembered place and size: on first run with an empty stash or when the previous run ended pinned (G2, G3).</summary>
     public void SummonPinned()
     {
-        pinnedAtNextSummon = false;
+        summoned = true;
+        if (pinnedAtNextSummon)
+        {
+            pinnedAtNextSummon = false;
+            rememberedPinnedConsumed = true;
+        }
+
         CaptureHiding.Forget();
         activation.ReadTargetAtSummon();
         ReadForSummon(flyout: false);
@@ -334,6 +381,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         if (pinnedAtNextSummon)
         {
             pinnedAtNextSummon = false;
+            rememberedPinnedConsumed = true;
             chrome.Apply(pinnedNow: true);
             chrome.RememberPinned(true);
             ShowAt(chrome.PinnedPlace(), keepTarget);
@@ -744,6 +792,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     /// </summary>
     private void SummonFromNotification(bool keepsTarget, Display? stoodOn)
     {
+        summoned = true;
         // One place for both paths, so a click Windows refused the front opens where an accepted one does.
         PixelRect Place() => Summon.FromNotification(quietWindows.TrayIconRectangle(), chrome.Displays(), settings.Current.FlyoutSize.UsableOr(WindowSize.FlyoutDefault), stoodOn);
         CaptureHiding.Forget();

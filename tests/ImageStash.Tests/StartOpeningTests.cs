@@ -74,6 +74,8 @@ public sealed class StartOpeningTests
             "pinned when the previous run saved pinned, else flyout when settings could not be read (G2, G3)");
         Assert.AreEqual(outcome != Ending.SettingsUnreadable, shows.RememberedPinned,
             "also marked before the posted pinned show so an early shortcut cannot flash a flyout first");
+        Assert.AreEqual(outcome != Ending.SettingsUnreadable, shows.RememberedPinnedBeforeShow,
+            "rememberPinned runs before summonPinned");
         Assert.AreEqual(outcome == Ending.Opened ? StashState.Open : StashState.Failed, shows.Listing.State);
     }
 

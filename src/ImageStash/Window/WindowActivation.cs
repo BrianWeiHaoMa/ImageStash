@@ -89,6 +89,12 @@ public sealed class WindowActivation
 
                 var activated = false;
                 WithOwnActivation(() => activated = bringForwardAndFocus());
+                if (!activated && !window.IsActive && !ownShowingRuns)
+                {
+                    // The retry was refused, so no activation from it will arrive; do not swallow a click before Background.
+                    ownActivationExpected = false;
+                }
+
                 return activated || window.IsActive;
             },
             focusLoss.FocusMayHaveLeft,
@@ -202,6 +208,7 @@ public sealed class WindowActivation
     public void TrayMenuClosed()
     {
         activationUnread = false;
+        keepTargetOnRetry = true;
         pasteTarget.None();
     }
 

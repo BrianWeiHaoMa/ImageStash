@@ -30,8 +30,11 @@ public sealed class CaptureHidingTests
     {
         var window = new RecordedWindow(done);
 
+        Assert.IsFalse(window.Hiding.IsHidden);
         window.Hiding.HideForCapture();
+        Assert.IsTrue(window.Hiding.IsHidden);
         window.Hiding.ShowAfterCapture();
+        Assert.IsFalse(window.Hiding.IsHidden);
         window.Hiding.ShowAfterCapture();
 
         CollectionAssert.AreEqual(new[] { "hide", $"restore {done}" }, window.Steps, "brought back once, the slot then empty");
@@ -43,6 +46,7 @@ public sealed class CaptureHidingTests
         var window = new RecordedWindow(CaptureHide.Nothing);
 
         window.Hiding.HideForCapture();
+        Assert.IsFalse(window.Hiding.IsHidden);
         window.Hiding.ShowAfterCapture();
 
         CollectionAssert.AreEqual(new[] { "hide" }, window.Steps, "a window already out of the way is not shown by the capture");
@@ -66,8 +70,10 @@ public sealed class CaptureHidingTests
     {
         var window = new RecordedWindow(CaptureHide.Flyout);
         window.Hiding.HideForCapture();
+        Assert.IsTrue(window.Hiding.IsHidden);
 
         window.Hiding.Forget();
+        Assert.IsFalse(window.Hiding.IsHidden);
         window.Hiding.ShowAfterCapture();
 
         CollectionAssert.AreEqual(new[] { "hide" }, window.Steps);

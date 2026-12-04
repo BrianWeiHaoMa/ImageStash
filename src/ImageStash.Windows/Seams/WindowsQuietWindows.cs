@@ -240,6 +240,11 @@ public sealed class WindowsQuietWindows(WindowsTray tray) : IQuietWindows
         // plain SetForegroundWindow is refused; attaching temporarily to the foreground thread lets our window take
         // focus without injecting any synthetic input (N3, R6). Fails harmlessly for elevated windows (UIPI).
         var attached = AttachThreadInput(currentThread, frontThread, attach: true);
+        if (!attached)
+        {
+            return false;
+        }
+
         try
         {
             BringWindowToTop(handle);
@@ -247,10 +252,7 @@ public sealed class WindowsQuietWindows(WindowsTray tray) : IQuietWindows
         }
         finally
         {
-            if (attached)
-            {
-                AttachThreadInput(currentThread, frontThread, attach: false);
-            }
+            AttachThreadInput(currentThread, frontThread, attach: false);
         }
 
         return GetForegroundWindow() == handle;

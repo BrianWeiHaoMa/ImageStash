@@ -520,6 +520,28 @@ public sealed class WindowChromeTests
         });
     }
 
+    [TestMethod]
+    public async Task AQueuedPinnedStartAfterAnEarlyShortcutKeepsTheShortcutsPasteTarget()
+    {
+        var target = new PresetTarget { Before = Other };
+        using var shown = ShownWindow.Open(target: target);
+        TrayDesktop.Run(() =>
+        {
+            shown.Window.Hide();
+            shown.Window.OpenPinnedOnNextSummon();
+            shown.Window.SummonFromShortcut(new ForegroundReading(false, Relay), new SummonAnchor(null, null, null));
+            shown.Window.SummonAtStart(pinned: true);
+        });
+        await Task.Delay(300);
+
+        TrayDesktop.Run(() =>
+        {
+            Assert.IsTrue(shown.Window.IsVisible);
+            Assert.IsTrue(shown.Window.ShowInTaskbar, "opened pinned by the early shortcut (G2, G3)");
+            Assert.AreEqual(Relay, shown.Window.PasteTarget.Current, "the queued startup show does not overwrite the shortcut's paste target (G8)");
+        });
+    }
+
     [DllImport("user32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PostMessageW(nint window, uint message, nint wParam, nint lParam);

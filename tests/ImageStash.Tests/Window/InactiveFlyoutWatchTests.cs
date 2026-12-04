@@ -158,9 +158,38 @@ public sealed class InactiveFlyoutWatchTests
         Assert.AreEqual(0, desk.OutsidePresses);
     }
 
+    [TestMethod]
+    public void AQueuedTickFromAnEarlierSummonDoesNotAdvanceAFreshStart()
+    {
+        Desk? desk = null;
+        var restarted = false;
+        desk = new Desk(run =>
+        {
+            if (!restarted)
+            {
+                // A second summon starts on the UI thread before the first summon's already-posted tick executes.
+                restarted = true;
+                desk!.Watch.Start();
+            }
+
+            run();
+        });
+
+        desk.Watch.Start();
+        desk.Clock.Advance(InactiveFlyoutWatch.Reading);
+        Assert.IsTrue(restarted);
+        Assert.AreEqual(0, desk.Retries, "the stale tick from the earlier summon was ignored");
+
+        desk.Clock.Advance(InactiveFlyoutWatch.Reading);
+        Assert.AreEqual(0, desk.Retries, "fresh start is only at its first tick (25 ms), not its 50 ms retry");
+
+        desk.Clock.Advance(InactiveFlyoutWatch.Reading);
+        Assert.AreEqual(1, desk.Retries, "fresh start retries on its own second tick (50 ms)");
+    }
+
     private sealed class Desk
     {
-        public Desk() => Watch = new InactiveFlyoutWatch(
+        public Desk(Action<Action>? onUiThread = null) => Watch = new InactiveFlyoutWatch(
             () => ShowingInactive,
             () => FocusLeft,
             () => ButtonHeld,
@@ -179,7 +208,7 @@ public sealed class InactiveFlyoutWatchTests
             },
             () => OutsidePresses++,
             Clock,
-            run => run());
+            onUiThread ?? (run => run()));
 
         public SteppedClock Clock { get; } = new();
 

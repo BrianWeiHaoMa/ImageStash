@@ -28,6 +28,7 @@ public sealed class InactiveFlyoutWatch
     private readonly Action outsidePressed;
     private readonly ITimer timer;
     private bool watching;
+    private int generation;
     private int ticks;
     private int idleTicks;
     private bool buttonWasHeld;
@@ -50,7 +51,11 @@ public sealed class InactiveFlyoutWatch
         this.windowBounds = windowBounds;
         this.retryActivate = retryActivate;
         this.outsidePressed = outsidePressed;
-        timer = clock.CreateTimer(_ => onUiThread(Tick), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        timer = clock.CreateTimer(_ =>
+        {
+            var run = Volatile.Read(ref generation);
+            onUiThread(() => Tick(run));
+        }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     /// <summary>Whether the watch is currently polling an inactive summoned window.</summary>
@@ -75,12 +80,18 @@ public sealed class InactiveFlyoutWatch
     /// <summary>Stops watching (window activated, hid, or closed).</summary>
     public void Stop()
     {
+        Interlocked.Increment(ref generation);
         watching = false;
         timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
-    private void Tick()
+    private void Tick(int run)
     {
+        if (run != Volatile.Read(ref generation))
+        {
+            return;
+        }
+
         if (!watching || !isShowingInactive())
         {
             Stop();

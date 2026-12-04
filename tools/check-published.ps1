@@ -388,25 +388,30 @@ try {
         Write-Host "skipped: folder existed ($appData), so a stash folder that cannot be created and the 5,000-picture stash are not tried"
     }
 
-    # G1, G8, G10, G16, G33 and N3 on the running copy: over the check's own 5,000 pictures, or over the user's stash
-    # without the phases that record a use. Its lines are printed as it goes; its exit counts what failed.
-    & (Join-Path $PSScriptRoot 'check-published-paste.ps1') -Exe $exe -Running $running.Id -Store $pasteStore -Work $work
-    Check ($LASTEXITCODE -eq 0) "the paste phases held: $LASTEXITCODE of them failed"
+    if (-not $createdAppData -and $expectPinned) {
+        Write-Host "skipped: the user's settings remember pinned mode ($settingsFile), so the flyout-mode paste, screenshot and capture phases do not run"
+    }
+    else {
+        # G1, G8, G10, G16, G33 and N3 on the running copy: over the check's own 5,000 pictures, or over the user's stash
+        # without the phases that record a use. Its lines are printed as it goes; its exit counts what failed.
+        & (Join-Path $PSScriptRoot 'check-published-paste.ps1') -Exe $exe -Running $running.Id -Store $pasteStore -Work $work
+        Check ($LASTEXITCODE -eq 0) "the paste phases held: $LASTEXITCODE of them failed"
 
-    # G13, G12, F12, G7 on the running copy: a copied picture pasted into the check's own 5,000 pictures with the real
-    # Ctrl+V; over the user's stash it is skipped, since it adds an item there.
-    & (Join-Path $PSScriptRoot 'check-published-paste-in.ps1') -Exe $exe -Store $pasteStore
-    Check ($LASTEXITCODE -eq 0) "the paste-in phase held: $LASTEXITCODE of its checks failed"
+        # G13, G12, F12, G7 on the running copy: a copied picture pasted into the check's own 5,000 pictures with the real
+        # Ctrl+V; over the user's stash it is skipped, since it adds an item there.
+        & (Join-Path $PSScriptRoot 'check-published-paste-in.ps1') -Exe $exe -Store $pasteStore
+        Check ($LASTEXITCODE -eq 0) "the paste-in phase held: $LASTEXITCODE of its checks failed"
 
-    # F5, G14, G34, G2, G3 on the running copy: Take a screenshot from the real Ctrl+PrtScn, the tray menu and the
-    # flyout's + menu, each capture cancelled, so it adds nothing and runs over the user's stash too.
-    & (Join-Path $PSScriptRoot 'check-published-screenshot.ps1') -Exe $exe -Store $pasteStore
-    Check ($LASTEXITCODE -eq 0) "the screenshot phase held: $LASTEXITCODE of its checks failed"
+        # F5, G14, G34, G2, G3 on the running copy: Take a screenshot from the real Ctrl+PrtScn, the tray menu and the
+        # flyout's + menu, each capture cancelled, so it adds nothing and runs over the user's stash too.
+        & (Join-Path $PSScriptRoot 'check-published-screenshot.ps1') -Exe $exe -Store $pasteStore
+        Check ($LASTEXITCODE -eq 0) "the screenshot phase held: $LASTEXITCODE of its checks failed"
 
-    # F5, G13, G14, G15, G16, G34, G2, G3, F4 on the running copy: Record a clip's tray and + menu entries, cancelled;
-    # over the check's own stash, the three captures from their real shortcuts, saved; over the user's it is skipped.
-    & (Join-Path $PSScriptRoot 'check-published-capture.ps1') -Exe $exe -Store $pasteStore
-    Check ($LASTEXITCODE -eq 0) "the capture phase held: $LASTEXITCODE of its checks failed"
+        # F5, G13, G14, G15, G16, G34, G2, G3, F4 on the running copy: Record a clip's tray and + menu entries, cancelled;
+        # over the check's own stash, the three captures from their real shortcuts, saved; over the user's it is skipped.
+        & (Join-Path $PSScriptRoot 'check-published-capture.ps1') -Exe $exe -Store $pasteStore
+        Check ($LASTEXITCODE -eq 0) "the capture phase held: $LASTEXITCODE of its checks failed"
+    }
 
     # G16, G20, G21, G22, G26, F3 on the running copy: a screenshot captioned through its card's Edit and a recording
     # trimmed through its card's Trim, saved and read back; over the user's stash it is skipped, since it adds items there.
