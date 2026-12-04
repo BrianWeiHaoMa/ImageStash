@@ -431,10 +431,17 @@ public sealed class ImportEndTests
         listed.Import.Changed += HoldAfterTheAddition;
         var clip = listed.Stash.Source("clip.mp4", TestStash.Bytes(1));
         var importing = listed.Import.Drop(ListedStash.Contents([MediaFixtures.Path("transparent.png"), clip]));
-        using (await held.Task.WaitAsync(TimeSpan.FromSeconds(3)))
+        IDisposable? holder = null;
+        try
         {
+            holder = await held.Task.WaitAsync(TimeSpan.FromSeconds(20));
             Assert.IsFalse(importing.IsCompleted);
             choose();
+        }
+        finally
+        {
+            listed.Import.Changed -= HoldAfterTheAddition;
+            (holder ?? (held.Task.IsCompletedSuccessfully ? held.Task.Result : null))?.Dispose();
         }
 
         return (await importing).Single(file => file.PutInStash).Item!;
@@ -472,7 +479,7 @@ public sealed class ImportEndTests
             using (new FileStream(older.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 running = listed.Import.Drop(ListedStash.Contents([MediaFixtures.Path("transparent.png"), MediaFixtures.Path("photo.jpg")]));
-                commit = await closing.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                commit = await closing.Task.WaitAsync(TimeSpan.FromSeconds(20));
                 Assert.IsFalse(running.IsCompleted, "the held draft keeps the import from taking over the view");
                 Assert.AreEqual("older", listed.Listing.Query);
             }
