@@ -266,7 +266,7 @@ public sealed class ListingSelectionTests
     }
 
     [TestMethod]
-    public async Task OfAPastesStartOnRecentAndAnImportsEndBeforeOneSummonTheLaterDecides()
+    public async Task OfAPastesCleanStartAndAnImportsEndBeforeOneSummonTheLaterDecides()
     {
         using var listed = await ListedStash.Open();
         var cat = await listed.Stash.ImportFixture("cat", "transparent.png");
@@ -282,10 +282,11 @@ public sealed class ListingSelectionTests
         CollectionAssert.Contains(added.ToList(), listed.Listing.Items[0].Id);
 
         listed.Stash.Clock.Now += TimeSpan.FromSeconds(1);
+        await listed.Listing.ShowScope(Scope.Recent);
         await listed.PasteIntoTarget([cat]);
         await listed.Summon();
 
-        Assert.AreEqual(Scope.Recent, listed.Listing.Scope, "the paste came later");
+        Assert.AreEqual(Scope.Recent, listed.Listing.Scope, "the paste kept Recent and came later");
         CollectionAssert.AreEqual(new[] { cat.Id }, listed.Listing.Selection.ToList());
     }
 

@@ -60,7 +60,7 @@ public sealed class ListingHotTests
     }
 
     [TestMethod]
-    public async Task AfterAPasteFromHotTheNextSummonIsOnRecentAndTheFirstShowIsRecentThoughHotHoldsItems()
+    public async Task AfterAPasteFromHotTheNextSummonStaysOnHotWhileTheFirstShowIsStillRecentThoughHotHoldsItems()
     {
         using var listed = await ListedStash.Open();
         var stash = listed.Stash;
@@ -74,14 +74,16 @@ public sealed class ListingHotTests
 
         await listed.Press(Key.D2, KeyModifiers.Control, KeyPlace.SearchBox);
         Assert.AreEqual(Scope.Hot, listed.Listing.Scope);
+        await listed.Listing.SetQuery("pasted");
         listed.PasteTarget.FromPress(new ForegroundReading(false, RecordingTarget.Relay));
         var paste = await listed.PasteIntoTarget([pasted]);
         Assert.IsTrue(paste.Succeeded, paste.Failure?.Sentence);
         await listed.Summon();
 
-        Assert.AreEqual(Scope.Recent, listed.Listing.Scope, "a paste that hid the flyout leaves it on Recent, not on Hot (G1)");
-        Assert.AreEqual(pasted.Id, listed.Listing.Items[0].Id, "the pasted picture first");
-        CollectionAssert.AreEqual(new[] { pasted.Id }, listed.Listing.Selection.ToList(), "and selected alone");
+        Assert.AreEqual(Scope.Hot, listed.Listing.Scope, "a paste that hid the flyout keeps Hot with no search (G1)");
+        Assert.AreEqual("", listed.Listing.Query);
+        Assert.AreEqual(hot.Id, listed.Listing.Items[0].Id, "Hot's hottest picture first");
+        CollectionAssert.AreEqual(new[] { hot.Id }, listed.Listing.Selection.ToList(), "and selected alone");
     }
 
     [TestMethod]

@@ -400,8 +400,8 @@ public sealed class StashWindowPathTests
         Assert.AreEqual(usesBefore + 1, listed.Uses(), "one use recorded (G10)");
         Assert.IsEmpty(listed.Failures);
 
-        // (3) A clip recorded with Also copy on, the paste having left the hidden flyout on Recent, which lists a capture
-        // not yet used once it reads the stash: when the clipboard is written, the store answers the clip's item with its
+        // (3) A clip recorded with Also copy on, the paste having left the hidden flyout clean on All (which the
+        // notification's Edit opened): when the clipboard is written, the store answers the clip's item with its
         // file in place, and the listing the capture's end makes has not yet read the stash (G15, G28, R9, G4).
         listed.WindowSteps.Clear();
         listed.Selection.Answer = new SelectedRegion(RecordingScreen.Primary, new Avalonia.PixelRect(100, 50, 32, 24));
@@ -430,19 +430,20 @@ public sealed class StashWindowPathTests
         Assert.AreEqual(("Recording stashed", $"0.3 s · On the clipboard · Ctrl+V pastes it · {FileSize.Words(new FileInfo(clip.FilePath).Length)}", "Trim"),
             (clipCard.Title, clipCard.Line, clipCard.EditLabel));
 
-        // (4) The window summoned: Recent lists the clip, never used, by when it was saved, then the screenshot pasted in
-        // (1) by that use, then the picture used first; the screenshot still the one selected (G4, G1).
+        // (4) The window summoned: still on All, listing the clip newest-added, then the screenshot pasted in
+        // (1), then the picture used first; the screenshot still the one selected (G4, G1).
         await listed.Summon();
-        Assert.AreEqual(Scope.Recent, listed.Listing.Scope);
-        CollectionAssert.AreEqual(new[] { clip.Id, shot.Id, used.Id }, listed.Listing.Items.Select(item => item.Id).ToList(), "G4: the unused clip by when it was added");
+        Assert.AreEqual(Scope.All, listed.Listing.Scope);
+        CollectionAssert.AreEqual(new[] { clip.Id, shot.Id, used.Id }, listed.Listing.Items.Select(item => item.Id).ToList(), "G4: the new clip first in All");
         CollectionAssert.AreEqual(new[] { shot.Id }, listed.Listing.Selection.ToList(), "G1: the selection the paste left");
         Assert.AreEqual(0, (await listed.Stash.Store!.UseHistory(clip.Id)).Value!.Count, "the clip and its copy are no use (G10)");
 
-        // Another picture used, then the stash started again: that picture, then the clip, then the screenshot.
+        // Another picture used, then the stash started again: Recent opens on first show with that picture, then the clip, then the screenshot.
         listed.Stash.Clock.Now = start.AddSeconds(4);
         Assert.IsTrue((await listed.Handoff.Copy(null!, [used])).Succeeded);
         using var restarted = await listed.Restart();
         await restarted.Summon();
+        Assert.AreEqual(Scope.Recent, restarted.Listing.Scope, "G1: at the first show after start, Recent");
         CollectionAssert.AreEqual(new[] { used.Id, clip.Id, shot.Id }, restarted.Listing.Items.Select(item => item.Id).ToList(), "the mark is the store's (G4, G28)");
         CollectionAssert.AreEqual(new[] { used.Id }, restarted.Listing.Selection.ToList(), "G1: at the first show after start, Recent's first item selected");
 

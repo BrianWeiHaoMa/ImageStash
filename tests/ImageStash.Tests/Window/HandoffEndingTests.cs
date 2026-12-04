@@ -9,10 +9,11 @@ namespace ImageStash.Tests.Window;
 
 /// <summary>
 /// How every use made from the flyout ends, over the window's listing, its handoff and its hides as production joins
-/// them: the flyout's first hide after a copy, a paste kept up or a landed drag-out leaves the next summon on Recent with
-/// no search and the item handed over first and selected alone, as a paste's hide does, unless the person changed the
-/// search, the scope or the selection, or opened the preview, since; a failed use, the pinned window and a capture's hide
-/// leave it as it was (G1, G10). A drag-out whose drop landed hides the flyout, unless a hold of G2 keeps it (G2).
+/// them: the flyout's first hide after a copy, a paste kept up or a landed drag-out leaves the next summon on the scope
+/// it was left on with no search and that scope's first item, if any, selected alone, as a paste's hide does, unless the
+/// person changed the search, the scope or the selection, or opened the preview, since; a failed use, the pinned window
+/// and a capture's hide leave it as it was (G1, G10). A drag-out whose drop landed hides the flyout, unless a hold of G2
+/// keeps it (G2).
 /// </summary>
 [TestClass]
 public sealed class HandoffEndingTests
@@ -24,7 +25,7 @@ public sealed class HandoffEndingTests
     [DataRow("the preview's Copy")]
     [DataRow("a drag-out that landed")]
     [DataRow("a paste the flyout stayed up through, which copied instead")]
-    public async Task AnyUseThenTheFlyoutsHideStartsTheNextSummonOnRecentWithTheItemHandedOverFirstAndSelectedAlone(string use)
+    public async Task AnyUseThenTheFlyoutsHideStartsTheNextSummonCleanInTheScopeItWasLeftOn(string use)
     {
         using var listed = await ListedStash.Open();
         var (myCat, myDog, bore) = await Searched(listed);
@@ -74,14 +75,77 @@ public sealed class HandoffEndingTests
         await listed.HideFlyout();
         await listed.Summon();
 
-        Assert.AreEqual(Scope.Recent, listed.Listing.Scope, "G1: Recent after any use");
-        Assert.AreEqual(Scope.Recent, listed.Listing.LitChip);
+        Assert.AreEqual(Scope.All, listed.Listing.Scope, "G1: keeps the scope it was left on after any use");
+        Assert.AreEqual(Scope.All, listed.Listing.LitChip);
         Assert.AreEqual("", listed.Listing.Query, "no search");
-        CollectionAssert.AreEqual(new[] { myCat.Id, bore.Id }, listed.Listing.Items.Select(item => item.Id).ToList(), "the item handed over first, its one use recorded (G4, G10)");
-        CollectionAssert.AreEqual(new[] { myCat.Id }, listed.Listing.Selection.ToList(), "it alone selected");
-        Assert.AreEqual(myCat.Id, listed.Listing.Focused);
+        CollectionAssert.AreEqual(new[] { myDog.Id, myCat.Id, bore.Id }, listed.Listing.Items.Select(item => item.Id).ToList(), "All lists newest-added first (G4)");
+        CollectionAssert.AreEqual(new[] { myDog.Id }, listed.Listing.Selection.ToList(), "that scope's first item selected alone");
+        Assert.AreEqual(myDog.Id, listed.Listing.Focused);
         Assert.AreEqual(1, await UsesOf(listed, myCat), "one use, recorded once");
         Assert.IsEmpty(listed.Failures);
+    }
+
+    [TestMethod]
+    [DataRow(Scope.Recent)]
+    [DataRow(Scope.Hot)]
+    [DataRow(Scope.Favorites)]
+    [DataRow(Scope.All)]
+    public async Task AUseThenTheFlyoutsHideKeepsEveryScopeAndSelectsItsFirstItemAlone(Scope scope)
+    {
+        using var listed = await ListedStash.Open();
+        var hotItem = await listed.Stash.ImportFixture("hot item", "still.png");
+        var favItem = await listed.Stash.ImportFixture("fav item", "photo.jpg");
+        var other = await listed.Stash.ImportFixture("my other", "transparent.png");
+        foreach (var hoursAgo in new[] { 3, 2, 1 })
+        {
+            Assert.IsTrue((await listed.Stash.Store!.RecordUses([hotItem], listed.Stash.Clock.Now.AddHours(-hoursAgo))).Succeeded);
+        }
+
+        Assert.IsTrue((await listed.Stash.Store!.SetFavorite([favItem], true)).Single().Succeeded);
+        await listed.Summon();
+        await listed.Listing.ShowScope(scope);
+        await listed.Listing.SetQuery("my");
+        listed.Listing.Focus(other.Id);
+        listed.Stash.Clock.Now += TimeSpan.FromSeconds(1);
+
+        Assert.AreEqual(KeyAction.Copy, await listed.Press(Key.C, KeyModifiers.Control, KeyPlace.Grid));
+        await listed.HideFlyout();
+        await listed.Summon();
+
+        var expectedFirst = scope switch
+        {
+            Scope.Recent => other.Id,
+            Scope.Hot => hotItem.Id,
+            Scope.Favorites => favItem.Id,
+            _ => other.Id,
+        };
+        Assert.AreEqual(scope, listed.Listing.Scope, "G1: keeps the scope the person was on");
+        Assert.AreEqual(scope, listed.Listing.LitChip);
+        Assert.AreEqual("", listed.Listing.Query, "clears the search");
+        Assert.AreEqual(expectedFirst, listed.Listing.Items[0].Id, "lists that scope's items");
+        CollectionAssert.AreEqual(new[] { expectedFirst }, listed.Listing.Selection.ToList(), "selects that scope's first item alone");
+        Assert.AreEqual(expectedFirst, listed.Listing.Focused);
+    }
+
+    [TestMethod]
+    public async Task AUseFromAnEmptyScopeSearchedElsewhereKeepsThatEmptyScopeWithNoSelection()
+    {
+        using var listed = await ListedStash.Open();
+        var item = await listed.Stash.ImportFixture("my cat", "still.png");
+        await listed.Summon();
+        await listed.Listing.ShowScope(Scope.Favorites);
+        Assert.IsEmpty(listed.Listing.Items);
+        await listed.Listing.SetQuery("my");
+        CollectionAssert.AreEqual(new[] { item.Id }, listed.Listing.Items.Select(shown => shown.Id).ToList());
+
+        Assert.AreEqual(KeyAction.Copy, await listed.Press(Key.C, KeyModifiers.Control, KeyPlace.Grid));
+        await listed.HideFlyout();
+        await listed.Summon();
+
+        Assert.AreEqual(Scope.Favorites, listed.Listing.Scope, "G1: keeps Favorites even when it holds no items");
+        Assert.AreEqual("", listed.Listing.Query);
+        Assert.IsEmpty(listed.Listing.Items);
+        Assert.IsEmpty(listed.Listing.Selection);
     }
 
     [TestMethod]
@@ -182,7 +246,7 @@ public sealed class HandoffEndingTests
         await listed.Summon();
 
         Assert.AreEqual("b", listed.Listing.Query, "G1: only the first hide after the copy starts clean");
-        Assert.AreEqual(Scope.Recent, listed.Listing.Scope);
+        Assert.AreEqual(Scope.All, listed.Listing.Scope);
         Assert.AreNotEqual(myCat.Id, listed.Listing.Selection.Single());
     }
 
@@ -190,7 +254,7 @@ public sealed class HandoffEndingTests
     public async Task ASecondHideAfterTheCleanStartKeepsTheSelectionThoughACaptureNowStandsFirst()
     {
         using var listed = await ListedStash.Open();
-        var (myCat, _, _) = await Searched(listed);
+        var (myCat, _, _) = await Searched(listed, Scope.Recent);
         listed.Stash.Clock.Now += TimeSpan.FromSeconds(1);
         await listed.Press(Key.C, KeyModifiers.Control, KeyPlace.Grid);
         await listed.HideFlyout();
@@ -212,7 +276,7 @@ public sealed class HandoffEndingTests
     public async Task ACapturesHideLeavesTheCleanStartToTheNextHideWhereTheScreenshotComesFirst()
     {
         using var listed = await ListedStash.Open();
-        var (myCat, _, bore) = await Searched(listed);
+        var (myCat, _, bore) = await Searched(listed, Scope.Recent);
         listed.Stash.Clock.Now += TimeSpan.FromSeconds(1);
         await listed.Press(Key.C, KeyModifiers.Control, KeyPlace.Grid);
         listed.Selection.Answer = new SelectedRegion(RecordingScreen.Primary, new Avalonia.PixelRect(100, 50, 30, 20));
@@ -282,7 +346,7 @@ public sealed class HandoffEndingTests
     public async Task ALandedDragOutAFlyoutHoldKeptUpWaitsForItsHideToStartClean()
     {
         using var listed = await ListedStash.Open();
-        var (myCat, _, bore) = await Searched(listed);
+        var (myCat, myDog, bore) = await Searched(listed);
         // A dialog it opened up, or an edit open: the paste's hide keeps the flyout (G2).
         listed.PasteHidesFlyout = false;
         listed.Stash.Clock.Now += TimeSpan.FromSeconds(1);
@@ -293,16 +357,17 @@ public sealed class HandoffEndingTests
         Assert.AreEqual("my", listed.Listing.Query, "the flyout up keeps its search");
         await listed.HideFlyout();
         await listed.Summon();
+        Assert.AreEqual(Scope.All, listed.Listing.Scope, "G1: keeps the scope it was left on");
         Assert.AreEqual("", listed.Listing.Query, "its later hide starts the next summon clean (G1)");
-        CollectionAssert.AreEqual(new[] { myCat.Id, bore.Id }, listed.Listing.Items.Select(item => item.Id).ToList());
-        CollectionAssert.AreEqual(new[] { myCat.Id }, listed.Listing.Selection.ToList());
+        CollectionAssert.AreEqual(new[] { myDog.Id, myCat.Id, bore.Id }, listed.Listing.Items.Select(item => item.Id).ToList());
+        CollectionAssert.AreEqual(new[] { myDog.Id }, listed.Listing.Selection.ToList());
     }
 
     [TestMethod]
     public async Task APasteWhoseClipboardWriteFailsAfterItHidTheFlyoutStillEndsTheCopyBeforeIt()
     {
         using var listed = await ListedStash.Open();
-        var (myCat, _, bore) = await Searched(listed);
+        var (myCat, myDog, bore) = await Searched(listed);
         listed.Stash.Clock.Now += TimeSpan.FromSeconds(1);
         Assert.AreEqual(KeyAction.Copy, await listed.Press(Key.C, KeyModifiers.Control, KeyPlace.Grid));
         listed.Clipboard.FailNext = RecordingClipboard.Held;
@@ -313,13 +378,13 @@ public sealed class HandoffEndingTests
         Assert.IsFalse(pasted.Succeeded, "the paste's write failed: nothing pasted, no use (G10)");
         Assert.AreEqual(1, await UsesOf(listed, myCat), "the copy's use alone");
         Assert.AreEqual("", listed.Listing.Query, "G1: the paste's hide was the first hide after the copy");
-        Assert.AreEqual(Scope.Recent, listed.Listing.Scope);
-        CollectionAssert.AreEqual(new[] { myCat.Id, bore.Id }, listed.Listing.Items.Select(item => item.Id).ToList());
-        CollectionAssert.AreEqual(new[] { myCat.Id }, listed.Listing.Selection.ToList());
+        Assert.AreEqual(Scope.All, listed.Listing.Scope);
+        CollectionAssert.AreEqual(new[] { myDog.Id, myCat.Id, bore.Id }, listed.Listing.Items.Select(item => item.Id).ToList());
+        CollectionAssert.AreEqual(new[] { myDog.Id }, listed.Listing.Selection.ToList());
     }
 
     [TestMethod]
-    public async Task ThreeItemsCopiedTogetherLeaveRecentsFirstItemSelectedAloneAfterTheHide()
+    public async Task ThreeItemsCopiedTogetherLeaveTheScopesFirstItemSelectedAloneAfterTheHide()
     {
         using var listed = await ListedStash.Open();
         var (myCat, myDog, bore) = await Searched(listed);
@@ -333,21 +398,22 @@ public sealed class HandoffEndingTests
         await listed.HideFlyout();
         await listed.Summon();
 
-        Assert.AreEqual(Scope.Recent, listed.Listing.Scope);
+        Assert.AreEqual(Scope.All, listed.Listing.Scope);
         var selected = listed.Listing.Selection.Single();
-        Assert.AreEqual(listed.Listing.Items[0].Id, selected, "Recent's first item, alone (G1)");
+        Assert.AreEqual(listed.Listing.Items[0].Id, selected, "the scope's first item, alone (G1)");
+        Assert.AreEqual(myDog.Id, selected);
         CollectionAssert.Contains(new[] { myCat.Id, myDog.Id, bore.Id }, selected);
     }
 
-    /// <summary>Three pictures, "bore" used a day ago, "my cat" and "my dog" never; All chosen, "my" typed, "my cat" selected.</summary>
-    private static async Task<(StashItem MyCat, StashItem MyDog, StashItem Bore)> Searched(ListedStash listed)
+    /// <summary>Three pictures, "bore" used a day ago, "my cat" and "my dog" never; <paramref name="scope"/> chosen, "my" typed, "my cat" selected.</summary>
+    private static async Task<(StashItem MyCat, StashItem MyDog, StashItem Bore)> Searched(ListedStash listed, Scope scope = Scope.All)
     {
         var bore = await listed.Stash.ImportFixture("bore", "still.png");
         var myCat = await listed.Stash.ImportFixture("my cat", "photo.jpg");
         var myDog = await listed.Stash.ImportFixture("my dog", "transparent.png");
         Assert.IsTrue((await listed.Stash.Store!.RecordUses([bore], listed.Stash.Clock.Now.AddDays(-1))).Succeeded);
         await listed.Summon();
-        await listed.Listing.ShowScope(Scope.All);
+        await listed.Listing.ShowScope(scope);
         await listed.Listing.SetQuery("my");
         CollectionAssert.AreEqual(new[] { myDog.Id, myCat.Id }, listed.Listing.Items.Select(item => item.Id).ToList());
         listed.Listing.Focus(myCat.Id);

@@ -231,7 +231,7 @@ public sealed class WindowActivation
     /// Enter's paste hides the flyout before the target is brought to the front, while its write may still run; a pinned
     /// window stays, and so does a flyout whose dialog was opened, or whose drag was started, before the hide (G2). A flyout a
     /// capture hid meanwhile is left to the capture, which puts back what it hid (G3). Answers whether the flyout is hidden
-    /// once the paste has hidden it, which starts the next summon on Recent (G1).
+    /// once the paste has hidden it, which starts the next summon clean in the scope it was left on (G1).
     /// </summary>
     private bool HideForPaste()
     {

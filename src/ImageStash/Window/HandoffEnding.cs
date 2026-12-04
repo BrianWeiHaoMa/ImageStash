@@ -3,11 +3,11 @@ using ImageStash.Store;
 namespace ImageStash.Window;
 
 /// <summary>
-/// How a use leaves the flyout for its next summon (G1): the one home of "the next summon starts clean", Recent with no
-/// search and its first item, the one just handed over, selected alone. A paste that hid the flyout starts clean once its
-/// use is recorded; a use the flyout stayed up through (a copy, a paste kept up, a landed drag-out a hold kept up) leaves
-/// that start pending for the flyout's next hide, which takes it only while the person has changed neither the search,
-/// the scope nor the selection, nor opened the preview, since the use (<see cref="Listing.PersonsChanges"/>).
+/// How a use leaves the flyout for its next summon (G1): the one home of "the next summon starts clean", the scope it
+/// was left on with no search and its first item, if any, selected alone. A paste that hid the flyout starts clean once
+/// its use is recorded; a use the flyout stayed up through (a copy, a paste kept up, a landed drag-out a hold kept up)
+/// leaves that start pending for the flyout's next hide, which takes it only while the person has changed neither the
+/// search, the scope nor the selection, nor opened the preview, since the use (<see cref="Listing.PersonsChanges"/>).
 /// </summary>
 public sealed partial class Handoff
 {
@@ -53,8 +53,8 @@ public sealed partial class Handoff
         }
     }
 
-    /// <summary>The next summon's clean start: Recent, no search, its first item selected alone (G1, G4); the window's own change, not the person's.</summary>
-    private Task StartClean() => listing.ShowScope(Scope.Recent, byPerson: false);
+    /// <summary>The next summon's clean start: the scope it was left on, no search, its first item selected alone (G1, G4); the window's own change, not the person's.</summary>
+    private Task StartClean() => listing.ShowScope(listing.Scope, byPerson: false);
 
     /// <summary>
     /// A paste's or a landed drag-out's use, then its ending: when it left the flyout <paramref name="hidden"/> and nothing

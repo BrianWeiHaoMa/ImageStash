@@ -162,24 +162,27 @@ public sealed class HandoffPasteTests
     }
 
     [TestMethod]
-    public async Task APasteThatLeavesTheFlyoutHiddenLeavesRecentWithNoSearchAndThePastedItemFirstAndSelectedAlone()
+    [DataRow(Scope.All)]
+    [DataRow(Scope.Recent)]
+    public async Task APasteThatLeavesTheFlyoutHiddenKeepsItsScopeWithNoSearchAndItsFirstItemSelectedAlone(Scope scope)
     {
         using var handing = await Handing.Open();
-        var (myCat, _, bore) = await Searched(handing);
+        var (myCat, myDog, bore) = await Searched(handing, scope);
         var cleared = 0;
         handing.Listing.QueryChangedByWindow += () => cleared++;
 
         var pasted = await handing.Paste([myCat], RecordingTarget.Relay);
 
         Assert.IsTrue(pasted.Succeeded, pasted.Failure?.Sentence);
-        Assert.AreEqual(Scope.Recent, handing.Listing.Scope, "G1: Recent after a paste");
-        Assert.AreEqual(Scope.Recent, handing.Listing.LitChip);
+        Assert.AreEqual(scope, handing.Listing.Scope, "G1: keeps the scope it was left on after a paste");
+        Assert.AreEqual(scope, handing.Listing.LitChip);
         Assert.AreEqual("", handing.Listing.Query, "no search");
         Assert.AreEqual(1, cleared, "the search box emptied with it");
-        CollectionAssert.AreEqual(new[] { myCat.Id, bore.Id }, handing.Listing.Items.Select(item => item.Id).ToList(),
-            "the item just handed over first, its use recorded before Recent was read (G4, G10)");
-        CollectionAssert.AreEqual(new[] { myCat.Id }, handing.Listing.Selection.ToList(), "it alone selected");
-        Assert.AreEqual(myCat.Id, handing.Listing.Focused);
+        var expectedItems = scope == Scope.Recent ? new[] { myCat.Id, bore.Id } : new[] { myDog.Id, myCat.Id, bore.Id };
+        CollectionAssert.AreEqual(expectedItems, handing.Listing.Items.Select(item => item.Id).ToList(),
+            "the scope's items in order, with the use recorded before Recent was read (G4, G10)");
+        CollectionAssert.AreEqual(new[] { expectedItems[0] }, handing.Listing.Selection.ToList(), "its first item alone selected");
+        Assert.AreEqual(expectedItems[0], handing.Listing.Focused);
     }
 
     [TestMethod]
@@ -190,7 +193,9 @@ public sealed class HandoffPasteTests
         var older = await listed.Stash.ImportFixture("older", "still.png");
         Assert.IsTrue((await listed.Stash.Store!.RecordUses([older], start)).Succeeded);
         var pastedItem = await listed.Stash.ImportFixture("pasted", "transparent.png");
-        await listed.Listing.ShowScope(Scope.All);
+        await listed.Summon();
+        await listed.Listing.ShowScope(Scope.Recent);
+        await listed.Listing.SetQuery("pasted");
         listed.Listing.Focus(pastedItem.Id);
         listed.PasteTarget.FromPress(new ForegroundReading(false, RecordingTarget.Relay));
         listed.Stash.Clock.Now = start.AddSeconds(1);
@@ -203,7 +208,7 @@ public sealed class HandoffPasteTests
         await listed.Summon();
 
         var shot = (await listed.Stash.All()).MaxBy(item => item.Id)!;
-        Assert.AreEqual(Scope.Recent, listed.Listing.Scope, "the paste's start on Recent kept");
+        Assert.AreEqual(Scope.Recent, listed.Listing.Scope, "the paste's clean start on Recent kept");
         CollectionAssert.AreEqual(new[] { shot.Id, pastedItem.Id, older.Id }, listed.Listing.Items.Select(item => item.Id).ToList(),
             "G4: the screenshot, never used, by when it was taken, then the pasted item and the older one by their uses");
         CollectionAssert.AreEqual(new[] { pastedItem.Id }, listed.Listing.Selection.ToList(), "G1: the selection the paste left, the capture not selected");
@@ -217,7 +222,7 @@ public sealed class HandoffPasteTests
     }
 
     [TestMethod]
-    public async Task ThreeItemsPastedTogetherLeaveOneOfThemSelectedRecentsFirst()
+    public async Task ThreeItemsPastedTogetherLeaveTheScopesFirstItemSelectedAlone()
     {
         using var handing = await Handing.Open();
         var (myCat, myDog, bore) = await Searched(handing);
@@ -228,25 +233,26 @@ public sealed class HandoffPasteTests
 
         await handing.Paste(three, RecordingTarget.Relay);
 
-        Assert.AreEqual(Scope.Recent, handing.Listing.Scope);
+        Assert.AreEqual(Scope.All, handing.Listing.Scope);
         var selected = handing.Listing.Selection.Single();
-        Assert.AreEqual(handing.Listing.Items[0].Id, selected, "Recent's first item, alone (G1)");
+        Assert.AreEqual(handing.Listing.Items[0].Id, selected, "the scope's first item, alone (G1)");
+        Assert.AreEqual(myDog.Id, selected);
         CollectionAssert.Contains(new[] { myCat.Id, myDog.Id, bore.Id }, selected, "one of the three handed over");
     }
 
     [TestMethod]
-    public async Task APasteWhoseTargetCannotTakeItLeavesTheHiddenFlyoutOnRecentToo()
+    public async Task APasteWhoseTargetCannotTakeItLeavesTheHiddenFlyoutCleanInItsScopeToo()
     {
         using var handing = await Handing.Open();
-        var (myCat, _, _) = await Searched(handing);
+        var (myCat, myDog, _) = await Searched(handing);
         handing.Target.Confirms = new Failure(PasteTargetReasons.Action, "Relay", PasteTargetReasons.Gone);
 
         await handing.Paste([myCat], RecordingTarget.Relay);
 
         Assert.AreEqual(PasteFallback.Copied, handing.Notifications.Shown.Single().Heading);
-        Assert.AreEqual(Scope.Recent, handing.Listing.Scope, "the Copied · press Ctrl+V path hides the flyout as a paste does (G8, G1)");
+        Assert.AreEqual(Scope.All, handing.Listing.Scope, "the Copied · press Ctrl+V path hides the flyout and starts clean in its scope as a paste does (G8, G1)");
         Assert.AreEqual("", handing.Listing.Query);
-        CollectionAssert.AreEqual(new[] { myCat.Id }, handing.Listing.Selection.ToList());
+        CollectionAssert.AreEqual(new[] { myDog.Id }, handing.Listing.Selection.ToList());
     }
 
     [TestMethod]
@@ -271,10 +277,10 @@ public sealed class HandoffPasteTests
     }
 
     [TestMethod]
-    public async Task AUseTheStoreRefusesLeavesTheHandoffStandingAndTheHiddenFlyoutOnRecent()
+    public async Task AUseTheStoreRefusesLeavesTheHandoffStandingAndTheHiddenFlyoutCleanInItsScope()
     {
         using var handing = await Handing.Open();
-        var (myCat, _, bore) = await Searched(handing);
+        var (myCat, _, bore) = await Searched(handing, Scope.Recent);
 
         Outcome pasted;
         // Its writes refused while it is still read, as while another program holds a write lock on it (E3).
@@ -290,7 +296,7 @@ public sealed class HandoffPasteTests
         Assert.IsTrue(pasted.Succeeded, "the handoff stands (G10)");
         Assert.AreEqual(RecordingTarget.Relay, handing.Target.Pasted.Single().Target);
         Assert.HasCount(1, handing.Notices.Shown, "the use's failure named (G35)");
-        Assert.AreEqual(Scope.Recent, handing.Listing.Scope, "Recent all the same");
+        Assert.AreEqual(Scope.Recent, handing.Listing.Scope, "stays on Recent all the same");
         Assert.AreEqual("", handing.Listing.Query);
         CollectionAssert.AreEqual(new[] { bore.Id }, handing.Listing.Items.Select(item => item.Id).ToList(), "Recent lists only what it has recorded");
         CollectionAssert.AreEqual(new[] { bore.Id }, handing.Listing.Selection.ToList(), "its first item selected alone, as after any paste");
@@ -301,7 +307,7 @@ public sealed class HandoffPasteTests
     [DataRow("Ctrl+C")]
     [DataRow("a paste the window stayed up through")]
     [DataRow("a clipboard that cannot be written")]
-    public async Task OnlyAPasteThatLeavesTheFlyoutHiddenStartsTheNextSummonOnRecent(string act)
+    public async Task OnlyAPasteThatLeavesTheFlyoutHiddenStartsCleanAtOnce(string act)
     {
         using var handing = await Handing.Open();
         var (myCat, myDog, _) = await Searched(handing);
@@ -341,7 +347,7 @@ public sealed class HandoffPasteTests
     {
         var clock = new SteppedClock();
         using var handing = await Handing.Open(clock);
-        var (myCat, _, _) = await Searched(handing);
+        var (myCat, myDog, _) = await Searched(handing);
         handing.Clipboard.AtWrite = () =>
         {
             handing.Steps.Add("write");
@@ -379,8 +385,9 @@ public sealed class HandoffPasteTests
         }
         else
         {
-            Assert.AreEqual(Scope.Recent, handing.Listing.Scope, "the flyout hidden: the next summon starts on Recent (G1)");
-            CollectionAssert.AreEqual(new[] { myCat.Id }, handing.Listing.Selection.ToList());
+            Assert.AreEqual(Scope.All, handing.Listing.Scope, "the flyout hidden: keeps its scope with no search (G1)");
+            Assert.AreEqual("", handing.Listing.Query);
+            CollectionAssert.AreEqual(new[] { myDog.Id }, handing.Listing.Selection.ToList());
         }
 
         Assert.HasCount(1, handing.Uses().Where(use => use.Item == myCat.Id), "one use (G10)");
@@ -516,12 +523,13 @@ public sealed class HandoffPasteTests
     /// "my cat" and "my dog" never used, and "bore" used a day ago, searched for <c>my</c>, with "my cat", the second
     /// match, selected; the listing reads the stash afresh first, the three having been added beside it.
     /// </summary>
-    private static async Task<(StashItem MyCat, StashItem MyDog, StashItem Bore)> Searched(Handing handing)
+    private static async Task<(StashItem MyCat, StashItem MyDog, StashItem Bore)> Searched(Handing handing, Scope scope = Scope.All)
     {
         var bore = await handing.Stash.ImportFixture("bore", "still.png");
         var myCat = await handing.Stash.ImportFixture("my cat", "photo.jpg");
         var myDog = await handing.Stash.ImportFixture("my dog", "transparent.png");
         Assert.IsTrue((await handing.Stash.Store!.RecordUses([bore], handing.Stash.Clock.Now.AddDays(-1))).Succeeded);
+        await handing.Listing.ShowScope(scope);
         await handing.Listing.SetQuery("my");
         CollectionAssert.AreEqual(new[] { myDog.Id, myCat.Id }, handing.Listing.Items.Select(item => item.Id).ToList());
         handing.Listing.Focus(myCat.Id);

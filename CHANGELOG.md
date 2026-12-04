@@ -4,6 +4,10 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 
 ## [Unreleased]
 
+### Changed
+
+- Pasting, copying, or dragging a picture out of the flyout now keeps the scope you were on (Recent, Hot, Favorites, or All) for the next open instead of switching back to Recent, while still clearing any search or Untagged filter and selecting that scope's first picture.
+
 ## [0.3.0] - 2026-11-28
 
 ### Added

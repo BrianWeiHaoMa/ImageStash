@@ -267,13 +267,14 @@ public sealed class SummonTests
     }
 
     [TestMethod]
-    public async Task AfterASearchedPasteTheNextSummonShowsRecentWithAnEmptyFocusedBoxAndThePastedItemFirstAndAloneSelected()
+    public async Task AfterASearchedPasteTheNextSummonKeepsItsScopeWithAnEmptyFocusedBoxAndItsFirstItemAloneSelected()
     {
         var relay = PresetTarget.App("Relay");
         var target = new PresetTarget { Before = null };
         using var shown = ShownWindow.Open(target: target);
         var items = await shown.OpenStash(shown.Picture("my cat.png"), shown.Picture("my dog.png"), shown.Picture("bore.png"));
         var cat = items.Single(item => item.Name == "my cat");
+        var bore = items.Single(item => item.Name == "bore");
         TrayDesktop.Run(() =>
         {
             shown.Window.Hide();
@@ -296,12 +297,12 @@ public sealed class SummonTests
         TrayDesktop.Run(() =>
         {
             Assert.IsTrue(shown.Window.IsVisible);
-            Assert.AreEqual(Scope.Recent, shown.Listing.LitChip, "Recent after a paste (G1)");
+            Assert.AreEqual(Scope.All, shown.Listing.LitChip, "keeps its scope after a paste (G1)");
             Assert.AreEqual("", shown.Listing.Query, "with no search");
             Assert.AreEqual("", shown.Search.Text ?? "", "the box empty");
             Assert.IsTrue(shown.Search.IsFocused, "and focused");
-            Assert.AreEqual(cat.Id, shown.Listing.Items[0].Id, "the item just pasted first");
-            CollectionAssert.AreEqual(new[] { cat.Id }, shown.Listing.Selection.ToList(), "and selected alone");
+            Assert.AreEqual(bore.Id, shown.Listing.Items[0].Id, "All's newest item first");
+            CollectionAssert.AreEqual(new[] { bore.Id }, shown.Listing.Selection.ToList(), "and selected alone");
         });
     }
 }

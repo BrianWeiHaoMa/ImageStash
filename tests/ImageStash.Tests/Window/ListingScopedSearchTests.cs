@@ -191,10 +191,10 @@ public sealed class ListingScopedSearchTests
         Assert.IsTrue((await listed.PasteIntoTarget([favorite])).Succeeded);
         await listed.Summon();
 
-        Assert.AreEqual((Scope.Recent, ""), (listed.Listing.Scope, listed.Listing.Query), "a paste's return lands on Recent with no search (G1)");
+        Assert.AreEqual((Scope.Favorites, ""), (listed.Listing.Scope, listed.Listing.Query), "a paste's clean start keeps its scope with no search (G1)");
 
         await listed.Listing.SetQuery("cat");
-        await listed.Listing.ChooseScope(Scope.Favorites);
+        await listed.Listing.ChooseScope(Scope.Recent);
         await listed.Import.Drop(ListedStash.Contents([MediaFixtures.Path("transparent.png")]));
         await listed.Listing.Settle();
 

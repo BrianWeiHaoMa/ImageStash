@@ -8,14 +8,14 @@ namespace ImageStash.Tests.Window;
 /// <summary>
 /// The paste moment across the window's parts, wired as the window wires them over a real store: two typed letters
 /// select the reaction whose word they start, before newer items holding them mid-word (G4, G5); Enter pastes it once into the
-/// target and records one use (G8, G10); the hidden flyout's next summon starts on Recent with no search and that item
-/// selected alone (G1); and the footer counts a multi-selection beside the target's app (G8).
+/// target and records one use (G8, G10); the hidden flyout's next summon starts clean in its scope with no search and
+/// its first item selected alone (G1); and the footer counts a multi-selection beside the target's app (G8).
 /// </summary>
 [TestClass]
 public sealed class PasteMomentTests
 {
     [TestMethod]
-    public async Task TwoLettersSelectTheReactionWhoseWordTheyStartEnterPastesItOnceTheNextSummonStartsOnRecentAndTheFooterCountsSeveral()
+    public async Task TwoLettersSelectTheReactionWhoseWordTheyStartEnterPastesItOnceTheNextSummonKeepsItsScopeCleanAndTheFooterCountsSeveral()
     {
         using var listed = await ListedStash.Open();
         var today = listed.Stash.Clock.Now;
@@ -25,7 +25,7 @@ public sealed class PasteMomentTests
         Assert.IsTrue((await listed.Stash.Store!.RecordUses([reallyTired], listed.Stash.Clock.Now)).Succeeded);
         listed.Stash.Clock.Now = today.AddHours(-2);
         await listed.Stash.Import("Screenshot 2026-11-22 10.30.00");
-        await listed.Stash.Import("bore");
+        var bore = await listed.Stash.Import("bore");
         listed.Stash.Clock.Now = today;
         await listed.Listing.ShowScope(Scope.All);
         listed.PasteTarget.FromPress(new ForegroundReading(false, RecordingTarget.Relay));
@@ -50,10 +50,10 @@ public sealed class PasteMomentTests
         CollectionAssert.AreEqual(new[] { reallyTired.FilePath }, listed.Clipboard.Written.Single().Content.FilePaths.ToList());
         Assert.AreEqual(usesBefore + 1, listed.Uses(), "one use recorded (G10)");
         Assert.AreEqual(1, hides, "the flyout is told to hide (G8)");
-        Assert.AreEqual(Scope.Recent, listed.Listing.Scope, "the next summon starts on Recent (G1)");
+        Assert.AreEqual(Scope.All, listed.Listing.Scope, "the next summon keeps its scope (G1)");
         Assert.AreEqual("", listed.Listing.Query, "with no search");
-        CollectionAssert.AreEqual(new[] { reallyTired.Id }, listed.Listing.SelectedItems.Select(item => item.Id).ToList(), "the item just pasted, selected alone");
-        Assert.AreEqual(reallyTired.Id, listed.Listing.Items[0].Id, "and first");
+        CollectionAssert.AreEqual(new[] { bore.Id }, listed.Listing.SelectedItems.Select(item => item.Id).ToList(), "the scope's first item selected alone");
+        Assert.AreEqual(bore.Id, listed.Listing.Items[0].Id, "and first");
 
         await listed.Listing.ShowScope(Scope.All);
         listed.Listing.SelectAll();

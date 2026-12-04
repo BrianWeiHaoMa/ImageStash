@@ -307,21 +307,22 @@ public sealed class ImportEndTests
     }
 
     [TestMethod]
-    public async Task APastesReturnToRecentWhileTheImportRunsIsTheWindowsOwn()
+    public async Task APastesCleanStartWhileTheImportRunsIsTheWindowsOwn()
     {
         using var listed = await ListedStash.Open();
         var older = await listed.Stash.ImportFixture("older", "still.png");
-        await listed.Listing.ShowScope(Scope.All);
+        await listed.Listing.ShowScope(Scope.Favorites);
+        await listed.Listing.SetQuery("older");
         var held = new HeldBackFile(MediaFixtures.Path("transparent.png"));
         var running = listed.Import.Drop(held.Drop);
         var pasted = await listed.PasteIntoTarget([older]);
         Assert.IsTrue(pasted.Succeeded, pasted.Failure?.Sentence);
-        Assert.AreEqual(Scope.Recent, listed.Listing.Scope, "the hidden flyout starts the next summon on Recent");
+        Assert.AreEqual((Scope.Favorites, ""), (listed.Listing.Scope, listed.Listing.Query), "the hidden flyout starts clean in its scope with no search");
 
         held.Release();
         var added = (await running).Single().Item!;
 
-        AssertShown(listed, [added.Id], "the paste's return to Recent is not the person's change (G1, G12)");
+        AssertShown(listed, [added.Id], "the paste's clean start is not the person's change (G1, G12)");
     }
 
     [TestMethod]
