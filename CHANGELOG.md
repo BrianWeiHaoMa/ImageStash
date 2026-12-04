@@ -4,6 +4,8 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-04
+
 ### Changed
 
 - Pinned mode is now remembered across quits and restarts: if ImageStash was pinned when it last exited, launching it again (or opening it the first time after a quiet sign-in start) reopens it in pinned mode at its remembered size and position. Clicking Close (`X`) or Unpin returns it to flyout mode as before.
