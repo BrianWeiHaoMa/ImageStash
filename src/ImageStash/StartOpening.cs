@@ -11,7 +11,8 @@ namespace ImageStash;
 /// <param name="openStore">A stash folder opened as the start opens it: its pending steps resolved and its Open with… copies classified.</param>
 /// <param name="applyTravelling">The travelling settings put in effect in the running app, as after a live import (G36).</param>
 /// <param name="summonFromTray">The tray's summon, which a left-click on the tray icon and a second launch run too (G3, G34).</param>
-/// <param name="summonPinned">The window opened pinned, as on G2's first run.</param>
+/// <param name="summonPinned">The window opened pinned, as on G2's first run or when the previous run ended pinned.</param>
+/// <param name="rememberPinned">Marks a quiet sign-in start whose previous run ended pinned so its first summon opens pinned (G2, G3).</param>
 internal sealed class StartOpening(
     TrayMenu trayMenu,
     Listing listing,
@@ -21,21 +22,38 @@ internal sealed class StartOpening(
     Func<string, Task<StoreOpening>> openStore,
     Func<Settings, Outcome> applyTravelling,
     Action summonFromTray,
-    Action summonPinned)
+    Action summonPinned,
+    Action? rememberPinned = null)
 {
     /// <summary>
     /// A start given <paramref name="args"/>, after the settings it read and the keeper it made of them: a later launch by
-    /// hand shows the window at once, as a tray click would, which then shows the opening, the stash, or why it did not open
-    /// (G3, G35); a first run shows nothing until it knows whether its stash is empty, then opens pinned over an empty one
-    /// whatever the start, and otherwise, launched by hand, shows the window as a tray click would (G2, G3). The start at
-    /// sign-in opens no stash window but G2's. <paramref name="opened"/> keeps the store the moment it opens.
+    /// hand shows the window at once, pinned when the previous run ended pinned and otherwise as a tray click would, which
+    /// then shows the opening, the stash, or why it did not open (G2, G3, G35); a first run shows nothing until it knows
+    /// whether its stash is empty, then opens pinned over an empty one whatever the start, and otherwise, launched by hand,
+    /// shows the window as a tray click would (G2, G3). The start at sign-in opens no stash window but G2's, keeping a
+    /// remembered pinned state for the run's first summon. <paramref name="opened"/> keeps the store the moment it opens.
     /// </summary>
     public async Task Run(IReadOnlyList<string> args, SettingsLoad settings, SettingsKeeper keeper, Action<StashStore> opened)
     {
         var byHand = !Launch.IsAtSignIn(args);
-        if (byHand && !settings.FirstRun)
+        if (!settings.FirstRun)
         {
-            summonFromTray();
+            if (byHand)
+            {
+                if (settings.Settings.Pinned)
+                {
+                    rememberPinned?.Invoke();
+                    summonPinned();
+                }
+                else
+                {
+                    summonFromTray();
+                }
+            }
+            else if (settings.Settings.Pinned)
+            {
+                rememberPinned?.Invoke();
+            }
         }
 
         var store = await OpenStash(settings, keeper, opened);

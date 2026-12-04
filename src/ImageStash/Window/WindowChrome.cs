@@ -97,6 +97,8 @@ public sealed class WindowChrome
         {
             settings.Change(s => s with { PinnedPosition = new WindowPosition(place.X, place.Y) });
         }
+
+        RememberPinned(true);
     }
 
     /// <summary>The pin button again: the window stays showing, as a flyout where it is, at the flyout's size; its activation is the caller's.</summary>
@@ -109,7 +111,24 @@ public sealed class WindowChrome
         window.Hide();
         placing = false;
         Apply(pinnedNow: false);
+        RememberPinned(false);
         ShowAt(Summon.Unpinned(at, Displays(), settings.Current.FlyoutSize.UsableOr(WindowSize.FlyoutDefault)));
+    }
+
+    /// <summary>Close on the pinned window unpins it and clears the remembered pinned state for future starts (G2, G3).</summary>
+    public void UnpinForClose()
+    {
+        Apply(pinnedNow: false);
+        RememberPinned(false);
+    }
+
+    /// <summary>Remembers whether the window is pinned across exits and restarts, writing only when it changes (G2, G3).</summary>
+    public void RememberPinned(bool pinnedNow)
+    {
+        if (settings.Current.Pinned != pinnedNow)
+        {
+            settings.Change(s => s with { Pinned = pinnedNow });
+        }
     }
 
     /// <summary>

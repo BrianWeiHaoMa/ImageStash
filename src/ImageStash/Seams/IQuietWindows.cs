@@ -35,6 +35,14 @@ public interface IQuietWindows
     Outcome<IDisposable> TakeActivation(Avalonia.Controls.Window window);
 
     /// <summary>
+    /// Brings <paramref name="window"/>, a shown window of ImageStash's, to the foreground with keyboard focus so typing
+    /// and Esc reach it and clicking outside deactivates it (G1, G2). Returns whether the platform reports the window as
+    /// the foreground window afterwards; false when the platform refuses activation (for example, while an elevated window
+    /// is in front). Sends no synthetic input (N3). Called on the UI thread.
+    /// </summary>
+    bool BringToFront(Avalonia.Controls.Window window);
+
+    /// <summary>
     /// Asks that <paramref name="window"/>, a window of ImageStash's own, have its corners rounded as the platform rounds
     /// its own windows, the radius the platform's: the recording's bar and the notifications, undecorated, and the stash
     /// window, undecorated as the flyout and given the platform's title bar when pinned, the rounding holding through

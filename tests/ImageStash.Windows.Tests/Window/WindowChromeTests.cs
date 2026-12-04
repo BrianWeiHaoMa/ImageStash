@@ -58,6 +58,7 @@ public sealed class WindowChromeTests
             Assert.IsTrue(window.IsVisible, "still showing");
             Assert.IsTrue(shown.Search.IsFocused, "the search box keeps focus");
             Assert.AreEqual(new WindowPosition(expected.X, expected.Y), shown.Settings.Current.PinnedPosition, "the first pin's place is the pinned window's from then on (G2)");
+            Assert.IsTrue(shown.Settings.Current.Pinned, "pinning is remembered across restarts (G2, G3)");
             Assert.AreEqual(WindowSize.PinnedDefault, shown.Settings.Current.PinnedSize, "nor the user's resize");
             return window.Position;
         });
@@ -79,6 +80,7 @@ public sealed class WindowChromeTests
             Assert.IsTrue(window.IsVisible, "still showing");
             Assert.IsTrue(shown.Search.IsFocused, "with the search box focused");
             Assert.AreEqual(new WindowPosition(pinnedAt.X, pinnedAt.Y), shown.Settings.Current.PinnedPosition, "the unpin's placements are not the user's");
+            Assert.IsFalse(shown.Settings.Current.Pinned, "unpinning clears the remembered pinned state (G2, G3)");
             Assert.AreEqual(WindowSize.PinnedDefault, shown.Settings.Current.PinnedSize);
         });
     }
@@ -380,6 +382,7 @@ public sealed class WindowChromeTests
         {
             Assert.IsFalse(shown.Window.IsVisible, "hidden, not closed (G3)");
             Assert.IsFalse(shown.Window.ShowInTaskbar, "unpinned (G2)");
+            Assert.IsFalse(shown.Settings.Current.Pinned, "Close clears the remembered pinned state (G2, G3)");
             Assert.IsTrue(shown.Window.Topmost);
             Assert.AreEqual(WindowDecorations.None, shown.Window.WindowDecorations);
             var pin = shown.Window.GetVisualDescendants().OfType<ToggleButton>().Single(control => Avalonia.Automation.AutomationProperties.GetName(control) is "Keep open" or "Unpin");
@@ -476,6 +479,44 @@ public sealed class WindowChromeTests
             var titleBar = new PixelRect(window.Position.X, window.Position.Y, outer.Width, (int)Math.Ceiling(Summon.TitleStrip * window.RenderScaling));
             Assert.IsTrue(Summon.DisplaysOf(window.Screens).Any(display => display.WorkingArea.Intersects(titleBar)),
                 $"the title bar the user grabs the window by is on a display (G1, G2): {titleBar}");
+        });
+    }
+
+    [TestMethod]
+    public async Task AQuietSignInWithRememberedPinnedOpensPinnedOnTheFirstSummonAndUnpinsOnClose()
+    {
+        using var shown = ShownWindow.Open();
+        var area = TrayDesktop.Get(() => shown.Window.Screens.Primary!.WorkingArea);
+        var scaling = TrayDesktop.Get(() => shown.Window.Screens.Primary!.Scaling);
+        var size = new WindowSize(660, 580);
+        var place = new WindowPosition(area.X + 40, area.Y + 30);
+        TrayDesktop.Run(() =>
+        {
+            shown.Settings.Change(s => s with { Pinned = true, PinnedSize = size, PinnedPosition = place });
+            shown.Window.Hide();
+            shown.Window.OpenPinnedOnNextSummon();
+            shown.Window.SummonFromTray();
+        });
+        await Task.Delay(300);
+
+        TrayDesktop.Run(() =>
+        {
+            Assert.IsTrue(shown.Window.IsVisible);
+            Assert.IsTrue(shown.Window.ShowInTaskbar, "opened pinned at its first summon after a quiet sign-in (G2, G3)");
+            Assert.AreEqual(WindowDecorations.Full, shown.Window.WindowDecorations);
+            Assert.AreEqual(new PixelPoint(place.X, place.Y), shown.Window.Position);
+            AssertFrame(new PixelSize((int)Math.Round(size.Width * scaling), (int)Math.Round(size.Height * scaling)), shown.Window, "at the remembered pinned size");
+            shown.Window.Close();
+        });
+        await Task.Delay(200);
+
+        TrayDesktop.Run(shown.Window.SummonFromTray);
+        await Task.Delay(300);
+
+        TrayDesktop.Run(() =>
+        {
+            Assert.IsFalse(shown.Window.ShowInTaskbar, "after Close, the next summon opens as a flyout again (G2)");
+            Assert.IsFalse(shown.Settings.Current.Pinned);
         });
     }
 

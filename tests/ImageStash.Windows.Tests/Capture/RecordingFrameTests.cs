@@ -537,6 +537,8 @@ public sealed class RecordingFrameTests
 
         public Outcome<IDisposable> TakeActivation(Avalonia.Controls.Window window) => real.TakeActivation(window);
 
+        public bool BringToFront(Avalonia.Controls.Window window) => real.BringToFront(window);
+
         public void RoundCorners(Avalonia.Controls.Window window) => real.RoundCorners(window);
 
         public PixelRect? TrayIconRectangle() => real.TrayIconRectangle();

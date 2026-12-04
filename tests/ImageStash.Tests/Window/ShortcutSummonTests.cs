@@ -155,6 +155,8 @@ public sealed class ShortcutSummonTests
 
         public Outcome<IDisposable> TakeActivation(Avalonia.Controls.Window window) => throw new NotSupportedException("The press activates nothing.");
 
+        public bool BringToFront(Avalonia.Controls.Window window) => throw new NotSupportedException("The press activates nothing.");
+
         public void RoundCorners(Avalonia.Controls.Window window) => throw new NotSupportedException("The press shows no notification or bar.");
 
         public PixelRect? TrayIconRectangle() => null;

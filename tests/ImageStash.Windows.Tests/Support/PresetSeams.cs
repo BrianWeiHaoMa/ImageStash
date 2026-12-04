@@ -239,6 +239,8 @@ public sealed class TrayIconMidScreen(WindowsQuietWindows real, bool? animationE
 
     public Outcome<IDisposable> TakeActivation(Avalonia.Controls.Window window) => real.TakeActivation(window);
 
+    public bool BringToFront(Avalonia.Controls.Window window) => real.BringToFront(window);
+
     public void RoundCorners(Avalonia.Controls.Window window) => real.RoundCorners(window);
 
     public PixelRect? TrayIconRectangle() => Icon;
@@ -280,6 +282,12 @@ public sealed class NoTrayIcon : IQuietWindows
     {
         window.Activate();
         return Outcome<IDisposable>.Of(new MemoryStream());
+    }
+
+    public bool BringToFront(Avalonia.Controls.Window window)
+    {
+        window.Activate();
+        return window.IsActive;
     }
 
     /// <summary>The windows asked to be rounded, in order: they keep their square corners, since what this stand-in stands in for is the tray icon alone.</summary>

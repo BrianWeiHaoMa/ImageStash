@@ -27,6 +27,7 @@ public sealed class WindowActivation
     private readonly Func<bool> dialogUp;
     private readonly Func<bool> dragInProgress;
     private readonly FocusLossHide focusLoss;
+    private readonly InactiveFlyoutWatch inactiveWatch;
     private bool notificationHasFocus;
     private SettingsWindow? settingsPage;
 
@@ -36,6 +37,7 @@ public sealed class WindowActivation
     private bool ownShowingRuns;
     private int ownShowings;
     private bool activationUnread;
+    private bool keepTargetOnRetry;
     private int timesShown;
     private readonly PasteHide forPaste;
 
@@ -55,7 +57,7 @@ public sealed class WindowActivation
     /// is over the window, which the hide for a loss of focus waits on (G2), reading the button on <paramref name="clock"/>.
     /// </summary>
     public WindowActivation(Avalonia.Controls.Window window, WindowChrome chrome, Editing editing, Preview preview, PasteTargetHolder pasteTarget, ITarget targets, PressOnce heldKeys, Func<bool> dialogUp, Func<bool> dragInProgress,
-        Func<bool> primaryButtonHeld, Func<bool> dragOver, TimeProvider clock)
+        Func<bool> primaryButtonHeld, Func<PixelPoint?> pointerPosition, Func<bool> bringForwardAndFocus, Func<bool> dragOver, TimeProvider clock)
     {
         this.window = window;
         this.chrome = chrome;
@@ -72,6 +74,26 @@ public sealed class WindowActivation
         this.dialogUp = dialogUp;
         this.dragInProgress = dragInProgress;
         focusLoss = new FocusLossHide(primaryButtonHeld, dragOver, FocusLeft, () => HideWindow(), clock, action => Dispatcher.UIThread.Post(action));
+        inactiveWatch = new InactiveFlyoutWatch(
+            () => window.IsVisible && !window.IsActive && window.WindowState != WindowState.Minimized,
+            FocusLeft,
+            primaryButtonHeld,
+            pointerPosition,
+            chrome.Outer,
+            () =>
+            {
+                if (!keepTargetOnRetry)
+                {
+                    return bringForwardAndFocus() || window.IsActive;
+                }
+
+                var activated = false;
+                WithOwnActivation(() => activated = bringForwardAndFocus());
+                return activated || window.IsActive;
+            },
+            focusLoss.FocusMayHaveLeft,
+            clock,
+            action => Dispatcher.UIThread.Post(action));
 
         // Judged once the events have settled: a change of the window's own frame deactivates it for a moment without
         // focus going to another app, and only that loss hides the flyout (G2).
@@ -90,8 +112,9 @@ public sealed class WindowActivation
             // Activated, the flyout stands above its Settings page again, whatever caused it.
             chrome.WindowActivated();
             focusLeftDuringEdit = false;
-            // Focus is back: a hide waiting on a held button has nothing left to wait for (G2).
+            // Focus is back: a hide waiting on a held button or an inactive-flyout watch has nothing left to wait for (G2).
             focusLoss.Stop();
+            inactiveWatch.Stop();
             if (ownShowingRuns)
             {
                 ownActivationExpected = false;
@@ -123,11 +146,27 @@ public sealed class WindowActivation
                 e.Cancel = true;
                 // Unpinned by it, the window's next summon is a flyout's: its preview closes as at a flyout's hide (G1).
                 Hide(pinnedAfter: false, forCapture: false);
-                chrome.Apply(pinnedNow: false);
+                chrome.UnpinForClose();
                 // A window closed while minimised would show minimised at the next summon; hidden, this changes nothing on screen.
                 window.WindowState = WindowState.Normal;
             }
         };
+        window.Closed += (_, _) =>
+        {
+            focusLoss.Stop();
+            inactiveWatch.Stop();
+        };
+    }
+
+    /// <summary>
+    /// Called right after a summon shows or restores the window: retries activation and guards outside clicks if it did
+    /// not become active (G1, G2). <paramref name="keepTarget"/> preserves the summon's existing paste target (shortcut,
+    /// notification click that kept its target, unpin); otherwise a later activation refreshes the target as G8 says.
+    /// </summary>
+    public void ShownForSummon(bool keepTarget = false)
+    {
+        keepTargetOnRetry = keepTarget;
+        inactiveWatch.Start();
     }
 
     /// <summary>A summon from the tray, or the first run's pinned one: the target is the window that had focus just before (G8).</summary>
@@ -333,6 +372,7 @@ public sealed class WindowActivation
     {
         ClosePreviewAtHide(pinnedAfter, forCapture);
         focusLoss.Stop();
+        inactiveWatch.Stop();
         // A key held as the window hides is let go where it will not see it, so its next press acts at the next summon.
         heldKeys.Released();
         // A window that hides while not the active one keeps its popups: no tag menu or list is left behind (F4).

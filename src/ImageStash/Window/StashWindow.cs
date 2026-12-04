@@ -72,6 +72,8 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
 
     /// <summary>The drag out of the window in progress, or null; a chip it is dropped on takes it (G17).</summary>
     private OwnDrag? ownDrag;
+    // Set when a quiet sign-in start loaded a remembered pinned state so the run's first summon opens pinned (G2, G3).
+    private bool pinnedAtNextSummon;
     private readonly WindowActivation activation;
 
     public StashWindow(Listing listing, Notices notices, SettingsKeeper settings, Import import, Handoff handoff, Editing editing, OpenWith openWith, Moving moving, Transferring transferring, PlatformSeams seams)
@@ -158,7 +160,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
 
         // Before Wire: its handlers of the window's activation, deactivation and Close come first.
         activation = new WindowActivation(this, chrome, editing, preview, pasteTarget, seams.Target, heldKeys, () => DialogUp, () => DragInProgress,
-            quietWindows.PrimaryButtonHeld, () => dropTarget.DragOver, LocalClock.Instance);
+            quietWindows.PrimaryButtonHeld, quietWindows.PointerPosition, BringForwardAndFocus, () => dropTarget.DragOver, LocalClock.Instance);
         dropTarget.Dropped += activation.DropTaken;
         activation.Hidden += flyout => _ = handoff.WindowHidden(flyout);
         CaptureHiding = new CaptureReturn(this, chrome, activation, seams.Target, seams.WindowOrder, () => DialogUp, () => DragInProgress, FocusContent).Hiding;
@@ -243,7 +245,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         {
             activation.WithOwnActivation(() =>
             {
-                Activate();
+                BringForward();
                 FocusContent();
             });
         }
@@ -279,7 +281,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
                 ReadForSummon(flyout: false);
                 activation.WithOwnActivation(() =>
                 {
-                    Activate();
+                    BringForward();
                     FocusContent();
                 });
             }
@@ -287,29 +289,34 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
             return;
         }
 
-        activation.WithOwnActivation(() => SummonFlyoutAt(() => Summon.AtAnchor(anchor, chrome.Displays(), settings.Current.FlyoutSize.UsableOr(WindowSize.FlyoutDefault))));
+        activation.WithOwnActivation(() => SummonFlyoutAt(() => Summon.AtAnchor(anchor, chrome.Displays(), settings.Current.FlyoutSize.UsableOr(WindowSize.FlyoutDefault)), keepTarget: true));
     }
 
-    /// <summary>The first run with an empty stash opens the window pinned (G2).</summary>
+    /// <summary>Marks a quiet sign-in start whose previous run ended pinned so the first summon opens pinned (G2, G3).</summary>
+    public void OpenPinnedOnNextSummon() => pinnedAtNextSummon = true;
+
+    /// <summary>Opens the window pinned, at its remembered place and size: on first run with an empty stash or when the previous run ended pinned (G2, G3).</summary>
     public void SummonPinned()
     {
+        pinnedAtNextSummon = false;
         CaptureHiding.Forget();
         activation.ReadTargetAtSummon();
         ReadForSummon(flyout: false);
         thumbnails.RetryFailed();
         chrome.Apply(pinnedNow: true);
+        chrome.RememberPinned(true);
         ShowAt(chrome.PinnedPlace());
     }
 
     /// <summary>
     /// Every summon's one path (G1): the content as the last hide left it, the search box focused with its text selected
     /// unless an open edit, or a preview the hide kept, takes the focus; the pinned window brought forward where it is,
-    /// else the flyout shown at <paramref name="flyoutPlace"/>.
+    /// else opened pinned when a quiet sign-in start kept a remembered pinned state, else the flyout shown at <paramref name="flyoutPlace"/>.
     /// </summary>
-    private void SummonFlyoutAt(Func<PixelRect> flyoutPlace)
+    private void SummonFlyoutAt(Func<PixelRect> flyoutPlace, bool keepTarget = false)
     {
         // Only a flyout shown again after a hide; one still showing, or the pinned window, keeps its selection whole (G1).
-        ReadForSummon(flyout: !IsVisible);
+        ReadForSummon(flyout: !IsVisible && !pinnedAtNextSummon);
         thumbnails.RetryFailed();
         if (chrome.Pinned && IsVisible)
         {
@@ -318,13 +325,23 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
                 WindowState = WindowState.Normal;
             }
 
-            Activate();
+            BringForward();
             FocusAtSummon();
+            activation.ShownForSummon(keepTarget);
+            return;
+        }
+
+        if (pinnedAtNextSummon)
+        {
+            pinnedAtNextSummon = false;
+            chrome.Apply(pinnedNow: true);
+            chrome.RememberPinned(true);
+            ShowAt(chrome.PinnedPlace(), keepTarget);
             return;
         }
 
         chrome.Apply(pinnedNow: false);
-        ShowAt(flyoutPlace());
+        ShowAt(flyoutPlace(), keepTarget);
     }
 
     /// <summary>
@@ -738,7 +755,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         }
 
         activation.NotificationClickRead();
-        activation.WithOwnActivation(() => SummonFlyoutAt(Place));
+        activation.WithOwnActivation(() => SummonFlyoutAt(Place, keepTarget: true));
     }
 
     /// <summary>
@@ -760,16 +777,41 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     {
         handoff.WindowPinChanged();
         chrome.Unpin();
-        Activate();
+        BringForward();
         FocusContent();
+        activation.ShownForSummon(keepTarget: true);
     });
 
     /// <summary>Shows the window placed on <paramref name="place"/>, activated, with focus where a summon puts it (G1).</summary>
-    private void ShowAt(PixelRect place)
+    private void ShowAt(PixelRect place, bool keepTarget = false)
     {
         chrome.ShowAt(place);
-        Activate();
+        BringForward();
         FocusAtSummon();
+        activation.ShownForSummon(keepTarget);
+    }
+
+    /// <summary>Brings the window to the foreground, falling back through the platform seam if plain activation was refused (G1, G2).</summary>
+    private bool BringForward()
+    {
+        Activate();
+        if (IsActive)
+        {
+            return true;
+        }
+
+        return quietWindows.BringToFront(this) || IsActive;
+    }
+
+    private bool BringForwardAndFocus()
+    {
+        if (!BringForward())
+        {
+            return false;
+        }
+
+        FocusAtSummon();
+        return true;
     }
 
     /// <summary>

@@ -472,6 +472,8 @@ public sealed class RefusedActivation : IQuietWindows
 
     public Outcome<IDisposable> TakeActivation(Avalonia.Controls.Window window) => new Failure("Activate the notification", window.Title ?? "", "it could not be brought to the front");
 
+    public bool BringToFront(Avalonia.Controls.Window window) => false;
+
     public void RoundCorners(Avalonia.Controls.Window window) => throw new NotSupportedException("The notification is rounded by the real seam.");
 
     public PixelRect? TrayIconRectangle() => null;

@@ -54,6 +54,43 @@ public sealed class StartOpeningTests
         var shows = await StartShows.Run(AtSignIn, later.Settings, later.Keeper, later.Stash, later.OpenStore);
 
         Assert.IsEmpty(shows.Asked, "the start at sign-in opens no stash window after a first run (G3)");
+        Assert.IsFalse(shows.RememberedPinned, "not pinned in the previous run");
+        Assert.AreEqual(outcome == Ending.Opened ? StashState.Open : StashState.Failed, shows.Listing.State);
+    }
+
+    [TestMethod]
+    [DataRow(Ending.Opened)]
+    [DataRow(Ending.SettingsUnreadable)]
+    [DataRow(Ending.ImportUnfinished)]
+    [DataRow(Ending.StoreFailed)]
+    public async Task ALaterLaunchByHandWhenThePreviousRunEndedPinnedOpensPinnedOnceBeforeTheStashSettles(Ending outcome)
+    {
+        using var later = await LaterStart.Of(outcome, pinned: true);
+
+        var shows = await StartShows.Run(ByHand, later.Settings, later.Keeper, later.Stash, later.OpenStore);
+
+        var expected = outcome == Ending.SettingsUnreadable ? StartShows.Tray : StartShows.Pinned;
+        CollectionAssert.AreEqual(new[] { (expected, StashState.Opening) }, shows.Asked,
+            "pinned when the previous run saved pinned, else flyout when settings could not be read (G2, G3)");
+        Assert.AreEqual(outcome != Ending.SettingsUnreadable, shows.RememberedPinned,
+            "also marked before the posted pinned show so an early shortcut cannot flash a flyout first");
+        Assert.AreEqual(outcome == Ending.Opened ? StashState.Open : StashState.Failed, shows.Listing.State);
+    }
+
+    [TestMethod]
+    [DataRow(Ending.Opened)]
+    [DataRow(Ending.SettingsUnreadable)]
+    [DataRow(Ending.ImportUnfinished)]
+    [DataRow(Ending.StoreFailed)]
+    public async Task ALaterStartAtSignInWhenThePreviousRunEndedPinnedOpensNoWindowAndRemembersPinnedForTheFirstSummon(Ending outcome)
+    {
+        using var later = await LaterStart.Of(outcome, pinned: true);
+
+        var shows = await StartShows.Run(AtSignIn, later.Settings, later.Keeper, later.Stash, later.OpenStore);
+
+        Assert.IsEmpty(shows.Asked, "the start at sign-in still opens no stash window after a first run (G3)");
+        Assert.AreEqual(outcome != Ending.SettingsUnreadable, shows.RememberedPinned,
+            "the remembered pinned state is kept for the run's first summon when settings were read (G2, G3)");
         Assert.AreEqual(outcome == Ending.Opened ? StashState.Open : StashState.Failed, shows.Listing.State);
     }
 
@@ -132,7 +169,7 @@ public sealed class StartOpeningTests
 
         public Func<string, Task<StoreOpening>>? OpenStore { get; }
 
-        public static async Task<LaterStart> Of(Ending outcome)
+        public static async Task<LaterStart> Of(Ending outcome, bool pinned = false)
         {
             switch (outcome)
             {
@@ -146,7 +183,7 @@ public sealed class StartOpeningTests
                     await listed.Settings.Flush();
                     var keeper = MovingStash.Keeper(listed.Stash, []);
                     Assert.IsNotNull(keeper.Current.ImportPending, "a record on disk at the start");
-                    return new LaterStart(listed.Stash, Read(listed.Stash.Outside("settings"), listed.Stash.Retry), keeper, null, listed);
+                    return new LaterStart(listed.Stash, Read(listed.Stash.Outside("settings"), listed.Stash.Retry, pinned), keeper, null, listed);
                 }
 
                 case Ending.SettingsUnreadable:
@@ -166,25 +203,25 @@ public sealed class StartOpeningTests
                     var keeper = MovingStash.Keeper(stash, []);
                     var notAFolder = stash.Outside("not a folder");
                     File.WriteAllText(notAFolder, "a file where the stash folder should be");
-                    return new LaterStart(stash, Read(stash.Outside("settings"), stash.Retry), keeper, _ => stash.OpenAt(notAFolder));
+                    return new LaterStart(stash, Read(stash.Outside("settings"), stash.Retry, pinned), keeper, _ => stash.OpenAt(notAFolder));
                 }
 
                 default:
                 {
                     var stash = new TestStash();
                     var keeper = MovingStash.Keeper(stash, []);
-                    return new LaterStart(stash, Read(stash.Outside("settings"), stash.Retry), keeper, null);
+                    return new LaterStart(stash, Read(stash.Outside("settings"), stash.Retry, pinned), keeper, null);
                 }
             }
         }
 
         /// <summary>The settings as a later start reads them: the file an earlier start wrote.</summary>
-        private static SettingsLoad Read(string folder, TimeSpan retry)
+        private static SettingsLoad Read(string folder, TimeSpan retry, bool pinned)
         {
             var load = ImageStash.Store.Settings.Load(folder, retry);
             Assert.IsFalse(load.FirstRun);
             Assert.IsTrue(load.AsSaved);
-            return load;
+            return pinned ? load with { Settings = load.Settings with { Pinned = true } } : load;
         }
 
         public void Dispose()

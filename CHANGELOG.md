@@ -4,6 +4,14 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 
 ## [Unreleased]
 
+### Changed
+
+- Pinned mode is now remembered across quits and restarts: if ImageStash was pinned when it last exited, launching it again (or opening it the first time after a quiet sign-in start) reopens it in pinned mode at its remembered size and position. Clicking Close (`X`) or Unpin returns it to flyout mode as before.
+
+### Fixed
+
+- Launching ImageStash (for example from the Start Menu or Windows Search) now reliably activates and focuses the window, and clicking outside a flyout that Windows left unfocused dismisses it in a single click instead of requiring a click inside first.
+
 ## [0.3.1] - 2026-12-04
 
 ### Changed

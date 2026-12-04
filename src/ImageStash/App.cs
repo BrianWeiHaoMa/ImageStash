@@ -250,7 +250,9 @@ public sealed class App : Application
     private void OpenStash(IClassicDesktopStyleApplicationLifetime desktop, TrayMenu trayMenu, SettingsLoad settings, Listing listing, SettingsKeeper keeper)
     {
         var start = new StartOpening(trayMenu, listing, seams.Locations, seams.RecycleBin, HeldFileRetry.Duration, OpenStore, ApplyTravelling,
-            () => Dispatcher.UIThread.Post(ShowWindow), () => window!.SummonPinned());
+            () => Dispatcher.UIThread.Post(ShowWindow),
+            () => Dispatcher.UIThread.Post(() => window!.SummonPinned()),
+            () => window!.OpenPinnedOnNextSummon());
         _ = start.Run(args, settings, keeper, opened => store = opened);
         // The store the field holds at exit: the start's, or the one a Move opened since.
         desktop.Exit += (_, _) => store?.Dispose();

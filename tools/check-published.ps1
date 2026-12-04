@@ -299,7 +299,11 @@ try {
     $exited = $second.WaitForExit(5000)
     Check ($exited -and $second.ExitCode -eq 0) ("a second launch exited with 0 within five seconds (after {0} ms)" -f $clock.ElapsedMilliseconds)
     Check ((CopyProcesses).Count -eq 1) 'one ImageStash.Windows process remained'
-    $expectShown = if ($createdAppData) { 'pinned' } else { 'flyout' }
+    $expectPinned = $createdAppData
+    if (-not $createdAppData) {
+        try { $expectPinned = (Get-Content -Raw -Path $settingsFile | ConvertFrom-Json).pinned -eq $true } catch { $expectPinned = $false }
+    }
+    $expectShown = if ($expectPinned) { 'pinned' } else { 'flyout' }
     Check (WaitFor { [StashWindows]::Showing($first.Id) -eq $expectShown } 5) "the second launch had the running instance show its window as a tray click would, the $expectShown one, and no other (G3, F4): '$([StashWindows]::Showing($first.Id))'"
     $after = Snapshot
     Check ($after -eq $before) "the second launch changed no file under $appData"
@@ -320,9 +324,14 @@ try {
     }
     Check (-not $fresh.HasExited) 'after the first ended, a fresh launch keeps running'
     Check (WaitFor { Test-Path $openWithMarker -PathType Leaf } 20) "after the first ended, the fresh launch made $openWithMarker again at its start"
-    # Settings from an earlier run, so no first run: a launch by hand shows the window as a tray click would, above the
-    # tray; a start as Windows makes it at sign-in, with the Run value's argument, shows none (G3).
-    Check (WaitFor { [StashWindows]::Showing($fresh.Id) -eq 'flyout' } 5) "the fresh launch by hand shows the stash window above the tray as a tray click would, and no other (G3, F4): '$([StashWindows]::Showing($fresh.Id))'"
+    # Settings from an earlier run, so no first run: a launch by hand reopens pinned when the previous run ended pinned
+    # (as the first run did) and otherwise shows the flyout above the tray; a start at sign-in shows none (G2, G3).
+    if ($createdAppData) {
+        $savedPinned = (Get-Content -Raw -Path $settingsFile | ConvertFrom-Json).pinned -eq $true
+        Check $savedPinned "the first run's pinned state was persisted to $settingsFile (G2, G3)"
+    }
+    $expectFresh = if ($expectPinned) { 'pinned' } else { 'flyout' }
+    Check (WaitFor { [StashWindows]::Showing($fresh.Id) -eq $expectFresh } 5) "the fresh launch by hand shows the stash window ($expectFresh), and no other (G2, G3, F4): '$([StashWindows]::Showing($fresh.Id))'"
     Stop-Process -Id $fresh.Id -Force
     $fresh.WaitForExit()
     $signedIn = Start-Process -FilePath $exe -ArgumentList ([StashWindows]::SignInArgument) -PassThru
@@ -339,6 +348,7 @@ try {
         Set-Content -Path $blocker -Value 'a file where a folder should be'
         $settings = Get-Content -Raw -Path $settingsFile | ConvertFrom-Json
         $settings.stashFolder = Join-Path $blocker 'stash'
+        $settings.pinned = $false
         $settings | ConvertTo-Json -Depth 5 | Set-Content -Path $settingsFile -Encoding UTF8
         # Gone, so a start that ignored the setting and opened the default location would show by recreating it.
         Remove-Item -Path $stash -Recurse -Force

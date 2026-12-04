@@ -696,6 +696,8 @@ public sealed class NoWindowShown : IQuietWindows
 
     public Outcome<IDisposable> TakeActivation(Avalonia.Controls.Window window) => throw new NotSupportedException("The portable checks show no window.");
 
+    public bool BringToFront(Avalonia.Controls.Window window) => throw new NotSupportedException("The portable checks show no window.");
+
     public void RoundCorners(Avalonia.Controls.Window window) => throw new NotSupportedException("The portable checks show no window.");
 
     public Avalonia.PixelRect? TrayIconRectangle() => null;
