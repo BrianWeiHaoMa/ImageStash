@@ -13,7 +13,7 @@ namespace ImageStash.Tests.Window;
 /// search, the scope or the selection, or opened the preview, finds them kept over what the stash now holds (G5) and the
 /// notice offering Show; anyone else finds the search cleared and All with the new items first and selected, or, when
 /// the import added none, the items its files already were in the stash as. Only the person's acts count, and from the
-/// act on: an earlier import's end, a summon and a paste's return to Recent are the window's own.
+/// act on: an earlier import's end, a summon and a paste's clean start are the window's own.
 /// </summary>
 [TestClass]
 public sealed class ImportEndTests

@@ -424,7 +424,7 @@ public sealed class HandoffPasteTests
         Assert.AreEqual(PasteFallback.Copied, handing.Notifications.Shown.Single().Heading, "it says where the picture is (G8)");
         Assert.IsEmpty(handing.Notices.Shown);
         CollectionAssert.AreEqual(new[] { myCat.FilePath }, handing.Clipboard.Written.Single().Content.FilePaths.ToList(), "the picture is on the clipboard");
-        Assert.AreEqual("my", handing.Listing.Query, "the flyout still shows as it was: no start on Recent (G1)");
+        Assert.AreEqual("my", handing.Listing.Query, "the flyout still shows as it was: no clean start (G1)");
         Assert.AreEqual(Scope.All, handing.Listing.LitChip);
         CollectionAssert.AreEquivalent(new[] { myCat.Id, myDog.Id }, handing.Listing.Selection.ToList());
         Assert.IsNull(handing.Handoff.Busy);

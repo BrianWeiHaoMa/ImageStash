@@ -236,7 +236,7 @@ public sealed class PreviewTests
             Assert.IsTrue(shown.Window.IsVisible);
             Assert.IsFalse(shown.Preview.IsOpen, "no preview in the way");
             Assert.IsTrue(shown.Search.IsFocused, "the summon lands in the search box (G1)");
-            CollectionAssert.AreEqual(new[] { two.Id }, shown.Listing.Selection.ToList(), "the item just pasted selected alone");
+            CollectionAssert.AreEqual(new[] { two.Id }, shown.Listing.Selection.ToList(), "the scope's first item selected alone");
             ShownWindow.Type(shown.Search, "on");
         });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled && shown.Listing.Query == "on" && shown.Listing.Items.Count == 1));

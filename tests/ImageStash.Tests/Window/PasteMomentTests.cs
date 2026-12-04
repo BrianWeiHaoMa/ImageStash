@@ -55,7 +55,6 @@ public sealed class PasteMomentTests
         CollectionAssert.AreEqual(new[] { bore.Id }, listed.Listing.SelectedItems.Select(item => item.Id).ToList(), "the scope's first item selected alone");
         Assert.AreEqual(bore.Id, listed.Listing.Items[0].Id, "and first");
 
-        await listed.Listing.ShowScope(Scope.All);
         listed.Listing.SelectAll();
 
         Assert.AreEqual("Enter · Paste 3 items into Relay", listed.FooterHints.Texts[0], "the footer counts the selection beside the target's app (G8)");

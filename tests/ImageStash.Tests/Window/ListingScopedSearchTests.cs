@@ -24,10 +24,12 @@ public sealed class ListingScopedSearchTests
         var used = await stash.ImportFixture("pasta later", "still.png");
         var imported = await stash.Import("party hat");
         await stash.Import("dog");
+        await listed.Summon();
+        await listed.Listing.ShowScope(Scope.Recent);
         listed.PasteTarget.FromPress(new ForegroundReading(false, RecordingTarget.Relay));
         Assert.IsTrue((await listed.PasteIntoTarget([used])).Succeeded);
         await listed.Summon();
-        Assert.AreEqual((Scope.Recent, ""), (listed.Listing.Scope, listed.Listing.Query), "a paste leaves the flyout on Recent (G1)");
+        Assert.AreEqual((Scope.Recent, ""), (listed.Listing.Scope, listed.Listing.Query), "a paste on Recent keeps the flyout on Recent with no search (G1)");
 
         await listed.Listing.SetQuery("pa");
 

@@ -13,7 +13,7 @@ namespace ImageStash.Windows.Tests.Window;
 public sealed class PasteMomentTests
 {
     [TestMethod]
-    public async Task TypingReAndPressingEnterPastesTheReactionOnceAndTheNextSummonOpensOnItInRecent()
+    public async Task TypingReAndPressingEnterPastesTheReactionOnceAndTheNextSummonKeepsItsScopeClean()
     {
         const ushort enter = 0x0D;
         using var pointer = TestMouse.PutBackAfterwards();
@@ -61,7 +61,9 @@ public sealed class PasteMomentTests
 
         TestHotKeys.Tap(enter);
 
-        await Eventually(() => chat.Messages().Skip(before).Contains("WM_KEYUP:0x11") && shown.Uses() == 2);
+        await Eventually(() => chat.Messages().Skip(before).Contains("WM_KEYUP:0x11")
+            && shown.Uses() == 2
+            && TrayDesktop.Get(() => !flyout.IsVisible && shown.Handoff.Busy is null && shown.Listing.Settled));
         Assert.AreEqual(chat.Window, FrontWindow.GetForegroundWindow(), "the chat is in front for the paste");
         TrayDesktop.Run(() => Assert.IsFalse(flyout.IsVisible, "the flyout hid for the paste"));
         CollectionAssert.AreEqual(new[] { reaction.FilePath }, TestClipboard.Read().Files.ToList());
@@ -74,11 +76,12 @@ public sealed class PasteMomentTests
 
         TrayDesktop.Run(() =>
         {
-            Assert.IsTrue(shown.Chip("Recent").IsEffectivelyVisible && shown.Lit("Recent"), "the Recent chip is lit");
+            Assert.IsTrue(shown.Chip("All").IsEffectivelyVisible && shown.Lit("All"), "the All chip stays lit (G1)");
             Assert.AreEqual("", shown.Listing.Query, "the search was cleared");
             Assert.AreEqual("", shown.Search.Text ?? "", "the box is empty");
             Assert.IsTrue(shown.Search.IsFocused, "and focused");
-            CollectionAssert.AreEqual(new[] { reaction.Id }, shown.Listing.Selection.ToList(), "really tired is selected alone");
+            Assert.AreEqual(newer[1].Id, shown.Listing.Items[0].Id, "All's newest item first");
+            CollectionAssert.AreEqual(new[] { newer[1].Id }, shown.Listing.Selection.ToList(), "All's first item is selected alone");
             CollectionAssert.AreEqual(new[] { $"Enter · Paste into {chat.AppName}", "Ctrl+C · Copy" }, shown.FooterHints(), "the paste left no copy confirmation");
         });
     }
