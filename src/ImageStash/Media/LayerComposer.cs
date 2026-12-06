@@ -66,6 +66,13 @@ public static class LayerComposer
     public static (PixelRect Shown, int Top)? Placement(int originalWidth, int originalHeight, LayerList layers) =>
         Picture(originalWidth, originalHeight, layers) is { } picture ? (picture, (int)Int128.Min(BandsHeight(layers, picture.Width), int.MaxValue)) : null;
 
+    /// <summary>Whether the pre-Shrink composition buffer fits <see cref="Array.MaxLength"/> (one definition shared with <see cref="FinishedPicture"/>).</summary>
+    internal static bool FitsComposition(int originalWidth, int originalHeight, LayerList layers) =>
+        Picture(originalWidth, originalHeight, layers) is not { } picture || FitsComposition(picture, BandsHeight(layers, picture.Width));
+
+    private static bool FitsComposition(PixelRect picture, Int128 bands) =>
+        4 * (Int128)picture.Width * (picture.Height + bands) <= Array.MaxLength;
+
     /// <summary>
     /// Each caption bar's band on the original's grid, with the bar's place in the list: as wide as the cropped picture
     /// and at its left, the first bar's directly above the picture's top, each later one above the one before (G21), so
@@ -186,7 +193,7 @@ public static class LayerComposer
         // Whoever reads the composition back holds it in the boundary pixel contract: one array of at most this many bytes.
         var bands = BandsHeight(layers, picture.Width);
         var noMemory = new Failure(Action, name, "there is not enough memory to draw it");
-        if (4 * (Int128)picture.Width * (picture.Height + bands) > Array.MaxLength)
+        if (!FitsComposition(picture, bands))
         {
             return noMemory;
         }

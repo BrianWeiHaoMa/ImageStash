@@ -281,8 +281,11 @@ public static class FinishedPicture
                     return new Failure(Action, itemName, refusal);
                 }
 
-                // Each kept frame is read back whole into one array (What crosses every boundary).
+                // LayerComposer composes at the unshrunk size before Shrink scales it, and each kept frame is read
+                // back whole into one array (What crosses every boundary): reject either bound before allocating or
+                // creating .work\ files.
                 if (4L * size.Width * size.Height > Array.MaxLength
+                    || !LayerComposer.FitsComposition(decoder.Width, decoder.Height, layers)
                     || (surface = SKSurface.Create(new SKImageInfo(size.Width, size.Height, SKColorType.Bgra8888, SKAlphaType.Premul, Srgb))) is null)
                 {
                     return noMemory;

@@ -77,6 +77,7 @@ public sealed class Filmstrip : Control
     private (bool Handle, RangeEnd End, double Offset, int Frame)? holding;
 
     private bool heldWhileHidden;
+    private bool cellAllocationFailed;
     private TopLevel? window;
 
     /// <param name="failed">Told, once a session, of a frame the editor could not read (G35).</param>
@@ -113,6 +114,7 @@ public sealed class Filmstrip : Control
         sought = null;
         holding = null;
         heldWhileHidden = false;
+        cellAllocationFailed = false;
         foreach (var bitmap in cells)
         {
             bitmap.Dispose();
@@ -458,10 +460,27 @@ public sealed class Filmstrip : Control
             return;
         }
 
-        var thumbnails = shown.Thumbnails;
-        for (var index = cells.Count; index < thumbnails.Count; index++)
+        if (!cellAllocationFailed)
         {
-            cells.Add(FrameBitmap.Of(thumbnails[index]));
+            var thumbnails = shown.Thumbnails;
+            var subject = shown.Item.Name.Length > 0 ? shown.Item.Name : shown.Item.FileName;
+            for (var index = cells.Count; index < thumbnails.Count; index++)
+            {
+                var built = FrameBitmap.TryOf(thumbnails[index], subject);
+                if (!built.Succeeded)
+                {
+                    cellAllocationFailed = true;
+                    if (!ReferenceEquals(named, shown))
+                    {
+                        named = shown;
+                        failed(built.Failure);
+                    }
+
+                    break;
+                }
+
+                cells.Add(built.Value!);
+            }
         }
 
         if (shown.FramesFailure is { } failure && !ReferenceEquals(named, shown))

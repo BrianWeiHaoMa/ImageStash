@@ -17,6 +17,9 @@ public static class WindowsDibColorSpace
     private const uint ProfileEmbedded = 0x4D424544; // 'MBED'
     private const uint ProfileLinked = 0x4C494E4B; // 'LINK'
 
+    /// <summary>Bounded strip length for calibrated RGB conversion so RgbaF32 RowBytes never overflows int (E4, G35).</summary>
+    internal const int StripPixels = 4096;
+
     /// <summary>The Bradford cone response, and its inverse, with which a white point is adapted to D50 as ICC does.</summary>
     private static readonly double[,] Bradford = { { 0.8951, 0.2664, -0.1614 }, { -0.7502, 1.7135, 0.0367 }, { 0.0389, -0.0685, 1.0296 } };
     private static readonly double[,] BradfordInverse = { { 0.9869929, -0.1470543, 0.1599627 }, { 0.4323053, 0.5183603, 0.0492912 }, { -0.0085287, 0.0400428, 0.9684867 } };
@@ -111,29 +114,78 @@ public static class WindowsDibColorSpace
             return;
         }
 
-        // Linear light as RGBA floats, the gamma per channel applied here since Skia's transfer function is one for all.
-        var linear = new float[width * height * 4];
-        for (var i = 0; i < pixels.Length; i += 4)
+        // Linear light as RGBA floats in bounded horizontal strips: a full-width RgbaF32 SKImageInfo overflows int
+        // RowBytes above 134,217,727 pixels and would allocate 16 bytes per pixel for the whole image (E4, G35).
+        var totalPixels = (long)width * height;
+        if (totalPixels <= 0 || pixels.LongLength < totalPixels * 4)
         {
-            linear[i] = (float)Math.Pow(pixels[i + 2] / 255.0, gammas[0]);
-            linear[i + 1] = (float)Math.Pow(pixels[i + 1] / 255.0, gammas[1]);
-            linear[i + 2] = (float)Math.Pow(pixels[i] / 255.0, gammas[2]);
-            linear[i + 3] = pixels[i + 3] / 255f;
+            return;
         }
 
-        Convert(linear, new SKImageInfo(width, height, SKColorType.RgbaF32, SKAlphaType.Unpremul, space), pixels);
+        var rLut = GammaLut(gammas[0]);
+        var gLut = GammaLut(gammas[1]);
+        var bLut = GammaLut(gammas[2]);
+        var stripLength = (int)Math.Min(StripPixels, totalPixels);
+        var linear = new float[stripLength * 4];
+        using var srgb = SKColorSpace.CreateSrgb();
+        var pinnedSource = GCHandle.Alloc(linear, GCHandleType.Pinned);
+        var pinnedTarget = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+        try
+        {
+            var sourceAddress = pinnedSource.AddrOfPinnedObject();
+            var targetBase = pinnedTarget.AddrOfPinnedObject();
+            for (long offset = 0; offset < totalPixels; offset += stripLength)
+            {
+                var count = (int)Math.Min(stripLength, totalPixels - offset);
+                var byteOffset = offset * 4;
+                for (var p = 0; p < count; p++)
+                {
+                    var src = byteOffset + p * 4;
+                    var dst = p * 4;
+                    linear[dst] = rLut[pixels[src + 2]];
+                    linear[dst + 1] = gLut[pixels[src + 1]];
+                    linear[dst + 2] = bLut[pixels[src]];
+                    linear[dst + 3] = pixels[src + 3] / 255f;
+                }
+
+                var sourceInfo = new SKImageInfo(count, 1, SKColorType.RgbaF32, SKAlphaType.Unpremul, space);
+                var targetInfo = new SKImageInfo(count, 1, SKColorType.Bgra8888, SKAlphaType.Unpremul, srgb);
+                using var pixmap = new SKPixmap(sourceInfo, sourceAddress, sourceInfo.RowBytes);
+                if (!pixmap.ReadPixels(targetInfo, targetBase + (nint)byteOffset, targetInfo.RowBytes))
+                {
+                    return;
+                }
+            }
+        }
+        finally
+        {
+            pinnedSource.Free();
+            pinnedTarget.Free();
+        }
+    }
+
+    private static float[] GammaLut(double gamma)
+    {
+        var lut = new float[256];
+        for (var i = 0; i < 256; i++)
+        {
+            lut[i] = (float)Math.Pow(i / 255.0, gamma);
+        }
+
+        return lut;
     }
 
     /// <summary>Skia's conversion of <paramref name="source"/> into <paramref name="pixels"/>, BGRA, straight, sRGB; left as it was if Skia refuses.</summary>
-    private static void Convert(Array source, SKImageInfo sourceInfo, byte[] pixels)
+    private static bool Convert(Array source, SKImageInfo sourceInfo, byte[] pixels)
     {
-        var target = new SKImageInfo(sourceInfo.Width, sourceInfo.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul, SKColorSpace.CreateSrgb());
+        using var srgb = SKColorSpace.CreateSrgb();
+        var target = new SKImageInfo(sourceInfo.Width, sourceInfo.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul, srgb);
         var pinnedSource = GCHandle.Alloc(source, GCHandleType.Pinned);
         var pinnedTarget = GCHandle.Alloc(pixels, GCHandleType.Pinned);
         try
         {
             using var pixmap = new SKPixmap(sourceInfo, pinnedSource.AddrOfPinnedObject(), sourceInfo.RowBytes);
-            pixmap.ReadPixels(target, pinnedTarget.AddrOfPinnedObject(), target.RowBytes);
+            return pixmap.ReadPixels(target, pinnedTarget.AddrOfPinnedObject(), target.RowBytes);
         }
         finally
         {

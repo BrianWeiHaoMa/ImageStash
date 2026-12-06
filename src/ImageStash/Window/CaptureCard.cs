@@ -409,14 +409,27 @@ public sealed class CaptureCard : Border
 
                 var decoded = await Task.Run(() =>
                 {
-                    var opened = MediaDecoder.Open(path, name, heldFileRetry);
-                    if (!opened.Succeeded)
+                    Outcome<MediaFrame?> result = Outcome<MediaFrame?>.Of(null);
+                    for (var attempt = 0; attempt < MediaDecoder.ChangedRetries; attempt++)
                     {
-                        return Outcome<MediaFrame?>.Fail(opened.Failure);
+                        var opened = MediaDecoder.Open(path, name, heldFileRetry);
+                        if (!opened.Succeeded)
+                        {
+                            result = Outcome<MediaFrame?>.Fail(opened.Failure);
+                        }
+                        else
+                        {
+                            using var decoder = opened.Value!;
+                            result = decoder.NextFrame(PictureBound);
+                        }
+
+                        if (result.Succeeded || !MediaDecoder.IsChanged(result.Failure))
+                        {
+                            break;
+                        }
                     }
 
-                    using var decoder = opened.Value!;
-                    return decoder.NextFrame(PictureBound);
+                    return result;
                 });
                 if (left)
                 {
@@ -425,15 +438,29 @@ public sealed class CaptureCard : Border
 
                 if (decoded is { Succeeded: true, Value: { } frame })
                 {
-                    picture.Source = FrameBitmap.Of(frame);
-                    picture.IsVisible = true;
-                    // A picture that changed while this one was read is read in turn.
-                    if (!pictureChanged)
+                    var built = FrameBitmap.TryOf(frame, name);
+                    if (built.Succeeded)
                     {
-                        return;
+                        picture.Source = built.Value;
+                        picture.IsVisible = true;
+                        // A picture that changed while this one was read is read in turn.
+                        if (!pictureChanged)
+                        {
+                            return;
+                        }
+
+                        continue;
                     }
 
-                    continue;
+                    picture.Source = null;
+                    picture.IsVisible = false;
+                    if (pictureChanged)
+                    {
+                        continue;
+                    }
+
+                    notices.Raise(built.Failure);
+                    return;
                 }
 
                 // A rename may have moved the file before its answer reached the card: Store's one thread answers this
@@ -447,7 +474,7 @@ public sealed class CaptureCard : Border
                 {
                     picture.Source = null;
                     picture.IsVisible = false;
-                    if (!decoded.Succeeded && !left)
+                    if (!decoded.Succeeded && !MediaDecoder.IsChanged(decoded.Failure) && !left)
                     {
                         notices.Raise(decoded.Failure);
                     }

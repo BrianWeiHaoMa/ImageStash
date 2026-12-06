@@ -97,6 +97,8 @@ public sealed class PresetDrags : IClipboardAndDrops
 
     public DropContents ReadDrop(IDataTransfer data) => real.ReadDrop(data);
 
+    public object? IdentifyFile(FileStream file) => real.IdentifyFile(file);
+
     public Task<Outcome> Write(TopLevel owner, ClipboardContent content, TimeSpan heldClipboardRetry) => real.Write(owner, content, heldClipboardRetry);
 
     public Task<Outcome> WriteText(TopLevel owner, string action, string text, TimeSpan heldClipboardRetry) => real.WriteText(owner, action, text, heldClipboardRetry);

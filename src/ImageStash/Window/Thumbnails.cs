@@ -1,3 +1,4 @@
+using ImageStash.Layers;
 using ImageStash.Media;
 using ImageStash.Store;
 
@@ -12,8 +13,8 @@ public sealed record ThumbnailKey(long Id, long Revision, ThumbnailSize Size)
     public static ThumbnailKey Of(StashItem item, ThumbnailSize size) => new(item.Id, item.RenderedRevision, size);
 }
 
-/// <summary>A tile in view asking for its thumbnail: where the picture is, the name failures would use, and the bound in pixels.</summary>
-public sealed record ThumbnailRequest(ThumbnailKey Key, string Path, string Name, int Bound);
+/// <summary>A tile in view asking for its thumbnail: where the picture is, the name failures would use, the bound in pixels, and optional physical tile dimensions for center-cropped grid decodes.</summary>
+public sealed record ThumbnailRequest(ThumbnailKey Key, string Path, string Name, int Bound, PixelSize? TileSize = null);
 
 /// <summary>
 /// The grid's thumbnails (G6, R7, R8): each is the first frame of the item's finished picture, decoded by Media on a
@@ -75,6 +76,30 @@ public sealed class Thumbnails<TImage>(
         var tileWidth = JustifiedRows.Ratio(facts) * rowHeight;
         var scale = Math.Max(tileWidth / facts.Width, rowHeight / facts.Height) * scaling;
         return Math.Max(1, (int)Math.Ceiling(Math.Max(facts.Width, facts.Height) * scale));
+    }
+
+    /// <summary>
+    /// The physical tile dimensions a grid tile of <paramref name="rowHeight"/> at <paramref name="scaling"/> needs
+    /// when a picture's aspect ratio falls outside G6's clamped range (0.62–2.1), so extreme-aspect pictures
+    /// center-crop on decode instead of allocating a full uncropped frame (E4); null when the picture's aspect ratio
+    /// is inside G6's range so the whole picture is kept uncropped.
+    /// </summary>
+    public static PixelSize? TileSize(MediaFacts facts, double rowHeight, double scaling)
+    {
+        if (facts.Width <= 0 || facts.Height <= 0)
+        {
+            return null;
+        }
+
+        var ratio = (double)facts.Width / facts.Height;
+        if (ratio >= JustifiedRows.NarrowestRatio && ratio <= JustifiedRows.WidestRatio)
+        {
+            return null;
+        }
+
+        var height = Math.Max(1, (int)Math.Ceiling(rowHeight * scaling));
+        var width = Math.Max(1, (int)Math.Ceiling(JustifiedRows.Ratio(facts) * rowHeight * scaling));
+        return new PixelSize(width, height);
     }
 
     public TImage? Get(ThumbnailKey key)
@@ -227,16 +252,31 @@ public sealed class Thumbnails<TImage>(
         Failure? failure = null;
         try
         {
-            var opened = MediaDecoder.Open(request.Path, request.Name, heldFileRetry);
-            if (opened.Succeeded)
+            for (var attempt = 0; attempt < MediaDecoder.ChangedRetries; attempt++)
             {
-                using var decoder = opened.Value!;
-                var next = decoder.NextFrame(request.Bound);
-                (frame, failure) = (next.Value, next.Failure);
-            }
-            else
-            {
-                failure = opened.Failure;
+                if (IsSuperseded(request.Key))
+                {
+                    break;
+                }
+
+                var opened = MediaDecoder.Open(request.Path, request.Name, heldFileRetry);
+                if (opened.Succeeded)
+                {
+                    using var decoder = opened.Value!;
+                    var next = request.TileSize is { } tile
+                        ? decoder.NextTileFrame(tile.Width, tile.Height)
+                        : decoder.NextFrame(request.Bound);
+                    (frame, failure) = (next.Value, next.Failure);
+                }
+                else
+                {
+                    (frame, failure) = (null, opened.Failure);
+                }
+
+                if (frame is not null || failure is null || !MediaDecoder.IsChanged(failure))
+                {
+                    break;
+                }
             }
         }
         finally
@@ -246,39 +286,78 @@ public sealed class Thumbnails<TImage>(
         }
     }
 
+    private bool IsSuperseded(ThumbnailKey key)
+    {
+        lock (gate)
+        {
+            return superseded.Contains(key);
+        }
+    }
+
     private void Arrive(ThumbnailRequest request, MediaFrame? frame, Failure? failure)
     {
         var key = request.Key;
-        var image = frame is null ? null : toImage(frame);
-        bool stale;
-        lock (gate)
-        {
-            // The grid gave this key another path, or asked at another size, while it was read: perhaps another item's
-            // file was read, so it is neither kept nor marked, and read again from the path given, when the grid asks
-            // for it, once the key stops decoding below.
-            stale = superseded.Remove(key);
-            if (stale)
-            {
-                if (image is not null)
-                {
-                    release(image);
-                }
-            }
-            else if (image is null)
-            {
-                Mark(key, failure);
-            }
-            else
-            {
-                cache[key] = (image, (long)frame!.Width * frame.Height * 4, uses.AddFirst(key), request.Path);
-                Bytes += cache[key].Bytes;
-                Evict();
-            }
-        }
-
         try
         {
-            if (!stale)
+            bool stale;
+            lock (gate)
+            {
+                // The grid gave this key another path, or asked at another size, while it was read: check before
+                // allocating a bitmap so a superseded read never wastes memory or leaks decoding.
+                stale = superseded.Remove(key);
+            }
+
+            if (stale)
+            {
+                return;
+            }
+
+            TImage? image = null;
+            if (frame is not null)
+            {
+                try
+                {
+                    image = toImage(frame);
+                }
+                catch (OutOfMemoryException)
+                {
+                    failure = FrameBitmap.NoMemory(request.Name);
+                }
+            }
+
+            var changed = failure is not null && MediaDecoder.IsChanged(failure);
+            lock (gate)
+            {
+                stale = superseded.Remove(key);
+                if (stale)
+                {
+                    if (image is not null)
+                    {
+                        release(image);
+                    }
+                }
+                else if (image is null)
+                {
+                    if (changed)
+                    {
+                        // Retries exhausted on a live swap: stop spinning silently, retriable on RetryFailed (G6).
+                        marked.Add(key);
+                        failedToRead.Add(key);
+                    }
+                    else
+                    {
+                        Mark(key, failure);
+                    }
+                }
+                else
+                {
+                    cache[key] = (image, (long)frame!.Width * frame.Height * 4, uses.AddFirst(key), request.Path);
+                    Bytes += cache[key].Bytes;
+                    Evict();
+                }
+            }
+
+            if (!stale && !changed)
             {
                 Told(failure);
                 Arrived?.Invoke();

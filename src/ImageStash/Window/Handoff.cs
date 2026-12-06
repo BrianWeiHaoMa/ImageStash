@@ -396,7 +396,7 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
         ClipboardStill? still = null;
         if (current is [{ Facts.Animated: false } one])
         {
-            var read = await Task.Run(() => ClipboardStill.Read(one.FilePath, Subject(current), heldFileRetry));
+            var read = await Task.Run(() => ClipboardStill.Read(one.FilePath, Subject(current), heldFileRetry, clipboard.IdentifyFile));
             if (!read.Succeeded)
             {
                 return read.Failure;
@@ -405,7 +405,7 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
             still = read.Value;
         }
 
-        return Outcome<ClipboardContent>.Of(new ClipboardContent(current.Select(item => item.FilePath).ToList(), still?.Png, still?.Frame, current.Select(item => item.Id).ToList()));
+        return Outcome<ClipboardContent>.Of(new ClipboardContent(current.Select(item => item.FilePath).ToList(), still?.Png, still?.Frame, current.Select(item => item.Id).ToList(), still?.FileIdentity));
     }
 
     internal Outcome UnreadSelection(string act) =>

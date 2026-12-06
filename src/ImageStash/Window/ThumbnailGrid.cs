@@ -573,9 +573,14 @@ public sealed partial class ThumbnailGrid : Control
     }
 
     /// <summary>An item's picture at the bound its tile needs at this size step, as a thumbnail and as the play ask for it.</summary>
-    private ThumbnailRequest Request(StashItem item, ThumbnailSize step) =>
-        new(ThumbnailKey.Of(item, step), item.FilePath, item.Name,
-            Thumbnails<Bitmap>.Bound(item.Facts, JustifiedRows.RowHeight(step), TopLevel.GetTopLevel(this)?.RenderScaling ?? 1));
+    private ThumbnailRequest Request(StashItem item, ThumbnailSize step)
+    {
+        var rowHeight = JustifiedRows.RowHeight(step);
+        var scaling = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
+        return new(ThumbnailKey.Of(item, step), item.FilePath, item.Name,
+            Thumbnails<Bitmap>.Bound(item.Facts, rowHeight, scaling),
+            Thumbnails<Bitmap>.TileSize(item.Facts, rowHeight, scaling));
+    }
 
     /// <summary>The tile under <paramref name="point"/>, which every pointer path asks: none on the space between rows or on the divider (G7).</summary>
     internal GridTile? TileAt(Point point)

@@ -141,7 +141,13 @@ public sealed class RegionOverlay : IRegionSelection
             display = grab.Display;
             hint = mode == CaptureMode.Recording ? RecordingHint : ScreenshotHint;
             this.released = released;
-            picture = FrameBitmap.Of(grab.Frame);
+            var built = FrameBitmap.TryOf(grab.Frame, "the screen");
+            if (!built.Succeeded)
+            {
+                throw new OutOfMemoryException(built.Failure.Reason);
+            }
+
+            picture = built.Value!;
             // The frozen picture pixel for pixel, never smoothed.
             RenderOptions.SetBitmapInterpolationMode(this, BitmapInterpolationMode.None);
         }

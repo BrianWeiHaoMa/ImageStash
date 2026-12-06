@@ -137,6 +137,7 @@ public sealed class Playback<TImage>(
     {
         TaskCompletionSource? waking;
         TImage? before = null;
+        ThumbnailRequest? failedRequest = null;
         lock (gate)
         {
             if (resumed is null)
@@ -150,8 +151,20 @@ public sealed class Playback<TImage>(
             if (held is { } next)
             {
                 held = null;
-                before = shown;
-                shown = toImage(next);
+                try
+                {
+                    var converted = toImage(next);
+                    before = shown;
+                    shown = converted;
+                }
+                catch (OutOfMemoryException)
+                {
+                    stopping?.Cancel();
+                    stopping = null;
+                    before = shown;
+                    shown = null;
+                    failedRequest = playing;
+                }
             }
         }
 
@@ -161,6 +174,11 @@ public sealed class Playback<TImage>(
         }
 
         waking.TrySetResult();
+        if (failedRequest is not null)
+        {
+            couldNotRead(failedRequest.Key, FrameBitmap.NoMemory(failedRequest.Name));
+        }
+
         Changed?.Invoke();
     }
 
@@ -175,76 +193,94 @@ public sealed class Playback<TImage>(
 
     private async Task Run(ThumbnailRequest request, long current, CancellationToken stop)
     {
-        if (stop.IsCancellationRequested)
+        for (var attempt = 0; attempt < MediaDecoder.ChangedRetries && !stop.IsCancellationRequested; attempt++)
         {
-            return;
-        }
-
-        // Read whole, so a Save or a Revert replacing the picture playing is never refused as held by the play (G26, G35).
-        var opened = MediaDecoder.OpenToPlay(request.Path, request.Name, heldFileRetry);
-        if (!opened.Succeeded)
-        {
-            Fail(request, current, opened.Failure);
-            return;
-        }
-
-        using var decoder = opened.Value!;
-        if (decoder.FrameCount < 2)
-        {
-            return;
-        }
-
-        var started = time.GetTimestamp();
-        var due = TimeSpan.Zero;
-        var sinceRewind = 0;
-        var delivered = Task.CompletedTask;
-        try
-        {
-            while (!stop.IsCancellationRequested)
+            // Read whole, so a Save or a Revert replacing the picture playing is never refused as held by the play (G26, G35).
+            var opened = MediaDecoder.OpenToPlay(request.Path, request.Name, heldFileRetry);
+            if (!opened.Succeeded)
             {
-                // The frame before has reached the UI thread, and a pause has ended, before the next is read: the play
-                // holds the frame showing and at most the one on its way, never a third (R7).
-                await delivered.WaitAsync(stop);
-                await WhilePaused(stop);
-                var next = decoder.NextFrame(request.Bound);
-                if (!next.Succeeded)
+                if (MediaDecoder.IsChanged(opened.Failure))
                 {
-                    Fail(request, current, next.Failure);
-                    return;
-                }
-
-                if (next.Value is not { } frame)
-                {
-                    if (sinceRewind == 0)
-                    {
-                        return;
-                    }
-
-                    decoder.Rewind();
-                    sinceRewind = 0;
                     continue;
                 }
 
-                sinceRewind++;
-                var early = due - Elapsed(started);
-                if (early > TimeSpan.Zero)
-                {
-                    await Task.Delay(early, time, stop);
-                }
-                else
-                {
-                    // Behind, after a slow decode or a busy PC: this frame shows now and the next is timed from it, so
-                    // frames never rush to catch up.
-                    due = Elapsed(started);
-                }
-
-                delivered = Show(frame, current);
-                due += ShownDuration.Of(frame.DurationMs);
+                Fail(request, current, opened.Failure);
+                return;
             }
-        }
-        catch (OperationCanceledException)
-        {
-            // Stopped while waiting for a frame's time or for the frame before to be shown.
+
+            using var decoder = opened.Value!;
+            if (decoder.FrameCount < 2)
+            {
+                return;
+            }
+
+            var started = time.GetTimestamp();
+            var due = TimeSpan.Zero;
+            var sinceRewind = 0;
+            var delivered = Task.CompletedTask;
+            var changed = false;
+            try
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    // The frame before has reached the UI thread, and a pause has ended, before the next is read: the play
+                    // holds the frame showing and at most the one on its way, never a third (R7).
+                    await delivered.WaitAsync(stop);
+                    await WhilePaused(stop);
+                    var next = request.TileSize is { } tile
+                        ? decoder.NextTileFrame(tile.Width, tile.Height)
+                        : decoder.NextFrame(request.Bound);
+                    if (!next.Succeeded)
+                    {
+                        if (MediaDecoder.IsChanged(next.Failure))
+                        {
+                            changed = true;
+                            break;
+                        }
+
+                        Fail(request, current, next.Failure);
+                        return;
+                    }
+
+                    if (next.Value is not { } frame)
+                    {
+                        if (sinceRewind == 0)
+                        {
+                            return;
+                        }
+
+                        decoder.Rewind();
+                        sinceRewind = 0;
+                        continue;
+                    }
+
+                    sinceRewind++;
+                    var early = due - Elapsed(started);
+                    if (early > TimeSpan.Zero)
+                    {
+                        await Task.Delay(early, time, stop);
+                    }
+                    else
+                    {
+                        // Behind, after a slow decode or a busy PC: this frame shows now and the next is timed from it, so
+                        // frames never rush to catch up.
+                        due = Elapsed(started);
+                    }
+
+                    delivered = Show(request, frame, current);
+                    due += ShownDuration.Of(frame.DurationMs);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Stopped while waiting for a frame's time or for the frame before to be shown.
+                return;
+            }
+
+            if (!changed)
+            {
+                return;
+            }
         }
     }
 
@@ -270,7 +306,7 @@ public sealed class Playback<TImage>(
     /// Hands <paramref name="frame"/> to the UI thread; completes once the UI thread has taken it, to show or, arriving
     /// after a pause, to hold until the resume.
     /// </summary>
-    private Task Show(MediaFrame frame, long current)
+    private Task Show(ThumbnailRequest request, MediaFrame frame, long current)
     {
         var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         onUiThread(() =>
@@ -278,6 +314,7 @@ public sealed class Playback<TImage>(
             try
             {
                 TImage? before;
+                var outOfMemory = false;
                 lock (gate)
                 {
                     if (current != generation)
@@ -291,13 +328,30 @@ public sealed class Playback<TImage>(
                         return;
                     }
 
-                    before = shown;
-                    shown = toImage(frame);
+                    try
+                    {
+                        var converted = toImage(frame);
+                        before = shown;
+                        shown = converted;
+                    }
+                    catch (OutOfMemoryException)
+                    {
+                        stopping?.Cancel();
+                        stopping = null;
+                        before = shown;
+                        shown = null;
+                        outOfMemory = true;
+                    }
                 }
 
                 if (before is not null)
                 {
                     release(before);
+                }
+
+                if (outOfMemory)
+                {
+                    couldNotRead(request.Key, FrameBitmap.NoMemory(request.Name));
                 }
 
                 Changed?.Invoke();

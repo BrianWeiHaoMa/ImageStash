@@ -21,6 +21,13 @@ public interface IClipboardAndDrops
     DropContents ReadDrop(IDataTransfer data);
 
     /// <summary>
+    /// An opaque file identity read from an already-open <paramref name="file"/> handle, passed back in
+    /// <see cref="ClipboardContent.FileIdentity"/> so <see cref="Write"/> and <see cref="WriteAgain"/> can verify that
+    /// the path still names that exact file once the clipboard is open; null when the platform cannot read one.
+    /// </summary>
+    object? IdentifyFile(FileStream file);
+
+    /// <summary>
     /// Replaces the clipboard's contents with <paramref name="content"/>, every format rendered now so it outlives the
     /// window and ImageStash itself, as a copy, never a move, for a paste into a folder (G8, G29). Called on the UI
     /// thread with the stash window as <paramref name="owner"/>; the waiting happens elsewhere, so the window keeps
@@ -108,7 +115,7 @@ public interface IClipboardAndDrops
 /// the seam remembers for a refresh (G26). The seam writes what it is given; which items get a bitmap is the handoff's
 /// rule (G8).
 /// </summary>
-public sealed record ClipboardContent(IReadOnlyList<string> FilePaths, byte[]? Png, MediaFrame? Bitmap, IReadOnlyList<long> Items);
+public sealed record ClipboardContent(IReadOnlyList<string> FilePaths, byte[]? Png, MediaFrame? Bitmap, IReadOnlyList<long> Items, object? FileIdentity = null);
 
 /// <summary>
 /// What one read of the clipboard found, at most one of these: its files and folders in the order they came; the PNG

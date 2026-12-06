@@ -80,6 +80,8 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
         return new DropContents(items, onlyLink: false, filesUnavailable: items.Count == 0, storageItems);
     }
 
+    public object? IdentifyFile(FileStream file) => FileIdentity(file.SafeFileHandle);
+
     public Task<Outcome> Write(TopLevel owner, ClipboardContent content, TimeSpan heldClipboardRetry)
     {
         // The stash window owns what it puts there: an open with no window keeps no other program out, and the
@@ -94,6 +96,16 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
         var window = owner.TryGetPlatformHandle()?.Handle ?? 0;
         return Task.Run(() =>
         {
+            byte[] bytes;
+            try
+            {
+                bytes = Encoding.Unicode.GetBytes(text + '\0');
+            }
+            catch (OutOfMemoryException)
+            {
+                return new Failure(action, Subject, TooLargeForMemory);
+            }
+
             if (Open(window, heldClipboardRetry, action) is { Succeeded: false } held)
             {
                 return held;
@@ -102,12 +114,21 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
             try
             {
                 Forget();
-                if (!EmptyClipboard() || Set(CfUnicodeText, Encoding.Unicode.GetBytes(text + '\0')) is not null)
+                if (!EmptyClipboard())
                 {
                     return new Failure(action, Subject, WindowsRefusal.ReasonFor(Marshal.GetLastPInvokeError()));
                 }
 
+                if (Set(CfUnicodeText, bytes) is { } error)
+                {
+                    return new Failure(action, Subject, WindowsRefusal.ReasonFor(error));
+                }
+
                 return Outcome.Done;
+            }
+            catch (OutOfMemoryException)
+            {
+                return new Failure(action, Subject, TooLargeForMemory);
             }
             finally
             {
@@ -205,29 +226,50 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
     /// write is left looking like a finished copy (G35). With <paramref name="onlyWhile"/>, it writes only while that
     /// holds once the clipboard is open, before anything else; what it wrote is remembered after its close (G26).
     /// </summary>
+    private const string TooLargeForMemory = "it is too large to hold in memory";
+
     private Outcome<bool> WriteNow(nint window, ClipboardContent content, TimeSpan heldClipboardRetry, Func<bool>? onlyWhile)
     {
-        var formats = new List<(uint Format, byte[] Bytes)> { (CfHdrop, DropFiles(content.FilePaths)) };
-        if (content is { Png: { } png, Bitmap: { } bitmap })
+        List<(uint Format, byte[] Bytes)> formats;
+        RememberedWrite pendingRemember;
+        try
         {
-            if (Registered("PNG") is not { } pngFormat)
+            formats = [(CfHdrop, DropFiles(content.FilePaths))];
+            if (content is { Png: { } png, Bitmap: { } bitmap })
+            {
+                if (Registered("PNG") is not { } pngFormat)
+                {
+                    return Refused();
+                }
+
+                if (TryDibV5(bitmap) is not { } dib)
+                {
+                    return new Failure(Action, Subject, TooLargeForMemory);
+                }
+
+                formats.Add((pngFormat, png));
+                formats.Add((CfDibV5, dib));
+            }
+
+            // A paste into a folder copies the stash's file, never moves it out of the stash (G29).
+            if (Registered("Preferred DropEffect") is not { } effectFormat)
             {
                 return Refused();
             }
 
-            formats.Add((pngFormat, png));
-            formats.Add((CfDibV5, DibV5(bitmap)));
+            formats.Add((effectFormat, BitConverter.GetBytes(DropEffectCopy)));
+            // Pre-allocate before opening the clipboard so Close() allocates nothing after publication (G35).
+            pendingRemember = new RememberedWrite(window, [.. content.Items]);
         }
-
-        // A paste into a folder copies the stash's file, never moves it out of the stash (G29).
-        if (Registered("Preferred DropEffect") is not { } effectFormat)
+        catch (OutOfMemoryException)
         {
-            return Refused();
+            return new Failure(Action, Subject, TooLargeForMemory);
         }
 
-        formats.Add((effectFormat, BitConverter.GetBytes(DropEffectCopy)));
-
-        var chosen = content.FilePaths.Select(FileIdentity).ToList();
+        var chosen = content.FilePaths.Select((path, i) =>
+            i == 0 && content.FilePaths.Count == 1 && content.FileIdentity is (ulong volume, UInt128 id)
+                ? ((ulong Volume, UInt128 Id)?)(volume, id)
+                : FileIdentity(path)).ToList();
         var opened = Open(window, heldClipboardRetry, Action);
         if (!opened.Succeeded)
         {
@@ -271,12 +313,24 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
                 }
             }
 
+            // Re-verify once more before closing the clipboard so a same-path replacement landing during Set never publishes mixed formats (G8).
+            if (content.FilePaths.Where((path, i) => FileIdentity(path) != chosen[i]).FirstOrDefault() is { } replacedDuringSet)
+            {
+                EmptyClipboard();
+                return new Failure(Action, Subject, $"{Path.GetFileName(replacedDuringSet)} was replaced by another file");
+            }
+
             written = true;
             return Outcome<bool>.Of(true);
         }
+        catch (OutOfMemoryException)
+        {
+            EmptyClipboard();
+            return new Failure(Action, Subject, TooLargeForMemory);
+        }
         finally
         {
-            Close(written ? () => Remember(window, content.Items) : null);
+            Close(written ? pendingRemember : null);
         }
     }
 
@@ -453,13 +507,40 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
         }
     }
 
-    /// <summary>Closes the clipboard <see cref="Open"/> opened on this thread, runs <paramref name="closed"/>, and lets ImageStash's next open go ahead.</summary>
-    private static void Close(Action? closed = null)
+    /// <summary>Closes the clipboard <see cref="Open"/> opened on this thread, records <paramref name="pending"/> without allocating, and lets ImageStash's next open go ahead.</summary>
+    private void Close(RememberedWrite? pending)
     {
-        CloseClipboard();
-        closed?.Invoke();
-        OneOpenAtATime.Exit();
+        try
+        {
+            CloseClipboard();
+            if (pending is not null)
+            {
+                Remember(pending);
+            }
+        }
+        finally
+        {
+            OneOpenAtATime.Exit();
+        }
     }
+
+    /// <summary>Closes the clipboard <see cref="Open"/> opened on this thread, runs <paramref name="closed"/>, and lets ImageStash's next open go ahead.</summary>
+    private static void Close(Action? closed = null) => CloseWith(() => CloseClipboard(), closed);
+
+    internal static void CloseWith(Action closeClipboard, Action? closed = null)
+    {
+        try
+        {
+            closeClipboard();
+            closed?.Invoke();
+        }
+        finally
+        {
+            OneOpenAtATime.Exit();
+        }
+    }
+
+    internal static bool TryEnterClipboardLock() => OneOpenAtATime.TryEnter();
 
     /// <summary>
     /// One format, its bytes in movable memory that the clipboard owns once it has taken them; null when it took
@@ -510,20 +591,43 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
 
     /// <summary>
     /// CF_DIBV5: a BITMAPV5HEADER for 32 bits per pixel with an alpha mask, in sRGB, then the frame's rows as they are,
-    /// BGRA with straight alpha, only reordered bottom-up as a DIB stores them.
+    /// BGRA with straight alpha, only reordered bottom-up as a DIB stores them; null when its size exceeds
+    /// <see cref="Array.MaxLength"/> or allocation fails (E4, G35).
     /// </summary>
-    private static byte[] DibV5(MediaFrame frame)
+    internal static byte[]? TryDibV5(MediaFrame frame)
     {
         const int header = 124;
-        var rowBytes = frame.Width * 4;
-        var bytes = new byte[header + rowBytes * frame.Height];
+        if (frame.Width < 1 || frame.Height < 1)
+        {
+            return null;
+        }
+
+        var rowBytes = (long)frame.Width * 4;
+        var pixelBytes = rowBytes * frame.Height;
+        var total = header + pixelBytes;
+        if (total > Array.MaxLength || pixelBytes > uint.MaxValue || frame.Pixels.LongLength < pixelBytes)
+        {
+            return null;
+        }
+
+        byte[] bytes;
+        try
+        {
+            bytes = new byte[(int)total];
+        }
+        catch (OutOfMemoryException)
+        {
+            return null;
+        }
+
+        var row = (int)rowBytes;
         BitConverter.GetBytes(header).CopyTo(bytes, 0);
         BitConverter.GetBytes(frame.Width).CopyTo(bytes, 4);
         BitConverter.GetBytes(frame.Height).CopyTo(bytes, 8);
         BitConverter.GetBytes((ushort)1).CopyTo(bytes, 12);
         BitConverter.GetBytes((ushort)32).CopyTo(bytes, 14);
         BitConverter.GetBytes(3u).CopyTo(bytes, 16); // BI_BITFIELDS
-        BitConverter.GetBytes((uint)(rowBytes * frame.Height)).CopyTo(bytes, 20);
+        BitConverter.GetBytes((uint)pixelBytes).CopyTo(bytes, 20);
         BitConverter.GetBytes(0x00FF0000u).CopyTo(bytes, 40);
         BitConverter.GetBytes(0x0000FF00u).CopyTo(bytes, 44);
         BitConverter.GetBytes(0x000000FFu).CopyTo(bytes, 48);
@@ -532,7 +636,7 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
         BitConverter.GetBytes(4u).CopyTo(bytes, 108); // LCS_GM_IMAGES
         for (var y = 0; y < frame.Height; y++)
         {
-            Array.Copy(frame.Pixels, y * rowBytes, bytes, header + (frame.Height - 1 - y) * rowBytes, rowBytes);
+            Array.Copy(frame.Pixels, y * row, bytes, header + (frame.Height - 1 - y) * row, row);
         }
 
         return bytes;
@@ -548,11 +652,11 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
     private static (ulong Volume, UInt128 Id)? FileIdentity(string path)
     {
         using var file = CreateFileW(ExtendedLength(path), FileReadAttributes, FileShareAll, 0, OpenExisting, FileFlagBackupSemantics, 0);
-        if (file.IsInvalid)
-        {
-            return null;
-        }
+        return file.IsInvalid ? null : FileIdentity(file);
+    }
 
+    private static (ulong Volume, UInt128 Id)? FileIdentity(SafeFileHandle file)
+    {
         if (GetFileInformationByHandleEx(file, FileIdInfoClass, out var id, (uint)Marshal.SizeOf<FileIdInfo>()))
         {
             return (id.VolumeSerialNumber, new UInt128(id.IdHigh, id.IdLow));

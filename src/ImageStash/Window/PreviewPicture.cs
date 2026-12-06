@@ -239,14 +239,28 @@ public sealed class PreviewPicture : Control
     {
         var reading = Task.Run(() =>
         {
-            var opened = MediaDecoder.Open(request.Path, request.Name, HeldFileRetry.Duration);
-            if (!opened.Succeeded)
+            Outcome<MediaFrame?> decoded = Outcome<MediaFrame?>.Of(null);
+            for (var attempt = 0; attempt < MediaDecoder.ChangedRetries && Volatile.Read(ref reads) == read; attempt++)
             {
-                return Outcome<MediaFrame?>.Fail(opened.Failure);
+                var opened = MediaDecoder.Open(request.Path, request.Name, HeldFileRetry.Duration);
+                if (!opened.Succeeded)
+                {
+                    decoded = Outcome<MediaFrame?>.Fail(opened.Failure);
+                }
+                else
+                {
+                    using var decoder = opened.Value!;
+                    // G19: decode at the opened file's own size, even if a concurrent swap replaced it with a larger picture.
+                    decoded = decoder.NextFrame(Math.Max(decoder.Width, decoder.Height));
+                }
+
+                if (decoded.Succeeded || !MediaDecoder.IsChanged(decoded.Failure))
+                {
+                    break;
+                }
             }
 
-            using var decoder = opened.Value!;
-            return decoder.NextFrame(request.Bound);
+            return decoded;
         });
         stillRead = reading;
         var decoded = await reading;
@@ -257,13 +271,24 @@ public sealed class PreviewPicture : Control
 
         if (!decoded.Succeeded)
         {
-            CouldNotRead(decoded.Failure);
+            if (!MediaDecoder.IsChanged(decoded.Failure))
+            {
+                CouldNotRead(decoded.Failure);
+            }
+
             return;
         }
 
         if (decoded.Value is { } frame)
         {
-            still = FrameBitmap.Of(frame);
+            var built = FrameBitmap.TryOf(frame, request.Name);
+            if (!built.Succeeded)
+            {
+                CouldNotRead(built.Failure);
+                return;
+            }
+
+            still = built.Value!;
             InvalidateVisual();
         }
     }

@@ -36,6 +36,18 @@ public sealed class RecordingClipboard(TimeProvider clock) : IClipboardAndDrops
     /// <summary>The checks hand an import its drop's contents directly.</summary>
     public DropContents ReadDrop(IDataTransfer data) => throw new NotSupportedException("The checks build DropContents themselves.");
 
+    /// <summary>When set, <see cref="Write"/> and <see cref="WriteAgain"/> check that each single-still <see cref="ClipboardContent.FileIdentity"/> still matches the file on disk.</summary>
+    public bool VerifyFileIdentity { get; set; }
+
+    public object? IdentifyFile(FileStream file)
+    {
+        var position = file.Position;
+        file.Position = 0;
+        var hash = ImageStash.Media.MediaDecoder.Sha256Of(file);
+        file.Position = position;
+        return new FileStamp(hash);
+    }
+
     public async Task<Outcome> Write(TopLevel owner, ClipboardContent content, TimeSpan heldClipboardRetry)
     {
         Begun++;
@@ -48,6 +60,11 @@ public sealed class RecordingClipboard(TimeProvider clock) : IClipboardAndDrops
         {
             FailNext = null;
             return failure;
+        }
+
+        if (VerifyFileIdentity && CheckFileIdentity(content) is { } swapped)
+        {
+            return swapped;
         }
 
         Written.Add((content, clock.GetUtcNow()));
@@ -104,6 +121,11 @@ public sealed class RecordingClipboard(TimeProvider clock) : IClipboardAndDrops
         {
             // As the real seam writes nothing once another program has changed the clipboard since its latest write (G26).
             return Outcome<bool>.Of(false);
+        }
+
+        if (VerifyFileIdentity && CheckFileIdentity(content) is { } swapped)
+        {
+            return swapped;
         }
 
         if (WritesAgain is { Succeeded: true, Value: true })
@@ -210,6 +232,28 @@ public sealed class RecordingClipboard(TimeProvider clock) : IClipboardAndDrops
 
     /// <summary>Runs while a drag is in progress, before it ends, so a check can look at the window's state then.</summary>
     public Action? DuringDrag { get; set; }
+
+    private static Failure? CheckFileIdentity(ClipboardContent content)
+    {
+        if (content.FileIdentity is not FileStamp expected || content.FilePaths.Count != 1)
+        {
+            return null;
+        }
+
+        var path = content.FilePaths[0];
+        if (!File.Exists(path))
+        {
+            return new Failure("Copy", "the clipboard", $"{Path.GetFileName(path)} no longer exists");
+        }
+
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var current = ImageStash.Media.MediaDecoder.Sha256Of(file);
+        return current.AsSpan().SequenceEqual(expected.Sha256)
+            ? null
+            : new Failure("Copy", "the clipboard", $"{Path.GetFileName(path)} was replaced by another file");
+    }
+
+    private sealed record FileStamp(byte[] Sha256);
 
     public Task<Outcome<bool>> StartDrag(TopLevel owner, PointerPressedEventArgs press, IReadOnlyList<string> filePaths)
     {

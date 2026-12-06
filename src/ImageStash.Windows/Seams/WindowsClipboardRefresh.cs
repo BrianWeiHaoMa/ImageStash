@@ -41,10 +41,18 @@ public sealed partial class WindowsClipboardAndDrops
     /// After a write's close, with no other open of ImageStash's possible yet: what it wrote, while it is still the
     /// clipboard's. A write with no owner window is not remembered, since another program's could not be told from it.
     /// </summary>
-    private void Remember(nint window, IReadOnlyList<long> items)
+    private void Remember(RememberedWrite pending)
     {
         var number = GetClipboardSequenceNumber();
-        remembered = window != 0 && GetClipboardOwner() == window ? new RememberedWrite(window, number, [.. items]) : null;
+        if (pending.Window != 0 && GetClipboardOwner() == pending.Window)
+        {
+            pending.Number = number;
+            remembered = pending;
+        }
+        else
+        {
+            remembered = null;
+        }
     }
 
     public void ForgetWritten() => Forget();
@@ -53,7 +61,14 @@ public sealed partial class WindowsClipboardAndDrops
     private void Forget() => remembered = null;
 
     /// <summary>A completed write: its owner window, the sequence number after its close, and the identities it put there.</summary>
-    private sealed record RememberedWrite(nint Window, uint Number, IReadOnlyList<long> Items);
+    private sealed class RememberedWrite(nint window, IReadOnlyList<long> items)
+    {
+        public nint Window { get; } = window;
+
+        public uint Number { get; set; }
+
+        public IReadOnlyList<long> Items { get; } = items;
+    }
 
     [DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();

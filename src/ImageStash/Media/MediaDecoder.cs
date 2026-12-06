@@ -17,17 +17,18 @@ namespace ImageStash.Media;
 /// and every frame are upright, while the frames are composed in the codec's own grid and the file's bytes stay as they
 /// came (F3).
 /// </summary>
-public sealed class MediaDecoder : IDisposable
+public sealed partial class MediaDecoder : IDisposable
 {
     /// <summary>The reason an undecodable or truncated file is refused with (G35); see <see cref="IsUnreadable"/>.</summary>
     public const string UnreadableReason = "it is unreadable";
 
-    /// <summary>
-    /// The reason a decoder opened hashing fails with when a read refused part way sends it back to the path and the file
+    /// <summary>The reason a decoder opened hashing fails with when a read refused part way sends it back to the path and the file
     /// there is not the one it hashed, its frames would come from two files, or when <see cref="OpenOriginal"/> finds at
-    /// the path a file that is not the item's original (G35).
-    /// </summary>
+    /// the path a file that is not the item's original (G35).</summary>
     public const string ChangedReason = "another file took its place while it was being read";
+
+    /// <summary>Bounded retry count for unhashed display readers that hit <see cref="ChangedReason"/> on a live G6 swap.</summary>
+    public const int ChangedRetries = 3;
 
     private const string Action = "Read the picture";
 
@@ -81,6 +82,9 @@ public sealed class MediaDecoder : IDisposable
 
     /// <summary>Whether <paramref name="failure"/> is the refusal of an undecodable or truncated file, rather than a failure to read it.</summary>
     public static bool IsUnreadable(Failure failure) => failure.Reason == UnreadableReason;
+
+    /// <summary>Whether <paramref name="failure"/> reports that another file took the path's place while it was being read (G6).</summary>
+    public static bool IsChanged(Failure failure) => failure.Reason == ChangedReason;
 
     /// <summary>The content hash (Composition: Media): the SHA-256 of the bytes from <paramref name="stream"/>'s position to its end, read through it. A read error throws.</summary>
     public static byte[] Sha256Of(Stream stream) => ContentHash.Of(stream);
@@ -312,6 +316,12 @@ public sealed class MediaDecoder : IDisposable
                     return Decoded.Unreadable;
                 }
 
+                if (Sha256 is null && !MatchesInitial(reopened))
+                {
+                    reopened.Dispose();
+                    return Decoded.Changed;
+                }
+
                 source.Dispose();
                 source = reopened;
             }
@@ -524,13 +534,15 @@ public sealed class MediaDecoder : IDisposable
     }
 
     /// <summary>An open file, checked whole, with its codec reading it through the guard.</summary>
-    internal sealed class Source(SKCodec codec, CodecStream stream, ImageFormat format) : IDisposable
+    internal sealed class Source(SKCodec codec, CodecStream stream, ImageFormat format, SourceIdentity? identity = null) : IDisposable
     {
         public SKCodec Codec { get; } = codec;
 
         public CodecStream Stream { get; } = stream;
 
         public ImageFormat Format { get; } = format;
+
+        public SourceIdentity? Identity { get; } = identity;
 
         /// <summary>
         /// Opens the file, hashes it into <paramref name="sha256"/> when asked, whether or not it then reads, and checks
@@ -539,13 +551,28 @@ public sealed class MediaDecoder : IDisposable
         /// <paramref name="inMemory"/>, the codec reads the bytes read whole through that handle, which is closed before
         /// this returns. A file error throws, for the held-file policy to judge.
         /// </summary>
-        public static Source? Open(string path, bool hash, out byte[]? sha256, bool inMemory = false)
+        public static Source? Open(string path, bool hash, out byte[]? sha256, bool inMemory = false) =>
+            OpenCore(path, hash, inMemory, identify: null, readPngBytes: null, out sha256, out _, out _);
+
+        internal static Source? OpenCore(
+            string path,
+            bool hash,
+            bool inMemory,
+            Func<FileStream, object?>? identify,
+            Func<FileStream, byte[]>? readPngBytes,
+            out byte[]? sha256,
+            out byte[]? pngBytes,
+            out object? fileIdentity)
         {
+            pngBytes = null;
+            fileIdentity = null;
             var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024);
             try
             {
+                fileIdentity = identify?.Invoke(file);
+                var identity = SourceIdentity.Of(file);
                 sha256 = hash ? Sha256Of(file) : null;
-                var format = TruncationCheck.WholeFormat(file);
+                var format = TruncationCheck.WholeFormat(file, out var gifImageBlocks);
                 if (format is null)
                 {
                     file.Dispose();
@@ -553,7 +580,19 @@ public sealed class MediaDecoder : IDisposable
                 }
 
                 file.Position = 0;
-                var guarded = new CodecStream(inMemory ? ReadWhole(file) : file);
+                Stream codecStream;
+                if (readPngBytes is not null && format == ImageFormat.Png)
+                {
+                    pngBytes = readPngBytes(file);
+                    file.Dispose();
+                    codecStream = new MemoryStream(pngBytes, writable: false);
+                }
+                else
+                {
+                    codecStream = inMemory ? ReadWhole(file) : file;
+                }
+
+                var guarded = new CodecStream(codecStream);
                 SKCodec? codec = null;
                 try
                 {
@@ -565,15 +604,18 @@ public sealed class MediaDecoder : IDisposable
                     // A codec that throws has rejected the bytes.
                 }
 
-                if (guarded.Failure is not null || codec is null || FormatOf(codec.EncodedFormat) != format)
+                if (guarded.Failure is not null
+                    || codec is null
+                    || FormatOf(codec.EncodedFormat) != format
+                    || (format == ImageFormat.Gif && gifImageBlocks > 0 && codec.FrameCount != gifImageBlocks))
                 {
                     codec?.Dispose();
-                    file.Dispose();
+                    codecStream.Dispose();
                     guarded.ThrowIfFailed();
                     return null;
                 }
 
-                return new Source(codec, guarded, format.Value);
+                return new Source(codec, guarded, format.Value, identity);
             }
             catch
             {

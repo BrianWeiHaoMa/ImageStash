@@ -14,8 +14,15 @@ internal static class TruncationCheck
     /// The format the stream's first bytes name, when the stream holds that format's whole file; otherwise null.
     /// Reads from the stream's start and leaves it anywhere.
     /// </summary>
-    public static ImageFormat? WholeFormat(Stream stream)
+    public static ImageFormat? WholeFormat(Stream stream) => WholeFormat(stream, out _);
+
+    /// <summary>
+    /// Like <see cref="WholeFormat(Stream)"/>, also reporting the number of image descriptor blocks (<c>0x2C</c>) for
+    /// GIFs so callers can detect codecs that silently stop before later frames (S11, G35).
+    /// </summary>
+    public static ImageFormat? WholeFormat(Stream stream, out int gifImageBlocks)
     {
+        gifImageBlocks = 0;
         var format = Sniff(stream);
         stream.Position = 0;
         var walk = new Walk(stream);
@@ -23,7 +30,7 @@ internal static class TruncationCheck
         {
             ImageFormat.Png => PngEnds(walk),
             ImageFormat.Jpeg => JpegEnds(walk),
-            ImageFormat.Gif => GifEnds(walk),
+            ImageFormat.Gif => GifEnds(walk, out gifImageBlocks),
             ImageFormat.WebP => WebPEnds(stream),
             _ => false,
         };
@@ -95,8 +102,9 @@ internal static class TruncationCheck
     }
 
     /// <summary>Block by block (extensions and images, each a run of sub-blocks) to the trailer.</summary>
-    private static bool GifEnds(Walk walk)
+    private static bool GifEnds(Walk walk, out int imageBlocks)
     {
+        imageBlocks = 0;
         Span<byte> screen = stackalloc byte[13];
         if (!walk.Read(screen) || !SkipColorTable(walk, screen[10]))
         {
@@ -110,8 +118,21 @@ internal static class TruncationCheck
             {
                 case 0x3B:
                     return true;
+                case 0x00:
+                    break;
                 case 0x21:
-                    if (walk.Next() < 0 || !SkipSubBlocks(walk))
+                    var label = walk.Next();
+                    if (label < 0)
+                    {
+                        return false;
+                    }
+
+                    // A Graphic Control Extension is always 4 bytes plus its 0x00 terminator; a malformed size lets
+                    // SkWuffsCodec stop at the frame before it and silently drop later frames (S11, G35).
+                    var skipped = label == 0xF9
+                        ? walk.Next() == 4 && walk.Skip(4) && walk.Next() == 0
+                        : SkipSubBlocks(walk);
+                    if (!skipped)
                     {
                         return false;
                     }
@@ -123,6 +144,7 @@ internal static class TruncationCheck
                         return false;
                     }
 
+                    imageBlocks++;
                     break;
                 default:
                     return false;

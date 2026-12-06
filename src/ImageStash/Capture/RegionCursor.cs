@@ -53,12 +53,25 @@ public static class RegionCursor
         bool Near(int across, int along) => across >= from - edge && across < from + light + edge && along >= 0 && along < side;
     }
 
-    /// <summary>The cross as the cursor of an overlay window on a display at <paramref name="scaling"/>; its owner disposes it once the window has closed.</summary>
-    public static Cursor For(double scaling)
+    /// <summary>The cross as the cursor of an overlay window on a display at <paramref name="scaling"/>; its owner disposes it once the window has closed; null when its bitmap cannot be allocated.</summary>
+    public static Cursor? For(double scaling)
     {
         var (picture, hotSpot) = Drawn(scaling);
+        var built = FrameBitmap.TryOf(picture, "the screen");
+        if (!built.Succeeded)
+        {
+            return null;
+        }
+
         // The cursor holds its own copy of the pixels, so the bitmap goes at once.
-        using var bitmap = FrameBitmap.Of(picture);
-        return new Cursor(bitmap, hotSpot);
+        using var bitmap = built.Value!;
+        try
+        {
+            return new Cursor(bitmap, hotSpot);
+        }
+        catch (OutOfMemoryException)
+        {
+            return null;
+        }
     }
 }
