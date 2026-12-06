@@ -95,6 +95,55 @@ internal static class OpenWithRoot
     }
 
     /// <summary>
+    /// Whether the session folder still exists and holds any file or subfolder (such as an external editor's
+    /// in-progress <c>.tmp</c> or <c>.bak</c> file); an unreadable folder counts as non-empty so it is never destroyed.
+    /// </summary>
+    public static bool HasEntries(string root, string folder)
+    {
+        var session = Path.Combine(root, folder);
+        if (!Directory.Exists(session))
+        {
+            return false;
+        }
+
+        try
+        {
+            return Directory.EnumerateFileSystemEntries(session).Any();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Deletes an empty session folder non-recursively so a sibling created in the same instant is never destroyed.
+    /// Returns true once the folder is absent; false if it still has entries or could not be removed.
+    /// </summary>
+    public static bool TryDeleteIfEmpty(string root, string folder)
+    {
+        var session = Path.Combine(root, folder);
+        if (!Directory.Exists(session))
+        {
+            return true;
+        }
+
+        try
+        {
+            Directory.Delete(session, recursive: false);
+            return true;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Deletes a session folder no row records, whatever it holds, in one attempt: one that cannot go now is left for the
     /// next open's clearing, which no failure of the caller's waits on.
     /// </summary>

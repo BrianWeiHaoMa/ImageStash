@@ -39,6 +39,15 @@ internal sealed class RunningAdoptions
         }
     }
 
+    /// <summary>Awaits every change of <paramref name="id"/> currently running, returning at once when none is.</summary>
+    public async Task WaitFor(long id)
+    {
+        while (Of([id]) is { } active)
+        {
+            await active;
+        }
+    }
+
     /// <summary>A task that completes once every change running now, of any item, has ended; null when none is running.</summary>
     public Task? OfAny()
     {

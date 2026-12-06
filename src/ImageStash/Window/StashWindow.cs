@@ -51,6 +51,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     private readonly TagFieldOverlay tagField;
     private readonly Preview preview;
     private readonly Editing editing;
+    private readonly OpenWith openWith;
     private readonly WindowBusy busy;
     private readonly EditorOverlay editor;
     private readonly Thumbnails<Bitmap> thumbnails;
@@ -78,6 +79,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     {
         this.listing = listing;
         this.editing = editing;
+        this.openWith = openWith;
         this.notices = notices;
         this.settings = settings;
         this.import = import;
@@ -334,6 +336,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     private void ReadForSummon(bool flyout)
     {
         _ = listing.Summoned(flyout);
+        openWith.CheckOnSummon();
         if (preview.IsOpen)
         {
             _ = preview.Refresh();

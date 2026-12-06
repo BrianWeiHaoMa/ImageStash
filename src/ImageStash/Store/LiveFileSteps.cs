@@ -27,19 +27,25 @@ internal static class LiveFileSteps
         IReadOnlyList<PendingStep> steps,
         long commits,
         string action,
-        Func<IReadOnlyList<PendingStep>, bool> owns,
         Func<IReadOnlyList<PendingStep>, Failure?> runSteps,
         Func<IReadOnlyList<PendingStep>, Failure?> complete)
     {
         var subject = ItemQueries.Named(asCommitted.Name, asCommitted.FileName);
+        var committedSteps = PendingStep.Encode(steps);
+        var layerRevision = asCommitted.RenderedRevision;
         var attempted = await HeldFileRetry.RunSpaced(
             store.RetryDuration,
             () => thread.RunOrClosed(
-                () => Attempt(store, asCommitted.Id, steps, commits, action, owns, runSteps, complete),
+                () => Attempt(store, asCommitted.Id, steps, committedSteps, layerRevision, commits, action, subject, runSteps, complete),
                 () => new Attempted(Failure.Refusal(action, subject, StoreThread.ClosedReason), Held: false)),
             attempt => attempt.Held);
+        if (attempted.Deleted)
+        {
+            return Outcome<StashItem>.Fail(attempted.Failure!);
+        }
+
         return await thread.RunOrClosed(
-            () => ItemQueries.AfterCommit(store, asCommitted, attempted.Failure),
+            () => ItemQueries.AfterCommit(store, asCommitted, attempted.Failure, action),
             () => Outcome<StashItem>.FailAfterCommit(attempted.Failure ?? Failure.Refusal(action, subject, StoreThread.ClosedReason), asCommitted));
     }
 
@@ -47,25 +53,43 @@ internal static class LiveFileSteps
         StoreContext store,
         long id,
         IReadOnlyList<PendingStep> steps,
+        string committedSteps,
+        long layerRevision,
         long commits,
         string action,
-        Func<IReadOnlyList<PendingStep>, bool> owns,
+        string subject,
         Func<IReadOnlyList<PendingStep>, Failure?> runSteps,
         Func<IReadOnlyList<PendingStep>, Failure?> complete)
     {
         if (store.Commits != commits)
         {
             var now = store.Read(action, () => store.Query(
-                "SELECT pending_steps FROM items WHERE id = $id", r => r.IsDBNull(0) ? null : r.GetString(0), ("$id", id)).SingleOrDefault());
+                "SELECT deleted, pending_steps, layer_revision FROM items WHERE id = $id",
+                r => (Deleted: r.GetBoolean(0), PendingSteps: r.IsDBNull(1) ? null : r.GetString(1), LayerRevision: r.GetInt64(2)),
+                ("$id", id)));
             if (!now.Succeeded)
             {
                 return new(now.Failure, Held: false);
             }
 
-            if (now.Value != PendingStep.Encode(steps))
+            if (now.Value!.Count == 0 || now.Value[0].Deleted)
             {
-                var recorded = now.Value is null ? null : PendingStep.Decode(now.Value);
-                if (recorded is null || !owns(recorded))
+                return new(Failure.Refusal(action, subject, ItemFactChange.NotInStash), Held: false, Deleted: true);
+            }
+
+            var current = now.Value[0];
+            // Completion is bound to the exact committed layer revision and step list: if another operation already
+            // finished or superseded this revision, stop; if an edited adoption Undo re-rendered and re-recorded its
+            // own steps at the same revision, continue with the updated Undo steps.
+            if (current.LayerRevision != layerRevision || current.PendingSteps is null)
+            {
+                return new(null, Held: false);
+            }
+
+            if (current.PendingSteps != committedSteps)
+            {
+                var recorded = PendingStep.Decode(current.PendingSteps);
+                if (!AdoptionSteps.IsUndo(steps) || !AdoptionSteps.IsUndo(recorded))
                 {
                     return new(null, Held: false);
                 }
@@ -82,6 +106,6 @@ internal static class LiveFileSteps
         return new(complete(steps), Held: false);
     }
 
-    /// <summary>What one attempt at the steps left: the failure that stopped it, if any, and whether a file it needs is still held.</summary>
-    private sealed record Attempted(Failure? Failure, bool Held);
+    /// <summary>What one attempt at the steps left: the failure that stopped it, if any, whether a file it needs is still held, and whether the row was deleted.</summary>
+    private sealed record Attempted(Failure? Failure, bool Held, bool Deleted = false);
 }

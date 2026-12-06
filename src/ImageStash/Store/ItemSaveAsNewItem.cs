@@ -29,7 +29,7 @@ internal static class ItemSaveAsNewItem
     /// and leaves the render the caller's; a pending change of the item is finished first, or the call refused. From the
     /// insert on, a refused step fails after it, the new row unlisted, for the next start to remove.
     /// </summary>
-    public static Outcome<StashItem> SaveAsNewItem(StoreContext store, StashItem item, LayerList layers, RenderedPicture? render)
+    public static Outcome<StashItem> SaveAsNewItem(StoreContext store, StashItem item, LayerList layers, RenderedPicture? render, ReadOnlyMemory<byte>? expectedOriginalSha256 = null)
     {
         var listed = ItemSave.ListedRow(store, item, Action);
         if (!listed.Succeeded)
@@ -38,7 +38,7 @@ internal static class ItemSaveAsNewItem
         }
 
         var row = listed.Value!;
-        if (ItemSave.Mismatch(store, row, layers, render, CopyTakesNoRender) is { } mismatch)
+        if (ItemSave.Mismatch(store, row, layers, render, CopyTakesNoRender, expectedOriginalSha256) is { } mismatch)
         {
             return new Failure(Action, row.Subject, mismatch);
         }
@@ -59,7 +59,7 @@ internal static class ItemSaveAsNewItem
 
             row = listed.Value!;
             // As Save judges it: a pending adoption finished just now has made another file the original (Approach).
-            if (ItemSave.Mismatch(store, row, layers, render, CopyTakesNoRender) is { } changed)
+            if (ItemSave.Mismatch(store, row, layers, render, CopyTakesNoRender, expectedOriginalSha256) is { } changed)
             {
                 return new Failure(Action, row.Subject, changed);
             }

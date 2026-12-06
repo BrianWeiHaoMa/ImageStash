@@ -33,6 +33,19 @@ internal static class BatchRemoval
             return ids.Select(_ => (Outcome)unfinished.Failure).ToList();
         }
 
+        // Batch-level Undo (UndoImport) is atomic with marking added items: if any added item cannot finish its
+        // pending change, mark no added item and leave duplicate-item tags untouched (G12, G28).
+        if (alsoWhenMarked is not null && unfinished.Value!.Count > 0)
+        {
+            var first = unfinished.Value.Values.First();
+            var subjects = store.Read(Action, () => ids.Distinct().ToDictionary(
+                id => id,
+                id => store.Query("SELECT name, finished_file FROM items WHERE id = $id", r => ItemQueries.Named(r.GetString(0), r.GetString(1)), ("$id", id)).SingleOrDefault() ?? id.ToString()));
+            return ids.Select(id => unfinished.Value.TryGetValue(id, out var refusedChange)
+                ? (Outcome)refusedChange
+                : Failure.Refusal(Action, subjects.Succeeded ? subjects.Value![id] : id.ToString(), $"another item in the batch ({first.Subject}) cannot finish yet: {first.Reason}")).ToList();
+        }
+
         using var changing = store.InHand.BeginItemChanges(ids);
         var marked = store.Change(Action, () =>
         {

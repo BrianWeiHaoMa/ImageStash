@@ -56,6 +56,8 @@ internal static class OpenWithCopies
     /// </summary>
     public static async Task<Outcome<OpenWithCopy>> Classify(StoreThread thread, StoreContext store, long id)
     {
+        await store.RunningAdoptions.WaitFor(id);
+
         var classified = await ClassifyLive(thread, store, id, id.ToString(), whileMissing: false);
         return classified.Succeeded ? Outcome<OpenWithCopy>.Of(classified.Value!.Copy) : classified.Failure;
     }
@@ -193,6 +195,7 @@ internal static class OpenWithCopies
                 WorkFolder.Discard(store, work);
                 return picture;
             });
+            await store.RunningAdoptions.WaitFor(id);
             var recorded = await thread.RunOrClosed(
                 () => RecordClassified(store, id, gone, taken.Value, read),
                 () => Failure.Refusal(ClassifyAction, gone, StoreThread.ClosedReason));
@@ -341,7 +344,15 @@ internal static class OpenWithCopies
 
         if (taken.Value.WorkPath is not { } work)
         {
-            // Nothing is left to adopt: the session ends, and the clearing after this deletes its folder (R8).
+            // Keep the session when its folder still holds sibling files (an external editor's in-progress .tmp/.bak).
+            // Delete only non-recursively so a sibling created in this instant is never destroyed (G27, G28).
+            if (OpenWithRoot.HasEntries(store.OpenWithRoot!, session.Folder)
+                || !OpenWithRoot.TryDeleteIfEmpty(store.OpenWithRoot!, session.Folder))
+            {
+                return [];
+            }
+
+            // Nothing is left to adopt: the session ends, and its empty folder is gone (R8).
             var ended = store.Change(StoreOpen.Action, () => store.Execute("UPDATE items SET open_with_session = NULL WHERE id = $id", ("$id", id)));
             return [ended.Succeeded ? new Failure(ClassifyAction, session.File, HeldFileRetry.MissingReason) : ended.Failure];
         }
@@ -368,6 +379,12 @@ internal static class OpenWithCopies
     /// </summary>
     public static Outcome<SessionRow> ReadRow(StoreContext store, long id, string gone, string action)
     {
+        var recovered = PendingStepRecovery.RecoverUnlistedAdoption(store, id, action);
+        if (!recovered.Succeeded)
+        {
+            return recovered.Failure;
+        }
+
         var read = store.Read(action, () => store.Query(
             $"SELECT {StashItem.Columns}, i.deleted, i.open_with_session FROM items i WHERE i.id = $id",
             r => (Item: r.GetBoolean(StashItem.ColumnCount) ? null : StashItem.ListedFromRow(r, store, []),

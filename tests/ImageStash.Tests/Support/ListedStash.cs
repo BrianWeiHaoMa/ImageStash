@@ -487,7 +487,12 @@ public sealed class ListedStash : IDisposable
     }
 
     /// <summary>A summon as the window makes it, the hidden flyout shown afresh, or with <paramref name="pinned"/> the pinned window brought forward (G1).</summary>
-    public Task Summon(bool pinned = false) => Listing.Summoned(flyout: !pinned);
+    public Task Summon(bool pinned = false)
+    {
+        var summoned = Listing.Summoned(flyout: !pinned);
+        OpenWith.CheckOnSummon();
+        return summoned;
+    }
 
     /// <summary>A card's opening summoned the window: whether it keeps the target, and the display the card stood on (<see cref="PlacedNotifications"/>).</summary>
     public event Action<bool, Display?>? SummonedFromNotification;

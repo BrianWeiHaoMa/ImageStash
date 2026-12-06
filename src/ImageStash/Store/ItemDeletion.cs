@@ -55,6 +55,28 @@ internal static class ItemDeletion
         foreach (var (id, first) in distinct.Zip(read.Value!))
         {
             var row = first;
+            if (row is { Deleted: false } && !StashItem.IsListed(store.Folder, row.Files.Steps))
+            {
+                var recovered = PendingStepRecovery.RecoverUnlistedAdoption(store, id, Action);
+                if (!recovered.Succeeded)
+                {
+                    answers[id] = recovered.Failure;
+                    continue;
+                }
+
+                if (recovered.Value)
+                {
+                    var again = ReadRows(store, Action, [id]);
+                    if (!again.Succeeded)
+                    {
+                        answers[id] = again.Failure;
+                        continue;
+                    }
+
+                    row = again.Value![0];
+                }
+            }
+
             if (row is { Deleted: false } && StashItem.IsListed(store.Folder, row.Files.Steps) && row.Files.Steps.Count > 0)
             {
                 if (PendingStepRecovery.FinishBeforeChange(store, row.Files, row.Name, Action) is { } unfinished)

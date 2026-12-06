@@ -242,7 +242,7 @@ public sealed class ItemRenameTests
         }
 
         Assert.AreEqual(new Failure("Rename", "cat.png", HeldFileRetry.HeldReason), renamed.Failure);
-        Assert.AreEqual(("dog", "dog.png", cat.FilePath), (renamed.Value!.Name, renamed.Value.FileName, renamed.Value.FilePath), "the item as committed, its file where it is");
+        Assert.AreEqual(("dog", "cat.png", cat.FilePath), (renamed.Value!.Name, renamed.Value.FileName, renamed.Value.FilePath), "the item as committed, its file name matching its file where it is");
         var listed = (await stash.All()).Single();
         Assert.AreEqual(("dog", cat.FilePath), (listed.Name, listed.FilePath));
         Assert.AreEqual(cat.FilePath, (await store.Item(cat.Id)).Value!.FilePath);
@@ -450,6 +450,25 @@ public sealed class ItemRenameTests
         Assert.IsTrue(handed.Succeeded, handed.Failure?.ToString());
         Assert.AreEqual(stash.Folder.InRoot("dog.png"), handed.Value!.FilePath);
         Assert.IsTrue(File.Exists(handed.Value.FilePath));
+    }
+
+    [TestMethod]
+    public async Task PendingRenameFileNameMatchesTheFilePathOnDisk()
+    {
+        using var stash = new TestStash();
+        var store = await stash.OpenCleanly();
+        var cat = await stash.Import("cat", TestStash.Bytes(26));
+
+        using (TestStash.Hold(cat.FilePath))
+        {
+            var refused = await store.Rename(cat, "dog");
+            Assert.IsFalse(refused.Succeeded);
+
+            var listed = (await store.Item(cat.Id)).Value!;
+            Assert.AreEqual("cat.png", listed.FileName, "FileName must match the on-disk file while Rename is pending (P1, R9)");
+            Assert.AreEqual(Path.GetFileName(listed.FilePath), listed.FileName);
+            Assert.IsTrue(File.Exists(listed.FilePath));
+        }
     }
 
     // Read between the store's calls, which hold no transaction, with sharing the store's own connection allows.

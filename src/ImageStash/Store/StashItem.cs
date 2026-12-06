@@ -116,7 +116,7 @@ public sealed record StashItem(
             tags,
             row.GetBoolean(2),
             DateTimeOffset.FromUnixTimeMilliseconds(row.GetInt64(3)),
-            changed is null ? finishedFile : Path.GetFileName(picture),
+            Path.GetFileName(picture),
             picture,
             changed is true
                 ? steps.FirstOrDefault(step => step.Step is PendingStep.PlaceRender or PendingStep.PlaceAdopted or PendingStep.RestoreHeld)?.Facts ?? OriginalFacts(row)

@@ -152,7 +152,7 @@ public sealed class HandoffFileNamesTests
         }
 
         var waiting = (await store.Item(original.Id)).Value!;
-        Assert.AreEqual(("renamed.gif", original.FilePath), (waiting.FileName, waiting.FilePath));
+        Assert.AreEqual(("animated.gif", original.FilePath), (waiting.FileName, waiting.FilePath));
         StashItem? replacement = null;
         using var heldStore = storeHeld ? handing.Stash.HoldStore() : null;
         // Written: a rename finishes the step, which frees the old name, and a new file comes in under it.

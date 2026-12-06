@@ -39,7 +39,7 @@ internal static class ItemSave
     /// refusal changes nothing and leaves the render the caller's; a pending change of the item is finished first, or the
     /// Save refused. From the commit on, a refused step fails after it, the steps kept for the next start.
     /// </summary>
-    public static Outcome<StashItem> Save(StoreContext store, StashItem item, LayerList layers, RenderedPicture? render)
+    public static Outcome<StashItem> Save(StoreContext store, StashItem item, LayerList layers, RenderedPicture? render, ReadOnlyMemory<byte>? expectedOriginalSha256 = null, bool allowRevert = true)
     {
         var action = layers.IsEmpty ? RevertAction : Action;
         var listed = ListedRow(store, item, action);
@@ -49,7 +49,7 @@ internal static class ItemSave
         }
 
         var row = listed.Value!;
-        if (Mismatch(store, row, layers, render, RevertTakesNoRender) is { } mismatch)
+        if (Mismatch(store, row, layers, render, RevertTakesNoRender, expectedOriginalSha256, allowRevert) is { } mismatch)
         {
             return new Failure(action, row.Subject, mismatch);
         }
@@ -72,7 +72,7 @@ internal static class ItemSave
             row = listed.Value!;
             // A pending adoption finished just now has made another file the original, so a render of the one before
             // it is refused here, never placed over the adopted item (Approach).
-            if (Mismatch(store, row, layers, render, RevertTakesNoRender) is { } changed)
+            if (Mismatch(store, row, layers, render, RevertTakesNoRender, expectedOriginalSha256, allowRevert) is { } changed)
             {
                 return new Failure(action, row.Subject, changed);
             }
@@ -257,21 +257,31 @@ internal static class ItemSave
     /// original, whatever renames, Saves or Reverts put another file at the path the render opened. A render of the
     /// original's own bytes goes, whatever committed or moved meanwhile.
     /// </summary>
-    public static string? Mismatch(StoreContext store, SaveRow row, LayerList layers, RenderedPicture? render, string emptyListTakesNone) => (layers.IsEmpty, render) switch
+    public static string? Mismatch(
+        StoreContext store, SaveRow row, LayerList layers, RenderedPicture? render, string emptyListTakesNone, ReadOnlyMemory<byte>? expectedOriginalSha256 = null, bool allowRevert = true) => (layers.IsEmpty, render) switch
     {
         (true, not null) => emptyListTakesNone,
+        (true, null) when expectedOriginalSha256 is { } expected && !expected.Span.SequenceEqual(row.OriginalSha256) => ChangedWhileRendered,
+        (true, null) when !allowRevert && row.Files.OriginalInOriginals => ChangedWhileRendered,
         (false, null) => "its layers came without the picture rendered from them",
         (false, { } given) when !store.Folder.IsWorkFile(given.WorkPath) => "its rendered picture is not in the stash's work folder",
         (false, { } given) when !File.Exists(given.WorkPath) => "its rendered picture is gone",
         // A finished picture is always a render of the original (Approach): judged by the hash of what the renderer read
         // through its own handle, since neither the layer revision nor the folder tells which file a path held then.
         (false, { } given) when !given.OriginalSha256.AsSpan().SequenceEqual(row.OriginalSha256) => ChangedWhileRendered,
+        (false, _) when expectedOriginalSha256 is { } expected && !expected.Span.SequenceEqual(row.OriginalSha256) => ChangedWhileRendered,
         _ => null,
     };
 
     /// <summary>The item's row when the stash lists it; otherwise refused as <paramref name="action"/>, by name, as no longer in the stash.</summary>
     public static Outcome<SaveRow> ListedRow(StoreContext store, StashItem item, string action)
     {
+        var recovered = PendingStepRecovery.RecoverUnlistedAdoption(store, item.Id, action);
+        if (!recovered.Succeeded)
+        {
+            return recovered.Failure;
+        }
+
         var read = SaveRow.Read(store, action, item.Id);
         if (!read.Succeeded)
         {

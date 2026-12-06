@@ -56,7 +56,7 @@ internal static class WorkFolder
         if (!copied.Succeeded)
         {
             // A copy that failed part way leaves a partial file; one that cannot be deleted goes at the next start.
-            store.RetryHeldFile("Discard a partial copy", staged, () => File.Delete(staged));
+            store.RetryHeldFile("Discard a partial copy", staged, () => DeleteFile(staged));
             return copied.Failure;
         }
 
@@ -71,7 +71,7 @@ internal static class WorkFolder
             return new Failure("Discard a copy", Path.GetFileName(path), "it is not in the stash's work folder");
         }
 
-        return store.RetryHeldFile("Discard a copy", path, () => File.Delete(path));
+        return store.RetryHeldFile("Discard a copy", path, () => DeleteFile(path));
     }
 
     /// <summary>
@@ -120,11 +120,11 @@ internal static class WorkFolder
             {
                 if (entry is DirectoryInfo directory)
                 {
-                    directory.Delete(recursive: true);
+                    DeleteDirectory(directory);
                 }
                 else
                 {
-                    entry.Delete();
+                    DeleteFile(entry.FullName);
                 }
             });
             if (!deleted.Succeeded)
@@ -134,5 +134,50 @@ internal static class WorkFolder
         }
 
         return Outcome<IReadOnlyList<Failure>>.Of(named);
+    }
+
+    private static void DeleteFile(string path)
+    {
+        if (File.Exists(path))
+        {
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReadOnly) != 0)
+            {
+                File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+            }
+        }
+
+        File.Delete(path);
+    }
+
+    private static void DeleteDirectory(DirectoryInfo directory)
+    {
+        if (!directory.Exists)
+        {
+            return;
+        }
+
+        // Never traverse into a reparse point (junction/symlink) outside .work\: clear attributes on real children only.
+        if ((directory.Attributes & FileAttributes.ReparsePoint) == 0)
+        {
+            foreach (var child in directory.EnumerateFileSystemInfos())
+            {
+                if (child is DirectoryInfo sub)
+                {
+                    DeleteDirectory(sub);
+                }
+                else
+                {
+                    DeleteFile(child.FullName);
+                }
+            }
+        }
+
+        if ((directory.Attributes & FileAttributes.ReadOnly) != 0)
+        {
+            directory.Attributes &= ~FileAttributes.ReadOnly;
+        }
+
+        directory.Delete(recursive: false);
     }
 }

@@ -376,7 +376,8 @@ public sealed class StashStore : IDisposable
     /// Names the item <paramref name="name"/> and its files after it (G17, P1), returning it as recorded once its files
     /// carry the name; a file refused after the commit fails after it, the next start finishing or undoing the rename.
     /// </summary>
-    public Task<Outcome<StashItem>> Rename(StashItem item, string name) => thread.Run(() => ItemRename.Rename(store, item, name));
+    public Task<Outcome<StashItem>> Rename(StashItem item, string name) =>
+        OnceUnlistedAdoptionsHaveRun([item.Id], () => ItemRename.Rename(store, item, name), () => Failure.Refusal(ItemRename.Action, ItemQueries.Named(item.Name, item.FileName), StoreThread.ClosedReason));
 
     /// <summary>
     /// Saves <paramref name="layers"/> over the item (State: Save): the caller rendered them over the item's original in
@@ -386,7 +387,9 @@ public sealed class StashStore : IDisposable
     /// refusal before the commit leaves the render the caller's to <see cref="Discard"/>; a step refused after it fails
     /// after the commit, the item listed on the picture on disk and the next start finishing or undoing the Save.
     /// </summary>
-    public Task<Outcome<StashItem>> Save(StashItem item, LayerList layers, RenderedPicture? render) => thread.Run(() => ItemSave.Save(store, item, layers, render));
+    public Task<Outcome<StashItem>> Save(StashItem item, LayerList layers, RenderedPicture? render, ReadOnlyMemory<byte>? expectedOriginalSha256 = null, bool allowRevert = true) =>
+        OnceUnlistedAdoptionsHaveRun([item.Id], () => ItemSave.Save(store, item, layers, render, expectedOriginalSha256, allowRevert),
+            () => Failure.Refusal(layers.IsEmpty ? ItemSave.RevertAction : ItemSave.Action, ItemQueries.Named(item.Name, item.FileName), StoreThread.ClosedReason));
 
     /// <summary>
     /// Makes a second item of <paramref name="item"/> (G26): a copy of its original that Store makes, carrying
@@ -395,8 +398,9 @@ public sealed class StashStore : IDisposable
     /// itself left as it was. A refusal before the insert leaves the render the caller's to <see cref="Discard"/>; a step
     /// refused after it fails after the commit, the new item unlisted and removed at the next start.
     /// </summary>
-    public Task<Outcome<StashItem>> SaveAsNewItem(StashItem item, LayerList layers, RenderedPicture? render) =>
-        thread.Run(() => ItemSaveAsNewItem.SaveAsNewItem(store, item, layers, render));
+    public Task<Outcome<StashItem>> SaveAsNewItem(StashItem item, LayerList layers, RenderedPicture? render, ReadOnlyMemory<byte>? expectedOriginalSha256 = null) =>
+        OnceUnlistedAdoptionsHaveRun([item.Id], () => ItemSaveAsNewItem.SaveAsNewItem(store, item, layers, render, expectedOriginalSha256),
+            () => Failure.Refusal(ItemSaveAsNewItem.Action, ItemQueries.Named(item.Name, item.FileName), StoreThread.ClosedReason));
 
     /// <summary>Removes the items, their files to the Recycle Bin; one outcome per identity, in order.</summary>
     public Task<IReadOnlyList<Outcome>> Remove(IReadOnlyList<long> ids) => thread.Run(() => BatchRemoval.Remove(store, ids));
@@ -416,7 +420,9 @@ public sealed class StashStore : IDisposable
     /// Deletes the items (G18): their files held as copies in <c>.work\</c>, the rows marked, the files to the Recycle
     /// Bin; one outcome per identity, in order, carrying what Undo needs.
     /// </summary>
-    public Task<IReadOnlyList<Outcome<DeletedItem>>> Delete(IReadOnlyList<long> ids) => thread.Run(() => ItemDeletion.Delete(store, ids));
+    public Task<IReadOnlyList<Outcome<DeletedItem>>> Delete(IReadOnlyList<long> ids) =>
+        OnceUnlistedAdoptionsHaveRun(ids, () => ItemDeletion.Delete(store, ids),
+            () => [.. ids.Select(id => Outcome<DeletedItem>.Fail(Failure.Refusal(ItemDeletion.Action, id.ToString(), StoreThread.ClosedReason)))]);
 
     /// <summary>Brings deleted items back whole from their held copies and removes their Recycle Bin entries; one outcome per item, in order.</summary>
     public Task<IReadOnlyList<Outcome<RestoredItem>>> UndoDelete(IReadOnlyList<DeletedItem> items) => thread.Run(() => ItemDeletion.Undo(store, items));
@@ -565,12 +571,14 @@ public sealed class StashStore : IDisposable
     // A call whose caller opens or hands out the files it answers, or that moves them all: queued as a change, and asked
     // again once the Open with… adoptions and Undos of these items (null: of any item) running when it came up have ended
     // (RunningAdoptions), since other calls run between their own (G20, G8, State: Move).
-    private async Task<T> OnceAdoptionsHaveRun<T>(IReadOnlyList<long>? ids, Func<T> read, Func<T> whenClosed)
+    private async Task<T> OnceAdoptionsHaveRun<T>(IReadOnlyList<long>? ids, Func<T> read, Func<T> whenClosed, Func<bool>? waitWhen = null)
     {
         while (true)
         {
             var (running, answer) = await thread.RunOrClosed(
-                () => (ids is null ? store.RunningAdoptions.OfAny() : store.RunningAdoptions.Of(ids)) is { } changes ? (changes, default(T)) : (null, read()),
+                () => (ids is null ? store.RunningAdoptions.OfAny() : store.RunningAdoptions.Of(ids)) is { } changes && (waitWhen is null || waitWhen())
+                    ? (changes, default(T))
+                    : (null, read()),
                 () => ((Task?)null, whenClosed()));
             if (running is null)
             {
@@ -580,6 +588,9 @@ public sealed class StashStore : IDisposable
             await running;
         }
     }
+
+    private Task<T> OnceUnlistedAdoptionsHaveRun<T>(IReadOnlyList<long> ids, Func<T> run, Func<T> whenClosed) =>
+        OnceAdoptionsHaveRun(ids, run, whenClosed, () => PendingStepRecovery.HasUnlistedAdoption(store, ids));
 
     /// <summary>
     /// Finishes the calls already queued on the store's thread, then closes the store; an entry still between its own

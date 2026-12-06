@@ -214,4 +214,44 @@ public sealed class WorkFolderTests
         Assert.IsFalse(discarded.Succeeded);
         Assert.IsTrue(File.Exists(item.FilePath));
     }
+
+    [TestMethod]
+    public async Task CleanAndDiscardDeleteReadOnlyWorkEntriesWhileKeepingReferencedFiles()
+    {
+        using var stash = new TestStash();
+        var store = await stash.OpenCleanly();
+        var kept = await stash.Import("kept");
+        stash.RecycleBin.Refusing = _ => true;
+        var deleted = (await store.Delete([kept.Id])).Single();
+        Assert.IsFalse(deleted.Succeeded, "recycle refused so held copy remains referenced across reopen");
+        var heldCopy = stash.HeldCopy(kept.Id);
+
+        var roFile = stash.Folder.InWork("partial-ro.png");
+        File.WriteAllBytes(roFile, TestStash.Bytes(31));
+        File.SetAttributes(roFile, FileAttributes.ReadOnly);
+
+        var roDir = stash.Folder.InWork("partial-ro-dir");
+        Directory.CreateDirectory(roDir);
+        var nestedRo = Path.Combine(roDir, "nested.png");
+        File.WriteAllBytes(nestedRo, TestStash.Bytes(32));
+        File.SetAttributes(nestedRo, FileAttributes.ReadOnly);
+        File.SetAttributes(roDir, FileAttributes.ReadOnly);
+
+        var roDiscard = stash.Folder.InWork("discard-ro.png");
+        File.WriteAllBytes(roDiscard, TestStash.Bytes(33));
+        File.SetAttributes(roDiscard, FileAttributes.ReadOnly);
+        var discarded = await store.Discard(roDiscard);
+        Assert.IsTrue(discarded.Succeeded, discarded.Failure?.ToString());
+        Assert.IsFalse(File.Exists(roDiscard));
+
+        // Reopen while RecycleBin still refuses and heldCopy is held so UndoDelete cannot run either, leaving heldCopy referenced.
+        stash.Close();
+        using var holdCopy = TestStash.Hold(heldCopy);
+        var opening = await stash.Open();
+
+        Assert.IsNotNull(opening.Store);
+        Assert.IsFalse(File.Exists(roFile), "ReadOnly orphan file in .work\\ is cleaned at start");
+        Assert.IsFalse(Directory.Exists(roDir), "ReadOnly orphan directory in .work\\ is cleaned at start");
+        Assert.IsTrue(File.Exists(heldCopy), "referenced held copy stays kept");
+    }
 }

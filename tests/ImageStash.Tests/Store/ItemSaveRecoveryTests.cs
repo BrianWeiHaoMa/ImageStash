@@ -47,15 +47,32 @@ public sealed class ItemSaveRecoveryTests
         var opening = await stash.Open();
 
         Assert.IsEmpty(opening.Failures, string.Join("; ", opening.Failures));
-        Assert.HasCount(1, stash.RenderCalls);
-        var original = state[0] == 'a' ? stash.Folder.InRoot("cat.png") : stash.Folder.InOriginals("cat.png");
-        Assert.AreEqual((original, committed, ImageFormat.Png), stash.RenderCalls[0], "the committed list over the original where it is, in F3's format");
+        var alreadyPlaced = state[0] is 'c' or 'e';
+        if (alreadyPlaced)
+        {
+            Assert.IsEmpty(stash.RenderCalls, "already-placed Save finishes directly from PlaceRender.Facts without re-rendering (State: Save)");
+        }
+        else
+        {
+            Assert.HasCount(1, stash.RenderCalls);
+            var original = state[0] == 'a' ? stash.Folder.InRoot("cat.png") : stash.Folder.InOriginals("cat.png");
+            Assert.AreEqual((original, committed, ImageFormat.Png), stash.RenderCalls[0], "the committed list over the original where it is, in F3's format");
+        }
+
         var row = Row(stash, cat.Id);
         Assert.AreEqual(new SavedRow(committed.ToJson(), null, revision, revision, true, "cat.png", "cat.png", row.Steps, StillPng, StillPng), row, "a completed Save");
         Assert.IsEmpty(row.Steps);
         Assert.IsEmpty(stash.WorkFiles());
         CollectionAssert.AreEqual(new[] { "cat.png", "dog.gif" }, stash.RootFiles().Order().ToList());
-        Assert.IsGreaterThan(placedBefore, File.GetLastWriteTimeUtc(stash.Folder.InRoot("cat.png")), "the fresh render is the finished picture");
+        if (alreadyPlaced)
+        {
+            Assert.AreEqual(placedBefore, File.GetLastWriteTimeUtc(stash.Folder.InRoot("cat.png")), "the placed render stays untouched");
+        }
+        else
+        {
+            Assert.IsGreaterThan(placedBefore, File.GetLastWriteTimeUtc(stash.Folder.InRoot("cat.png")), "the fresh render is the finished picture");
+        }
+
         Assert.AreEqual(Hash(MediaFixtures.Bytes("still.png")), Hash(stash.Folder.InOriginals("cat.png")), "the original's bytes unchanged");
         Assert.AreEqual((StillPng, revision), ((await Listed(stash.Store!, cat.Id)).Facts, (await Listed(stash.Store!, cat.Id)).RenderedRevision));
         TestStash.AssertSameItem(other, await Listed(stash.Store!, other.Id));
@@ -67,6 +84,7 @@ public sealed class ItemSaveRecoveryTests
         using var stash = new TestStash();
         await stash.OpenCleanly();
         var cat = await FirstSavePlaced(stash);
+        WithoutPlaceFacts(stash, cat.Id);
         var render = stash.Folder.InRoot("cat.png");
 
         StoreOpening opening;
@@ -99,6 +117,7 @@ public sealed class ItemSaveRecoveryTests
         using var stash = new TestStash();
         await stash.OpenCleanly();
         var cat = await SecondSavePlaced(stash);
+        WithoutPlaceFacts(stash, cat.Id);
         stash.Renderer = Refusing;
 
         var opening = await stash.Open();
@@ -194,6 +213,7 @@ public sealed class ItemSaveRecoveryTests
         using var stash = new TestStash();
         await stash.OpenCleanly();
         var cat = await SecondSavePlaced(stash);
+        WithoutPlaceFacts(stash, cat.Id);
         var placed = Row(stash, cat.Id).Steps.Single();
         var holds = new List<FileStream>();
         stash.Renderer = Holding(holds);
@@ -220,6 +240,7 @@ public sealed class ItemSaveRecoveryTests
         using var stash = new TestStash();
         await stash.OpenCleanly();
         var cat = await FirstSavePlaced(stash, "still.webp");
+        WithoutPlaceFacts(stash, cat.Id);
         var holds = new List<FileStream>();
         stash.Renderer = Holding(holds);
 
@@ -331,6 +352,7 @@ public sealed class ItemSaveRecoveryTests
         using var stash = new TestStash();
         await stash.OpenCleanly();
         var cat = await FirstSavePlaced(stash, fixture);
+        WithoutPlaceFacts(stash, cat.Id);
         stash.Renderer = Refusing;
 
         var opening = await stash.Open();
@@ -349,6 +371,7 @@ public sealed class ItemSaveRecoveryTests
         using var stash = new TestStash();
         await stash.OpenCleanly();
         var cat = await FirstSavePlaced(stash, "still.webp");
+        WithoutPlaceFacts(stash, cat.Id);
         stash.Renderer = Refusing;
 
         using (TestStash.Hold(stash.Folder.InRoot("cat.png")))
@@ -454,6 +477,7 @@ public sealed class ItemSaveRecoveryTests
         using var stash = new TestStash();
         await stash.OpenCleanly();
         var cat = await FirstSavePlaced(stash, "still.webp");
+        WithoutPlaceFacts(stash, cat.Id);
         stash.Renderer = Refusing;
 
         using (TestStash.Hold(stash.Folder.InOriginals("cat.webp")))
@@ -474,5 +498,12 @@ public sealed class ItemSaveRecoveryTests
         Assert.AreEqual(new SavedRow("[]", null, 0, 0, false, cat.FileName, cat.FileName, row.Steps, cat.Facts, null), row);
         Assert.IsEmpty(row.Steps);
         Assert.IsTrue(File.Exists(cat.FilePath));
+    }
+
+    /// <summary>Clears <see cref="PendingStep.Facts"/> on a placed Save's step so recovery must fall back to re-rendering.</summary>
+    private static void WithoutPlaceFacts(TestStash stash, long id)
+    {
+        var steps = Row(stash, id).Steps.Select(step => step.Step == PendingStep.PlaceRender ? step with { Facts = null } : step).ToList();
+        stash.Sql("UPDATE items SET pending_steps = $steps WHERE id = $id", ("$steps", PendingStep.Encode(steps)), ("$id", id));
     }
 }

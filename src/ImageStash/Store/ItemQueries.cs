@@ -229,6 +229,12 @@ internal static class ItemQueries
     /// </summary>
     public static Outcome<ItemForEdit?> ForEdit(StoreContext store, long id)
     {
+        var recovered = PendingStepRecovery.RecoverUnlistedAdoption(store, id, "Read an item");
+        if (!recovered.Succeeded)
+        {
+            return recovered.Failure;
+        }
+
         var read = store.Read("Read an item", () =>
         {
             var tags = store.Query("SELECT tag FROM tags WHERE item_id = $id ORDER BY rowid", r => r.GetString(0), ("$id", id));
@@ -388,9 +394,18 @@ internal static class ItemQueries
     /// After a change's commit: the item as the stash lists it now, its file where it is, or as committed when the store
     /// cannot be read; with the failure that stopped a later step, or that read's, if any.
     /// </summary>
-    public static Outcome<StashItem> AfterCommit(StoreContext store, StashItem asCommitted, Failure? failure)
+    public static Outcome<StashItem> AfterCommit(StoreContext store, StashItem asCommitted, Failure? failure, string? action = null)
     {
         var read = Item(store, asCommitted.Id);
+        if (read.Succeeded && read.Value is null)
+        {
+            var exists = store.Read("Read an item", () => store.Query("SELECT deleted FROM items WHERE id = $id", r => r.GetBoolean(0), ("$id", asCommitted.Id)));
+            if (exists.Succeeded && (exists.Value!.Count == 0 || exists.Value[0]))
+            {
+                return Failure.Refusal(action ?? failure?.Action ?? "Update the stash", Named(asCommitted.Name, asCommitted.FileName), ItemFactChange.NotInStash);
+            }
+        }
+
         var recorded = read.Succeeded && read.Value is { } listed ? listed : asCommitted;
         var named = failure ?? (read.Succeeded ? null : read.Failure);
         return named is null ? Outcome<StashItem>.Of(recorded) : Outcome<StashItem>.FailAfterCommit(named, recorded);

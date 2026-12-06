@@ -408,12 +408,15 @@ public sealed class ItemAdoptionTests
 
         var adopting = await stash.Store!.AdoptRewrite(cat.Id);
         var whileHeld = await stash.Store.Item(cat.Id);
+        var renameWhileHeld = await stash.Store.Rename(cat, "cat");
         holds.ForEach(hold => hold.Dispose());
 
         Assert.AreEqual(new Failure(OpenWithCopies.ClassifyAction, "cat", HeldFileRetry.HeldReason), adopting.Failure);
         Assert.IsNull(whileHeld.Value, "its picture is in .work\\, where nothing is an item");
         Assert.HasCount(2, stash.WorkFiles(), "the held previous original and the adopted file");
-        Assert.IsTrue((await stash.Store.Rename(cat, "cat")).Failure is { Reason: ItemFactChange.NotInStash }, "no change reaches it until the next start");
+        Assert.IsFalse(renameWhileHeld.Succeeded, "while still held, recovery refuses with the held-file reason rather than NotInStash");
+        Assert.Contains(HeldFileRetry.HeldReason, renameWhileHeld.Failure!.Reason);
+        Assert.IsTrue((await stash.Store.Rename(cat, "cat")).Succeeded, "once the hold clears, a later mutation recovers the stopped adoption");
     }
 
     [TestMethod]

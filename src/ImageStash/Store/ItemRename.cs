@@ -89,6 +89,12 @@ internal static class ItemRename
     /// <summary>The item's row when the stash lists it; otherwise refused by name as no longer in the stash.</summary>
     private static Outcome<Row> ListedRow(StoreContext store, StashItem item)
     {
+        var recovered = PendingStepRecovery.RecoverUnlistedAdoption(store, item.Id, Action);
+        if (!recovered.Succeeded)
+        {
+            return recovered.Failure;
+        }
+
         var read = store.Read(Action, () => store.Query(
             $"SELECT {StoredFiles.Columns}, i.name, i.deleted FROM items i WHERE i.id = $id",
             r => new Row(StoredFiles.FromRow(r, 0), r.GetString(StoredFiles.ColumnCount), r.GetBoolean(StoredFiles.ColumnCount + 1)),

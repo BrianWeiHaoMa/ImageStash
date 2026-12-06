@@ -1,3 +1,5 @@
+using ImageStash.Layers;
+
 namespace ImageStash.Store;
 
 /// <summary>
@@ -65,6 +67,185 @@ internal static class PendingStepRecovery
         : ItemRename.FinishPending(store, row, name, action);
 
     /// <summary>
+    /// Single admission path for undeleted rows temporarily unlisted by a stopped Open with… adoption or Undo (State: A
+    /// live failure). Runs on <see cref="StoreThread"/> once no active owner in <see cref="RunningAdoptions"/> holds the
+    /// item; answers true when a stopped step was recovered and the caller should re-read, false when the row needed no
+    /// unlisted recovery (missing, deleted, already listed, or another kind), or the failure that kept recovery from
+    /// finishing. Never called from read-only listing queries.
+    /// </summary>
+    public static Outcome<bool> RecoverUnlistedAdoption(StoreContext store, long id, string action)
+    {
+        var read = store.Read(action, () => store.Query(
+            $"SELECT {StoredFiles.Columns}, i.name, i.deleted FROM items i WHERE i.id = $id",
+            r => (Files: StoredFiles.FromRow(r, 0), Name: r.GetString(StoredFiles.ColumnCount), Deleted: r.GetBoolean(StoredFiles.ColumnCount + 1)),
+            ("$id", id)).SingleOrDefault());
+        if (!read.Succeeded)
+        {
+            return read.Failure;
+        }
+
+        if (read.Value is not { Files: not null, Deleted: false } row
+            || StashItem.IsListed(store.Folder, row.Files.Steps)
+            || (!AdoptionSteps.IsAdoption(row.Files.Steps) && !AdoptionSteps.IsUndo(row.Files.Steps)))
+        {
+            return Outcome<bool>.Of(false);
+        }
+
+        return FinishBeforeChange(store, row.Files, row.Name, action) is { } unfinished
+            ? unfinished
+            : Outcome<bool>.Of(true);
+    }
+
+    /// <summary>
+    /// Pure read-only check on <see cref="StoreThread"/> for whether any row among <paramref name="ids"/> is undeleted,
+    /// temporarily unlisted, and carrying pending adoption or adoption-Undo steps.
+    /// </summary>
+    public static bool HasUnlistedAdoption(StoreContext store, IReadOnlyList<long> ids)
+    {
+        foreach (var id in ids.Distinct())
+        {
+            var read = store.Read("Check pending steps", () => store.Query(
+                "SELECT deleted, pending_steps FROM items WHERE id = $id",
+                r => (Deleted: r.GetBoolean(0), Steps: r.IsDBNull(1) ? null : r.GetString(1)),
+                ("$id", id)));
+            if (!read.Succeeded || read.Value!.Count == 0 || read.Value[0].Deleted || read.Value[0].Steps is null)
+            {
+                continue;
+            }
+
+            var steps = PendingStep.Decode(read.Value[0].Steps!);
+            if (!StashItem.IsListed(store.Folder, steps) && (AdoptionSteps.IsAdoption(steps) || AdoptionSteps.IsUndo(steps)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Pure read-only classification of a row's pending steps: verifies every step is non-null with non-empty names,
+    /// forms a legal ordered step set this build writes, and carries the <c>Facts</c> and <c>Sha256</c> its completion
+    /// requires. Touches neither disk nor SQLite.
+    /// </summary>
+    public static PendingStepKind ClassifySteps(IReadOnlyList<PendingStep> steps)
+    {
+        if (steps.Count == 0)
+        {
+            return PendingStepKind.None;
+        }
+
+        if (steps.Any(step => step is null || string.IsNullOrEmpty(step.From) || string.IsNullOrEmpty(step.To) || !PendingStep.Kinds.Contains(step.Step)))
+        {
+            return PendingStepKind.Invalid;
+        }
+
+        return steps switch
+        {
+            [{ Step: PendingStep.PlaceInRoot }] => PendingStepKind.Import,
+            [{ Step: PendingStep.PlaceInOriginals }, { Step: PendingStep.PlaceInRoot }] => PendingStepKind.SaveAsNewItem,
+            [{ Step: PendingStep.RenameInRoot }] or [{ Step: PendingStep.RenameInOriginals }]
+                or [{ Step: PendingStep.RenameInRoot }, { Step: PendingStep.RenameInOriginals }] => PendingStepKind.Rename,
+            [{ Step: PendingStep.MoveToOriginals }, { Step: PendingStep.PlaceRender, Facts: not null }]
+                or [{ Step: PendingStep.PlaceRender, Facts: not null }] => PendingStepKind.Save,
+            [{ Step: PendingStep.MoveToRoot }] or [{ Step: PendingStep.MoveToRoot }, { Step: PendingStep.DeleteInRoot }] => PendingStepKind.Revert,
+            [{ Step: PendingStep.HoldInWork or PendingStep.RemoveRender }, { Step: PendingStep.PlaceAdopted, Facts: not null } place]
+                when IsValidSha256Hex(place.Sha256) => PendingStepKind.Adoption,
+            [{ Step: PendingStep.SetAsideAdopted }, { Step: PendingStep.RestoreHeld, Facts: not null } restore, { Step: PendingStep.RecycleSetAside }]
+                when IsValidSha256Hex(restore.Sha256) => PendingStepKind.AdoptionUndo,
+            [{ Step: PendingStep.SetAsideAdopted }, { Step: PendingStep.RenameInOriginals, Facts: not null } original,
+                { Step: PendingStep.PlaceRender, Facts: not null } place, { Step: PendingStep.RecycleSetAside }]
+                when IsValidSha256Hex(original.Sha256) && IsValidSha256Hex(place.Sha256) => PendingStepKind.AdoptionUndo,
+            _ => PendingStepKind.Invalid,
+        };
+    }
+
+    /// <summary>
+    /// Pure read-only recoverability check for a staged row whose archive carries no <c>.work\</c> folder (G28, G36):
+    /// verifies legal ordered steps, required <c>Facts</c>/<c>Sha256</c>, valid <c>adoption_undo</c> JSON and layers,
+    /// and that the source or target pictures required to finish or roll back exist in root or <c>originals\</c>.
+    /// Mutates nothing on disk or in SQLite.
+    /// </summary>
+    public static bool IsRecoverableWithoutWork(
+        StashFolder folder,
+        string finishedFile,
+        string originalFile,
+        bool originalInOriginals,
+        bool deleted,
+        IReadOnlyList<PendingStep> steps,
+        string? adoptionUndoJson)
+    {
+        if (!IsValidAdoptionUndo(adoptionUndoJson, finishedFile))
+        {
+            return false;
+        }
+
+        var kind = ClassifySteps(steps);
+        if (kind == PendingStepKind.Invalid)
+        {
+            return false;
+        }
+
+        if (deleted)
+        {
+            return true;
+        }
+
+        return kind switch
+        {
+            PendingStepKind.None => File.Exists(folder.InRoot(finishedFile))
+                && File.Exists(originalInOriginals ? folder.InOriginals(originalFile) : folder.InRoot(originalFile)),
+            PendingStepKind.Import or PendingStepKind.SaveAsNewItem => true,
+            PendingStepKind.Rename => RenameFilesPresent(folder, finishedFile, originalFile, originalInOriginals, steps),
+            PendingStepKind.Save => steps[0].Step == PendingStep.MoveToOriginals
+                ? File.Exists(folder.InRoot(steps[0].From)) || File.Exists(folder.InOriginals(steps[0].To))
+                : File.Exists(folder.InOriginals(originalFile)),
+            PendingStepKind.Revert => File.Exists(folder.InOriginals(steps[0].From)) || File.Exists(folder.InRoot(steps[0].To)),
+            // Without .work\, PlaceAdopted/RestoreHeld/PlaceRender read as IsDone (their .work\ source is absent), so
+            // startup will complete the row on the target file: the target must exist in root (and original in originals\
+            // for an edited Undo) to recover cleanly without .work\.
+            PendingStepKind.Adoption => File.Exists(folder.InRoot(steps[1].To)),
+            PendingStepKind.AdoptionUndo => steps[1].Step == PendingStep.RestoreHeld
+                ? File.Exists(folder.InRoot(steps[1].To))
+                : (File.Exists(folder.InOriginals(steps[1].From)) || File.Exists(folder.InOriginals(steps[1].To)))
+                    && File.Exists(folder.InRoot(steps[2].To)),
+            _ => false,
+        };
+    }
+
+    private static bool RenameFilesPresent(StashFolder folder, string finishedFile, string originalFile, bool originalInOriginals, IReadOnlyList<PendingStep> steps)
+    {
+        var rootStep = steps.FirstOrDefault(step => step.Step == PendingStep.RenameInRoot);
+        var rootOk = rootStep is null
+            ? File.Exists(folder.InRoot(finishedFile))
+            : File.Exists(folder.InRoot(rootStep.From)) || File.Exists(folder.InRoot(rootStep.To));
+        if (!rootOk)
+        {
+            return false;
+        }
+
+        var origStep = steps.FirstOrDefault(step => step.Step == PendingStep.RenameInOriginals);
+        return origStep is null
+            ? !originalInOriginals || File.Exists(folder.InOriginals(originalFile))
+            : File.Exists(folder.InOriginals(origStep.From)) || File.Exists(folder.InOriginals(origStep.To));
+    }
+
+    private static bool IsValidAdoptionUndo(string? json, string subject)
+    {
+        if (json is null)
+        {
+            return true;
+        }
+
+        return AdoptionUndo.Decode(json) is { } record
+            && IsValidSha256Hex(record.Sha256)
+            && LayerList.FromJson(record.Layers, subject).Succeeded;
+    }
+
+    private static bool IsValidSha256Hex(string? hex) =>
+        hex is { Length: 64 } && hex.All(c => c is (>= '0' and <= '9') or (>= 'A' and <= 'F') or (>= 'a' and <= 'f'));
+
+    /// <summary>
     /// Before Export writes (State: Export stash…): a row no query lists, whose import or Save as new item a live failure
     /// stopped before its file reached the root and which no later change can reach, is finished or removed as the next
     /// start would, so the archive carries no stopped change. Null when done, or when the row is of another kind.
@@ -86,4 +267,17 @@ internal static class PendingStepRecovery
     private static IReadOnlyList<Failure> Named(Failure? failure) => failure is null ? [] : [failure];
 
     private sealed record UnfinishedRow(StoredFiles Files, bool Deleted, IReadOnlyList<HeldCopy>? HeldCopies);
+}
+
+internal enum PendingStepKind
+{
+    None,
+    Import,
+    SaveAsNewItem,
+    Rename,
+    Save,
+    Revert,
+    Adoption,
+    AdoptionUndo,
+    Invalid,
 }

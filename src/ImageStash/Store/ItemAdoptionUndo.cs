@@ -33,6 +33,9 @@ internal static class ItemAdoptionUndo
     /// </summary>
     public static async Task<Outcome<StashItem?>> Undo(StoreThread thread, StoreContext store, long id, long revision)
     {
+        // Wait for any already-running adoption or Undo on this item before registering ourselves (never waiting on self).
+        await store.RunningAdoptions.WaitFor(id);
+
         // From the moment it is asked, as the adoption is marked (G20, G8).
         using var running = store.RunningAdoptions.Begin(id);
         using var changing = store.InHand.BeginItemChange(id);
@@ -65,7 +68,7 @@ internal static class ItemAdoptionUndo
             if (committed.Value is { } started)
             {
                 var undone = await LiveFileSteps.Run(
-                    thread, store, started.Item, started.Steps, started.Commits, Action, AdoptionSteps.IsUndo,
+                    thread, store, started.Item, started.Steps, started.Commits, Action,
                     steps =>
                     {
                         var before = store.FileSteps;

@@ -46,6 +46,9 @@ internal static class ItemAdoption
             return new Failure(Action, gone, OpenWithCopies.NoRoot);
         }
 
+        // Wait for any already-running adoption or Undo on this item before registering ourselves (never waiting on self).
+        await store.RunningAdoptions.WaitFor(id);
+
         // From the moment it is asked, so Edit's read and a handoff's confirmation of the item, which other calls between
         // its own would otherwise let through, answer once it has run (G20, G8).
         using var running = store.RunningAdoptions.Begin(id);
@@ -81,7 +84,7 @@ internal static class ItemAdoption
             if (committed.Value is { } started)
             {
                 return await LiveFileSteps.Run(
-                    thread, store, started.Item, started.Steps, started.Commits, Action, AdoptionSteps.IsAdoption,
+                    thread, store, started.Item, started.Steps, started.Commits, Action,
                     steps =>
                     {
                         var before = store.FileSteps;
@@ -286,6 +289,12 @@ internal static class ItemAdoption
 
     private static Outcome<Row> Listed(StoreContext store, long id, string named)
     {
+        var recovered = PendingStepRecovery.RecoverUnlistedAdoption(store, id, Action);
+        if (!recovered.Succeeded)
+        {
+            return recovered.Failure;
+        }
+
         var read = Row.Read(store, Action, id);
         if (!read.Succeeded)
         {

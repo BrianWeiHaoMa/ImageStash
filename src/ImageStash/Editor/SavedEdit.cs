@@ -14,7 +14,7 @@ public static class SavedEdit
 {
     /// <summary>Saves <paramref name="layers"/> over <paramref name="item"/>, answered as Store answers its Save.</summary>
     public static Task<Outcome<StashItem>> Save(StashStore store, StashItem item, ItemForEdit edit, LayerList layers, FinishedPictureRenderer renderer, TimeSpan heldFileRetry) =>
-        Saved(store, item, edit, layers, renderer, heldFileRetry, store.Save);
+        Saved(store, item, edit, layers, renderer, heldFileRetry, (i, l, r, sha) => store.Save(i, l, r, sha, allowRevert: edit.Item.Edited));
 
     /// <summary>Makes a second item of <paramref name="item"/> carrying <paramref name="layers"/>, answered as Store answers its Save as new item.</summary>
     public static Task<Outcome<StashItem>> SaveAsNew(StashStore store, StashItem item, ItemForEdit edit, LayerList layers, FinishedPictureRenderer renderer, TimeSpan heldFileRetry) =>
@@ -22,11 +22,11 @@ public static class SavedEdit
 
     private static async Task<Outcome<StashItem>> Saved(
         StashStore store, StashItem item, ItemForEdit edit, LayerList layers, FinishedPictureRenderer renderer, TimeSpan heldFileRetry,
-        Func<StashItem, LayerList, RenderedPicture?, Task<Outcome<StashItem>>> commit)
+        Func<StashItem, LayerList, RenderedPicture?, ReadOnlyMemory<byte>?, Task<Outcome<StashItem>>> commit)
     {
         if (layers.IsEmpty)
         {
-            return await commit(item, LayerList.Empty, null);
+            return await commit(item, LayerList.Empty, null, edit.OriginalSha256);
         }
 
         var path = store.AllocateWorkPath(FinishedFormat.Extension(edit.FinishedFormat));
@@ -45,7 +45,7 @@ public static class SavedEdit
             return rendered.Failure;
         }
 
-        var saved = await commit(item, layers, new RenderedPicture(workPath, rendered.Value!.Facts, rendered.Value.OriginalSha256));
+        var saved = await commit(item, layers, new RenderedPicture(workPath, rendered.Value!.Facts, rendered.Value.OriginalSha256), edit.OriginalSha256);
         if (!saved.Succeeded && saved.Value is null)
         {
             // Refused before the commit, so the render is still the caller's.

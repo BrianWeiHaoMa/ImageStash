@@ -605,6 +605,13 @@ public sealed class OpenWith : IDisposable
 
         if (!classified.Succeeded)
         {
+            if (classified.Failure.Reason == HeldFileRetry.HeldReason
+                || classified.Failure.Reason.EndsWith($": {HeldFileRetry.HeldReason}", StringComparison.Ordinal))
+            {
+                Name(session, classified.Failure);
+                return Then.AskEverySecond;
+            }
+
             return Failed(session, classified.Failure);
         }
 
@@ -682,6 +689,30 @@ public sealed class OpenWith : IDisposable
 
         Name(session, failure);
         return Then.Rest;
+    }
+
+    /// <summary>
+    /// Coalesces a background check of every watched session into the existing per-session ask loop on summon so a
+    /// watcher-silent rewrite (such as a memory-mapped edit preserving length and timestamp) is picked up without
+    /// blocking summon latency (G1, G27) while honoring edit, transfer, and store-replacement gates.
+    /// </summary>
+    public void CheckOnSummon()
+    {
+        List<Session> watched;
+        lock (gate)
+        {
+            if (disposed || sessions.Count == 0)
+            {
+                return;
+            }
+
+            watched = [.. sessions.Values];
+        }
+
+        foreach (var session in watched)
+        {
+            onUiThread(() => Ask(session));
+        }
     }
 
     /// <summary>

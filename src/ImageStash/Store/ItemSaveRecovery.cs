@@ -82,14 +82,21 @@ internal static class ItemSaveRecovery
     private static bool IsSave(SaveRow row) => row.Files.Steps.Any(step => step.Step == PendingStep.PlaceRender);
 
     /// <summary>
-    /// Renders the committed list again (State: Save: "rendered again and finished") and finishes the Save; null when
-    /// it is finished, else the failure, with the steps as the row now holds them.
+    /// Finishes the Save: on its placed render and recorded facts directly when its steps and files establish that the
+    /// render is already in place (State: Save), and otherwise by rendering the committed list again and placing it;
+    /// null when it is finished, else the failure, with the steps as the row now holds them.
     /// </summary>
     private static (Failure? Failure, IReadOnlyList<PendingStep> Steps) FinishSave(StoreContext store, SaveRow row, string action)
     {
         var folder = store.Folder;
         var steps = row.Files.Steps;
         var place = steps.First(step => step.Step == PendingStep.PlaceRender);
+        if (StoredFiles.ShowsChangedPicture(folder, steps) is true && File.Exists(folder.InRoot(place.To)) && place.Facts is { } placedFacts)
+        {
+            var direct = store.Change(action, () => ItemSave.CompleteSave(store, row.Files.Id, placedFacts));
+            return (direct.Failure, steps);
+        }
+
         var layers = LayerList.FromJson(row.Layers, row.Subject);
         if (!layers.Succeeded)
         {

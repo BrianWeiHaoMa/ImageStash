@@ -427,6 +427,38 @@ public sealed class BatchRemovalTests
         Assert.IsEmpty(stash.WorkFiles());
     }
 
+    [TestMethod]
+    public async Task UndoImportMarksNoAddedItemAndKeepsDuplicateTagsWhenAnyAddedItemHasAnUnfinishedChange()
+    {
+        using var stash = new TestStash();
+        var store = await stash.OpenCleanly();
+        var existing = await stash.Import("existing", TestStash.Bytes(101));
+        Assert.IsTrue((await store.AddTag([existing], "lit")).Single().Succeeded);
+        var held = await stash.Import("held", TestStash.Bytes(102));
+        var eligible = await stash.Import("eligible", TestStash.Bytes(103));
+
+        // Hold held's file so its Rename fails after commit, leaving a pending Rename on held.
+        using (TestStash.Hold(held.FilePath))
+        {
+            Assert.IsFalse((await store.Rename(held, "held-renamed")).Succeeded);
+            var outcomes = await store.UndoImport([held.Id, eligible.Id], [(existing.Id, ["lit"])]);
+
+            Assert.HasCount(2, outcomes);
+            Assert.IsTrue(outcomes.All(o => !o.Succeeded), "entire UndoImport refuses when any added item has an unfinished change");
+            Assert.AreEqual("held-renamed", outcomes[0].Failure!.Subject);
+            Assert.AreEqual("eligible", outcomes[1].Failure!.Subject);
+            Assert.IsFalse(MarkedOnDisk(stash, "held-renamed.png"), "held added item is not marked");
+            Assert.IsFalse(MarkedOnDisk(stash, "eligible.png"), "eligible added item is not marked either");
+            Assert.IsTrue(File.Exists(eligible.FilePath), "eligible item's file is not recycled");
+            CollectionAssert.AreEqual(new[] { "lit" }, (await store.Item(existing.Id)).Value!.Tags.ToList(), "duplicate item's imported tag stays intact");
+        }
+
+        // Tags-only UndoImport still works independently.
+        var tagsOnly = await store.UndoImport([], [(existing.Id, ["lit"])]);
+        Assert.IsTrue(tagsOnly.Single().Succeeded, tagsOnly.Single().Failure?.ToString());
+        Assert.IsEmpty((await store.Item(existing.Id)).Value!.Tags);
+    }
+
     // Read through a second connection while the store's own holds no transaction.
     private static bool MarkedOnDisk(TestStash stash, string fileName)
     {

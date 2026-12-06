@@ -106,27 +106,46 @@ public sealed class PictureImportTests
     [TestMethod]
     public async Task AStreamFailingPartWayWhosePartialCopyCannotBeDeletedNamesThatToo()
     {
-        using var stash = new TestStash();
+        using var stash = new TestStash { Retry = TimeSpan.FromSeconds(2) };
         var store = await stash.OpenCleanly();
         var named = new List<Failure>();
         var pictures = new PictureImport(TestStash.ShortRetry, named.Add);
-        // Read-only, set while the copy is being written, so the delete that would clear it away is refused.
-        var stream = new BreakingStream(() => File.SetAttributes(Directory.GetFiles(stash.Folder.Work).Single(), FileAttributes.ReadOnly));
+        // Queue a held Rename on StoreThread (touches no .work\ file) so WriteWork's Discard waits behind it while we hold the partial file.
+        var dummy = await stash.Import("dummy", TestStash.Bytes(1));
+        using var blockerHold = TestStash.Hold(dummy.FilePath);
+        var blocking = store.Rename(dummy, "dummy-renamed");
 
-        var staged = await pictures.StageStream(store, "broken.png", ".png", () => Task.FromResult<Stream>(stream));
+        var workFile = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stream = new BreakingStream(() => workFile.TrySetResult(Directory.GetFiles(stash.Folder.Work).Single()));
+        var staging = pictures.StageStream(store, "broken.png", ".png", () => Task.FromResult<Stream>(stream));
+        var partial = await workFile.Task;
+
+        FileStream? hold = null;
+        await Handing.Eventually(() =>
+        {
+            try
+            {
+                hold = new FileStream(partial, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                return true;
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+        });
+        blockerHold.Dispose();
+        await blocking;
 
         try
         {
+            var staged = await staging;
             Assert.AreEqual(new Failure("Copy into the stash", "broken.png", $"Windows could not read or write it ({BreakingStream.Reason})"), staged.Failure, "the copy's own failure, as before");
             Assert.AreEqual("Discard a copy", named.Single().Action, "the copy left behind is named too (G35)");
             Assert.AreEqual(stash.WorkFiles().Single(), named.Single().Subject);
         }
         finally
         {
-            foreach (var left in Directory.GetFiles(stash.Folder.Work))
-            {
-                File.SetAttributes(left, FileAttributes.Normal);
-            }
+            hold?.Dispose();
         }
     }
 

@@ -27,6 +27,8 @@ internal static class OpenWithBegin
             return new Failure(Action, gone, OpenWithCopies.NoRoot);
         }
 
+        await store.RunningAdoptions.WaitFor(item.Id);
+
         while (true)
         {
             var row = await thread.RunOrClosed(
@@ -49,7 +51,9 @@ internal static class OpenWithBegin
                     return classified.Failure;
                 }
 
-                if (classified.Value!.Copy == OpenWithCopy.AwaitingAdoption || classified.Value is { Copy: OpenWithCopy.StillHeld, Missing: false })
+                if (classified.Value!.Copy == OpenWithCopy.AwaitingAdoption
+                    || classified.Value is { Copy: OpenWithCopy.StillHeld, Missing: false }
+                    || (classified.Value is { Copy: OpenWithCopy.StillHeld, Missing: true } && OpenWithRoot.HasEntries(root, classified.Value.Session.Folder)))
                 {
                     return Outcome<string>.Of(classified.Value.Session.CopyPath(root));
                 }
@@ -168,7 +172,7 @@ internal static class OpenWithBegin
         var row = OpenWithCopies.ReadRow(store, id, gone, Action);
         Outcome<bool> answer = !row.Succeeded ? row.Failure
             : !read.Succeeded ? new Failure(Action, row.Value!.Named, read.Failure.Reason)
-            : row.Value!.Session != expected || (expected is not null && (missing ? File.Exists(expected.CopyPath(root)) : replaced is null)) ? Outcome<bool>.Of(false)
+            : row.Value!.Session != expected || (expected is not null && (missing ? (File.Exists(expected.CopyPath(root)) || OpenWithRoot.HasEntries(root, expected.Folder) || !OpenWithRoot.TryDeleteIfEmpty(root, expected.Folder)) : replaced is null)) ? Outcome<bool>.Of(false)
             : Commit(store, id, made.Record with { Sha256 = Convert.ToHexString(read.Value!.Sha256) });
         if (answer is not { Succeeded: true, Value: true })
         {
@@ -180,7 +184,7 @@ internal static class OpenWithBegin
         // against every other open until now, renames included, so a save the outside program tried meanwhile, in place
         // or by replacement, failed there rather than landing here to be deleted unread. It is let go only to be deleted at
         // once: a file held without sharing cannot be deleted by its path, and this assembly has no delete through a handle.
-        if (expected is not null)
+        if (expected is not null && !missing)
         {
             if (replaced is not null)
             {
