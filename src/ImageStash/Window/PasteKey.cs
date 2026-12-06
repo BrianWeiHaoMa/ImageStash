@@ -11,7 +11,8 @@ public sealed class PasteKey(ClipboardPaste paste, Editing editing)
     /// <param name="caretIn">The layer's open text the caret is in, or null: the caret is anywhere else.</param>
     /// <param name="intoField">The search box's or a tag field's taker of the words, else null (<see cref="ClipboardPaste.Paste"/>).</param>
     /// <param name="intoHex">The focused picker opening's text input, else null. Returns false after that opening ends.</param>
-    public Task Press(IOpenLayerText? caretIn, Action<string>? intoField, Func<string, bool>? intoHex = null)
+    /// <param name="offerPastedName">Whether a pasted clipboard image may open inline tile rename (captured at <c>Ctrl+V</c> initiation before Preview closes, G13).</param>
+    public Task Press(IOpenLayerText? caretIn, Action<string>? intoField, Func<string, bool>? intoHex = null, bool offerPastedName = true)
     {
         if (intoHex is not null)
         {
@@ -20,7 +21,7 @@ public sealed class PasteKey(ClipboardPaste paste, Editing editing)
 
         if (caretIn is null)
         {
-            return paste.Paste(intoField);
+            return paste.Paste(intoField, offerPastedName);
         }
 
         // Taken at the key, before the read waits.

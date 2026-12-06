@@ -78,12 +78,13 @@ public sealed class NoticeStackHoldTests
     }
 
     [TestMethod]
-    public async Task WithTheEffectsOffANoticeTakingTheHeldOnesPlaceIsHeldToo()
+    public async Task WithTheEffectsOffANoticeTakingAnotherCardsPlaceWhileALiveCardIsHoveredIsHeldToo()
     {
         using var listed = await ListedStash.Open();
         ControlThread.Run(() =>
         {
             var (status, _) = Shown(listed, effectsShown: false);
+            var hovered = listed.Notices.Raise("2 added");
             Notice refused;
             using (UserAct.Begin("Paste"))
             {
@@ -91,7 +92,7 @@ public sealed class NoticeStackHoldTests
             }
 
             status.ShowNotices();
-            Enter(status, refused);
+            Enter(status, hovered);
             Notice added;
             using (UserAct.Begin("Paste"))
             {
@@ -99,11 +100,39 @@ public sealed class NoticeStackHoldTests
             }
 
             status.ShowNotices();
-            Assert.AreSame(added, listed.Notices.Shown.Single(), "the later paste's notice took the refusal's place");
+            CollectionAssert.AreEqual(new[] { hovered, added }, listed.Notices.Shown.ToList(), "the later paste's notice took the refusal's place");
             listed.Stash.Clock.Now += Notices.LastingAtMost * 2;
             listed.Notices.Sweep();
-            Assert.IsNotNull(status.NoticeCards.RoomOf(refused), "the left card keeps its room under the pointer, no motion playing");
-            Assert.AreSame(added, listed.Notices.Shown.SingleOrDefault(), "the pointer still on the stack holds the new notice's clock");
+            Assert.IsNotNull(status.NoticeCards.RoomOf(refused), "the left card keeps its room while the pointer holds a live card, no motion playing");
+            CollectionAssert.AreEqual(new[] { hovered, added }, listed.Notices.Shown.ToList(), "the pointer on a live card holds the new notice's clock");
+        });
+    }
+
+    [TestMethod]
+    public async Task ClosingTheHoveredCardUnderAStationaryPointerClearsTheHoldSoAnotherCardsUndoExpires()
+    {
+        using var listed = await ListedStash.Open();
+        ControlThread.Run(() =>
+        {
+            var (status, _) = Shown(listed, effectsShown: false);
+            var upper = listed.Notices.Raise("Deleted “one”.", "Undo", () => Task.FromResult(Outcome.Done));
+            var lower = listed.Notices.Raise("2 added");
+            status.ShowNotices();
+
+            // Pointer is over the lower card only; clicking × on lower leaves pointer stationary over lower's spot.
+            Enter(status, lower);
+            listed.Stash.Clock.Now += TimeSpan.FromSeconds(10);
+            listed.Notices.Sweep();
+            Assert.IsTrue(listed.Notices.OffersUndo(upper), "hovering the live lower card holds the upper card's Undo");
+
+            listed.Notices.Close(lower);
+            status.ShowNotices();
+
+            // No PointerExited fired on NoticeArea, yet no live card is hovered: upper's Undo clock must resume (G16).
+            listed.Stash.Clock.Now += Notices.LastingFor(upper.Words);
+            listed.Notices.Sweep();
+            Assert.IsFalse(listed.Notices.OffersUndo(upper), "dismissing the only hovered card resumes the remaining card's Undo clock");
+            Assert.IsEmpty(listed.Notices.Shown);
         });
     }
 

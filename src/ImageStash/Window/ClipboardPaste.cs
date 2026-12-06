@@ -28,7 +28,8 @@ public sealed class ClipboardPaste(Listing listing, Notices notices, Import impo
 
     /// <summary>One paste: the user's act, from the keys or the <c>+</c> menu.</summary>
     /// <param name="intoField">Takes the clipboard's words when the paste is the <c>Ctrl+V</c> of the search box or a tag field and it holds neither files nor a picture; else null (G13).</param>
-    public async Task Paste(Action<string>? intoField = null)
+    /// <param name="offerPastedName">Whether a pasted clipboard image may open inline rename when shown selected (captured before Preview closes, G13).</param>
+    public async Task Paste(Action<string>? intoField = null, bool offerPastedName = true)
     {
         // The paste's act, which its refusal and the batch's result alike carry (G16).
         using var acting = UserAct.Begin(Action);
@@ -77,7 +78,7 @@ public sealed class ClipboardPaste(Listing listing, Notices notices, Import impo
                 return;
             }
 
-            await import.Paste(new PastedPicture(AutoName.Pasted(at), read.Value.Png, read.Value.Image), litTags, began, issuedStore, issuedReplacements);
+            await import.Paste(new PastedPicture(AutoName.Pasted(at), read.Value.Png, read.Value.Image), litTags, began, issuedStore, issuedReplacements, offerPastedName);
         }
         else if (read.Value!.OnlyLink)
         {

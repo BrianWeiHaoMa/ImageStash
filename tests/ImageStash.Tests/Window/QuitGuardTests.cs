@@ -224,18 +224,10 @@ public sealed class QuitGuardTests
         await walked.Listed.RecordFromTheWait();
         walked.Listed.StepRecording(70);
 
-        // 3. Hold an import mid-batch too.
-        var importReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseImport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        walked.Listed.Import.FinishPreview = async () =>
-        {
-            importReached.TrySetResult();
-            await releaseImport.Task;
-        };
-        var source = walked.Listed.Stash.Outside("extra.png");
-        File.WriteAllBytes(source, MediaFixtures.Bytes("transparent.png"));
-        var importing = walked.Listed.Import.Drop(new DropContents([ListedStash.File(source)], false, false, []));
-        await importReached.Task;
+        // 3. Hold an import mid-batch while still adding files.
+        var heldImport = new HeldBackFile(MediaFixtures.Path("transparent.png"), "extra.png");
+        var importing = walked.Listed.Import.Drop(heldImport.Drop);
+        await heldImport.Requested;
 
         walked.ChooseQuit();
 
@@ -254,7 +246,7 @@ public sealed class QuitGuardTests
         // Clean up background tasks before disposal.
         walked.Listed.Frame.PressCancel();
         await recording;
-        releaseImport.SetResult();
+        heldImport.Release();
         await importing;
     }
 

@@ -151,7 +151,7 @@ public sealed class PreviewRunHost
                 FocusNameField();
                 break;
             case KeyAction.Paste:
-                await listed.Paste.Paste();
+                await listed.Paste.Paste(offerPastedName: ImportEnd.TakesFocusFrom(Place));
                 break;
             case KeyAction.UndoNotice:
                 await listed.Notices.UndoNewest();

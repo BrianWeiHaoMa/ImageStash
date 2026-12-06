@@ -152,9 +152,11 @@ public sealed class App : Application
         var listing = this.listing = new Listing(failure => notices.Raise(failure), () => keeper.Current.SearchLooksIn);
         // Where every notifications window stands, clear of the stash window while it shows over their place (G16).
         var places = new NotificationPlaces();
-        var notification = new Notification(notifications, seams.QuietWindows, seams.Screen, trayMenu.Name, places: places);
+        CaptureSession? capture = null;
+        var notification = new Notification(notifications, seams.QuietWindows, seams.Screen, trayMenu.Name, places: places,
+            displays: seams.Screen.Displays, isRecording: () => capture?.RecordingInProgress == true);
         // The one home of which stack a notification stands in, the paste fallback's and the captures' (G16).
-        var stacks = new NotificationStacks(notifications);
+        var stacks = new NotificationStacks(notifications, seams.Screen.Displays);
         var handoff = new Handoff(listing, notices, stacks, seams.ClipboardAndDrops, seams.Target, LocalClock.Instance, HeldFileRetry.Duration, HeldClipboard.Retry);
         // The one set of recent colours, kept for the run, so every edit sees the same (G21).
         var editing = new Editing(listing, notices, handoff, FinishedPicture.Render, new ColorChoices(), HeldFileRetry.Duration);
@@ -169,11 +171,30 @@ public sealed class App : Application
         window = new StashWindow(listing, notices, keeper, import, handoff, editing, openWith, moving, transferring, seams);
         window.Follow(notification, captured);
         places.Follow(window);
+        var secondaryNotifications = new Dictionary<Notices, Notification>();
         // Each other display's stack, drawn and followed as the tray's is, before its first notification shows; the one
         // card service and its opening were followed once above, for every stack.
-        stacks.Opened += (standing, display) =>
-            window.FollowNotification(new Notification(standing, seams.QuietWindows, seams.Screen, trayMenu.Name, () => display, places));
-        var capture = new CaptureSession(seams.Screen, new RegionOverlay(), new RecordingFrame(seams.QuietWindows, seams.Screen, LocalClock.Instance),
+        stacks.Opened += (standing, _) =>
+        {
+            var drawn = new Notification(standing, seams.QuietWindows, seams.Screen, trayMenu.Name, () => stacks.DisplayOf(standing), places,
+                seams.Screen.Displays, () => capture?.RecordingInProgress == true);
+            secondaryNotifications[standing] = drawn;
+            window.FollowNotification(drawn);
+        };
+        stacks.Closed += standing =>
+        {
+            if (secondaryNotifications.Remove(standing, out var retired))
+            {
+                window.UnfollowNotification(retired);
+                retired.Dispose();
+            }
+        };
+        window.Screens.Changed += (_, _) =>
+        {
+            stacks.Reconcile(seams.Screen.Displays());
+            places.PlaceAll();
+        };
+        capture = new CaptureSession(seams.Screen, new RegionOverlay(), new RecordingFrame(seams.QuietWindows, seams.Screen, LocalClock.Instance),
             GifEncoder.Opener(HeldFileRetry.Duration), LocalClock.Instance, failure => notifications.Raise(failure));
         screenshot = new Screenshot(listing, notifications, captured, handoff, capture, keeper, window.CaptureHiding, window, HeldFileRetry.Duration);
         window.ScreenshotRequested += TakeScreenshot;

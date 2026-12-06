@@ -146,19 +146,27 @@ public static class Summon
             new(window.Right - width, window.Y - gap - height, width, height),
             new(window.X - gap - width, window.Bottom - height, width, height),
             new(window.Right + gap, window.Bottom - height, width, height),
+            new(window.Right - width, window.Bottom + gap, width, height),
         ];
         var side = standing is not { } now || now.Intersects(window) ? -1
             : now.Bottom <= window.Y ? 0
             : now.Right <= window.X ? 1
             : now.X >= window.Right ? 2
+            : now.Y >= window.Bottom ? 3
             : -1;
         var tried = side < 0 ? beside : beside.Skip(side).Take(1).Concat(beside.Where((_, i) => i != side));
         return tried.Select(place => Inside(area, place)).FirstOrDefault(place => !place.Intersects(window), usual);
     }
 
-    /// <summary>The display among <paramref name="displays"/> that is still <paramref name="other"/>, found by its bounds; null when none is.</summary>
-    private static Display? StillShown(Display other, IReadOnlyList<Display> displays) =>
-        displays.FirstOrDefault(d => d.Bounds == other.Bounds && !d.IsPrimary);
+    /// <summary>Whether <paramref name="first"/> and <paramref name="second"/> refer to the same display, by stable identity when available else bounds.</summary>
+    public static bool SameDisplay(Display first, Display second) =>
+        first.Id is { Length: > 0 } firstId && second.Id is { Length: > 0 } secondId
+            ? string.Equals(firstId, secondId, StringComparison.OrdinalIgnoreCase)
+            : first.Bounds == second.Bounds;
+
+    /// <summary>The display among <paramref name="displays"/> that is still <paramref name="other"/>, found by <see cref="SameDisplay"/>; null when none is.</summary>
+    public static Display? StillShown(Display other, IReadOnlyList<Display> displays) =>
+        displays.FirstOrDefault(d => !d.IsPrimary && SameDisplay(d, other));
 
     /// <summary><paramref name="size"/> above <paramref name="display"/>'s bottom-right working-area corner, <see cref="IconGap"/> from its edges, wholly inside it.</summary>
     private static PixelRect AboveCorner(Display display, (int Width, int Height) size)
@@ -231,10 +239,23 @@ public static class Summon
         var display = DisplayAt(at, displays);
         var (width, height) = SizeOn(display, size);
         var placed = new PixelRect(at.X, at.Y, width, height);
-        // Windows scales a window by the display holding most of it, which sets its title bar's height.
-        var scaling = (Holding(placed, displays) ?? display).Scaling;
-        var strip = new PixelRect(at.X, at.Y, width, Math.Min(height, (int)Math.Ceiling(TitleStrip * scaling)));
-        return displays.Any(d => d.WorkingArea.Intersects(strip)) ? placed : Inside(display.WorkingArea, placed);
+        // Windows scales a window by the display holding most of it, which sets both its physical size and title bar height (E1, G2).
+        var holding = Holding(placed, displays) ?? display;
+        if (holding.Scaling != display.Scaling)
+        {
+            (width, height) = SizeOn(holding, size);
+            placed = new PixelRect(at.X, at.Y, width, height);
+            holding = Holding(placed, displays) ?? holding;
+        }
+
+        var strip = new PixelRect(at.X, at.Y, width, Math.Min(height, (int)Math.Ceiling(TitleStrip * holding.Scaling)));
+        if (displays.Any(d => d.WorkingArea.Intersects(strip)))
+        {
+            return placed;
+        }
+
+        var (fallbackWidth, fallbackHeight) = SizeOn(holding, size);
+        return Inside(holding.WorkingArea, new PixelRect(at.X, at.Y, fallbackWidth, fallbackHeight));
     }
 
     /// <summary>

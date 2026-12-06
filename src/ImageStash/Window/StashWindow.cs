@@ -103,7 +103,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
 
         search = WindowLayout.SearchBox();
         pin.MoveTo(headPinSlot);
-        chrome = new WindowChrome(this, settings, pin, quietWindows);
+        chrome = new WindowChrome(this, settings, pin, quietWindows, seams.Screen.Displays);
         seams.BorderDrag.StopAtMinimum(this);
         head = WindowLayout.Head(search, WindowLayout.SettingsButton(() => SettingsRequested?.Invoke()), AddMenu.Button(settings, act => unavailable(act), paste, ImportFiles, () => ScreenshotRequested?.Invoke(), () => RecordRequested?.Invoke(), heldKeys), headPinSlot);
 
@@ -560,9 +560,11 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
                 break;
             case KeyAction.Paste:
                 var focused = FocusManager?.GetFocusedElement();
+                var offerPastedName = ImportEnd.TakesFocusFrom(place);
                 AfterScopeChoice(place, () => _ = pasteKey.Press(editor.OpenTextAt(focused),
                     place == KeyPlace.SearchBox ? words => search.SelectedText = words : TagFieldAt(focused)?.PasteNow(),
-                    editor.HexPasteAt(focused)));
+                    editor.HexPasteAt(focused),
+                    offerPastedName));
                 break;
             case KeyAction.Held:
                 break;
@@ -727,6 +729,10 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         notification.Deactivated += activation.NotificationLostFocus;
         notification.StayAbove(this);
     }
+
+    /// <summary>Detaches a retired secondary notifications window from this window's focus tracking.</summary>
+    public void UnfollowNotification(Notification notification) =>
+        notification.Deactivated -= activation.NotificationLostFocus;
 
     /// <summary>
     /// The summon a click on a notification makes (G16): as from the tray, the flyout above the tray icon, or, for a card

@@ -24,31 +24,43 @@ namespace ImageStash.Window;
 /// mark named through <paramref name="named"/> and the window shown anyway (G35). Its caption is the newest notice's
 /// first line, so another program finds it by what it says.
 /// </summary>
-public sealed class Notification
+public sealed class Notification : IDisposable
 {
+    private static readonly List<Notification> ActiveNotifications = [];
+    private static int popupHandlerRegistrations;
+
     private readonly Notices notifications;
     private readonly IQuietWindows quietWindows;
     private readonly IScreen screen;
     private readonly Action<Failure> named;
     private readonly NotificationPlaces places;
     private readonly NotificationPlaces.Placed placing;
+    private readonly Func<IReadOnlyList<Display>>? displays;
+    private readonly Func<bool>? isRecording;
     private readonly DispatcherTimer sweep;
     private readonly NoticeStack stack;
+    private readonly List<Action> unfollowWindows = [];
     private Avalonia.Controls.Window? window;
     private ScrollViewer? scroller;
+    private bool disposed;
 
     /// <param name="on">The display its notifications stand on, read at each placing; null, or none given, for above the tray.</param>
     /// <param name="places">
     /// Where every notifications window stands, told where the stash window stands; none given, one of its own, which
     /// knows no stash window.
     /// </param>
-    public Notification(Notices notifications, IQuietWindows quietWindows, IScreen screen, Action<Failure> named, Func<Display?>? on = null, NotificationPlaces? places = null)
+    /// <param name="displays">Live display list with stable identity when available; falls back to Avalonia's window screens.</param>
+    /// <param name="isRecording">Whether a screen recording is currently active: if <see cref="IScreen.ExcludeFromCapture"/> refuses then, the notification window is not shown (G15).</param>
+    public Notification(Notices notifications, IQuietWindows quietWindows, IScreen screen, Action<Failure> named, Func<Display?>? on = null, NotificationPlaces? places = null,
+        Func<IReadOnlyList<Display>>? displays = null, Func<bool>? isRecording = null)
     {
         this.notifications = notifications;
         this.quietWindows = quietWindows;
         this.screen = screen;
         this.named = named;
         this.places = places ?? new NotificationPlaces();
+        this.displays = displays;
+        this.isRecording = isRecording;
         placing = this.places.Track(() => window is { } shown ? Room(shown) : null, on, MoveTo);
         stack = new NoticeStack(notifications, notice => (notice.Card ?? NoticeCard.For)(notice, notifications), quietWindows.AnimationEffectsShown, inWindow: false);
         stack.View.Margin = new Thickness(NoticeStack.Gap);
@@ -58,15 +70,39 @@ public sealed class Notification
         {
             notifications.Sweep();
             stack.Step();
+            if (window is null && notifications.Shown.Count == 0)
+            {
+                sweep?.Stop();
+            }
         });
         notifications.Changed += Show;
-        // A popup is a window of its own, made afresh at each opening; its template is applied before it is first shown
-        // (WindowBase.Show), so it is marked then.
+        RegisterPopupExclusionOnce();
+        ActiveNotifications.Add(this);
+    }
+
+    internal static int PopupHandlerRegistrations => Volatile.Read(ref popupHandlerRegistrations);
+
+    private static void RegisterPopupExclusionOnce()
+    {
+        if (Interlocked.CompareExchange(ref popupHandlerRegistrations, 1, 0) != 0)
+        {
+            return;
+        }
+
+        // One static class handler for the process lifetime so creating/retiring secondary Notification instances never leaks handlers.
         TemplatedControl.TemplateAppliedEvent.AddClassHandler<PopupRoot>((popup, _) =>
         {
-            if (window is not null && Opens(window, popup))
+            foreach (var active in ActiveNotifications.ToList())
             {
-                Exclude(popup);
+                if (active.window is not null && Opens(active.window, popup))
+                {
+                    if (ShouldAbortShow(active.Exclude(popup), active.isRecording?.Invoke() == true))
+                    {
+                        popup.Hide();
+                    }
+
+                    break;
+                }
             }
         });
     }
@@ -90,14 +126,43 @@ public sealed class Notification
     /// </summary>
     public void StayAbove(Avalonia.Controls.Window other)
     {
-        other.Activated += (_, _) => RaiseAfterwards(other);
-        other.PropertyChanged += (_, e) =>
+        void OnActivated(object? sender, EventArgs e) => RaiseAfterwards(other);
+        void OnPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
         {
             if (e.Property == Visual.IsVisibleProperty && other.IsVisible)
             {
                 RaiseAfterwards(other);
             }
-        };
+        }
+
+        other.Activated += OnActivated;
+        other.PropertyChanged += OnPropertyChanged;
+        unfollowWindows.Add(() =>
+        {
+            other.Activated -= OnActivated;
+            other.PropertyChanged -= OnPropertyChanged;
+        });
+    }
+
+    public void Dispose()
+    {
+        if (disposed)
+        {
+            return;
+        }
+
+        disposed = true;
+        Close();
+        notifications.Changed -= Show;
+        stack.RoomChanged -= RoomChanged;
+        places.Untrack(placing);
+        foreach (var unfollow in unfollowWindows)
+        {
+            unfollow();
+        }
+
+        unfollowWindows.Clear();
+        ActiveNotifications.Remove(this);
     }
 
     /// <summary>
@@ -118,7 +183,7 @@ public sealed class Notification
 
     private void Show()
     {
-        if (window is null && notifications.Shown.Count == 0)
+        if (disposed || (window is null && notifications.Shown.Count == 0))
         {
             return;
         }
@@ -145,7 +210,19 @@ public sealed class Notification
         }
 
         // Every window is new (Create), so each is marked here, after its caption and before its first frame.
-        Exclude(hidden);
+        // While a recording is active, never show a notification that Windows refused to exclude from capture (G15),
+        // while keeping the sweep timer running so any suppressed notice's Undo still expires on schedule (G16).
+        if (ShouldAbortShow(Exclude(hidden), isRecording?.Invoke() == true))
+        {
+            CloseWindowOnly();
+            if (notifications.Shown.Count > 0)
+            {
+                sweep.Start();
+            }
+
+            return;
+        }
+
         quietWindows.RoundCorners(hidden);
         quietWindows.ShowWithoutActivating(hidden);
         // Placed again once shown, as the stash window is: only now does it size itself by its display's scaling.
@@ -181,12 +258,17 @@ public sealed class Notification
         Dispatcher.UIThread.Post(scroller.ScrollToEnd, DispatcherPriority.Background);
     }
 
-    private void Exclude(TopLevel shown)
+    internal static bool ShouldAbortShow(bool excluded, bool recording) => !excluded && recording;
+
+    private bool Exclude(TopLevel shown)
     {
         if (screen.ExcludeFromCapture(shown).Failure is { } refused)
         {
             named(refused);
+            return false;
         }
+
+        return true;
     }
 
     /// <summary>Whether <paramref name="popup"/> was opened from <paramref name="owner"/>, or from a popup of it.</summary>
@@ -217,7 +299,8 @@ public sealed class Notification
     {
         stack.View.Measure(Size.Infinity);
         var wanted = stack.View.DesiredSize;
-        return new StackRoom(new Store.WindowSize(wanted.Width, wanted.Height), Summon.DisplaysOf(shown.Screens), quietWindows.TrayIconRectangle());
+        var current = displays?.Invoke() is { Count: > 0 } live ? live : Summon.DisplaysOf(shown.Screens);
+        return new StackRoom(new Store.WindowSize(wanted.Width, wanted.Height), current, quietWindows.TrayIconRectangle());
     }
 
     /// <summary>Puts the window at <paramref name="place"/>, above the tray icon, on its own display, or clear of the stash window (G16).</summary>
@@ -247,6 +330,11 @@ public sealed class Notification
     private void Close()
     {
         sweep.Stop();
+        CloseWindowOnly();
+    }
+
+    private void CloseWindowOnly()
+    {
         // No pointer is on a window that has gone, so no hold outlives it.
         stack.Held(over: false);
         // The cards leave before the window closes, so a card holding the activation gives it back first.

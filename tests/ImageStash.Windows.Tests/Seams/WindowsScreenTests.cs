@@ -102,7 +102,12 @@ public sealed class WindowsScreenTests
         var shown = TrayDesktop.Get(() => Summon.DisplaysOf(pattern.Window.Screens)).ToList();
         var read = await Task.Run(() => screen.Displays());
 
-        CollectionAssert.AreEqual(shown, read.ToList(), "bounds, working area, scaling and primary, in physical pixels (E1, S10)");
+        CollectionAssert.AreEqual(
+            shown.Select(d => (d.Bounds, d.WorkingArea, d.Scaling, d.IsPrimary)).ToList(),
+            read.Select(d => (d.Bounds, d.WorkingArea, d.Scaling, d.IsPrimary)).ToList(),
+            "bounds, working area, scaling and primary, in physical pixels (E1, S10)");
+        Assert.IsTrue(read.All(display => !string.IsNullOrWhiteSpace(display.Id)), "each Windows display carries a stable GDI device identity");
+        Assert.HasCount(read.Count, read.Select(display => display.Id).Distinct(StringComparer.OrdinalIgnoreCase).ToList(), "display identities are distinct");
         Assert.ContainsSingle(read.Where(display => display.IsPrimary));
     }
 

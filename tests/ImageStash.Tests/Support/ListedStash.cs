@@ -475,7 +475,7 @@ public sealed class ListedStash : IDisposable
 
                 break;
             case KeyAction.Paste:
-                await PasteKey.Press(LayerTextCaret, intoField: null);
+                await PasteKey.Press(LayerTextCaret, intoField: null, offerPastedName: ImportEnd.TakesFocusFrom(place));
                 break;
             case KeyAction.UndoNotice:
                 await Notices.UndoNewest();

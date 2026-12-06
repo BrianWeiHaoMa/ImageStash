@@ -55,8 +55,8 @@ public sealed class Notice
     /// <summary>How much of its time the notice has left, counted up to <see cref="RunningSince"/> while its clock runs.</summary>
     internal TimeSpan TimeLeft { get; set; }
 
-    /// <summary>Since when the notice's clock has been running; null while it is stopped.</summary>
-    internal DateTimeOffset? RunningSince { get; set; }
+    /// <summary>Since when the notice's clock has been running, in monotonic timestamp ticks; null while it is stopped.</summary>
+    internal long? RunningSince { get; set; }
 
     internal bool Hovered { get; set; }
 
@@ -175,6 +175,9 @@ public sealed class Notices
     /// <summary>Notice Undo callbacks currently running after their notice left <see cref="Shown"/>.</summary>
     private int runningUndo;
 
+    /// <summary>Surviving stack to receive late Undo failures after this stack has been retired on display change.</summary>
+    private Notices? failureTarget;
+
     /// <summary>The notifications above the tray: each as long as its words need, whether or not the stash window shows (G16).</summary>
     public Notices(TimeProvider clock)
         : this(clock, inWindow: false, new SameActionStacks())
@@ -246,7 +249,7 @@ public sealed class Notices
     {
         var notice = new Notice(text, heading, undo is null ? null : undoLabel, undo, left, card, namesAProblem, UserAct.Current, button);
         notice.TimeLeft = LastingFor(notice.Words);
-        Settle(notice, clock.GetUtcNow());
+        Settle(notice, clock.GetTimestamp());
         var replaced = sameAction.TakeOver(notice);
         foreach (var (stack, gone) in replaced)
         {
@@ -319,7 +322,7 @@ public sealed class Notices
     /// </summary>
     public void Sweep()
     {
-        var now = clock.GetUtcNow();
+        var now = clock.GetTimestamp();
         TimeUp(shown.Where(notice => !notice.TimeEnded && TimeLeftAt(notice, now) <= TimeSpan.Zero).ToList());
     }
 
@@ -341,7 +344,7 @@ public sealed class Notices
 
         clockRuns = shows;
         // One moment for every notice, so none is charged for the time the others take.
-        var now = clock.GetUtcNow();
+        var now = clock.GetTimestamp();
         foreach (var notice in shown)
         {
             notice.Hovered &= shows;
@@ -367,14 +370,14 @@ public sealed class Notices
     public void Hover(Notice notice, bool over)
     {
         notice.Hovered = over;
-        Settle(notice, clock.GetUtcNow());
+        Settle(notice, clock.GetTimestamp());
     }
 
     /// <summary>The notice's field took the focus, or lost it.</summary>
     public void FieldFocus(Notice notice, bool focused)
     {
         notice.FieldFocused = focused;
-        Settle(notice, clock.GetUtcNow());
+        Settle(notice, clock.GetTimestamp());
     }
 
     /// <summary>
@@ -433,7 +436,7 @@ public sealed class Notices
             var outcome = await notice.UndoAction!();
             if (!outcome.Succeeded)
             {
-                Raise(outcome.Failure);
+                (failureTarget ?? this).Raise(outcome.Failure);
             }
         }
         finally
@@ -463,6 +466,37 @@ public sealed class Notices
             // Run on this sweep's answer: a second reading of the clock could end the newest's time and pass the next by.
             await RunUndo(newest);
         }
+    }
+
+    /// <summary>Routes late Undo failures from a retired stack to its surviving stack.</summary>
+    internal void RedirectFailuresTo(Notices target) => failureTarget = target;
+
+    /// <summary>Detaches this stack from its shared <see cref="SameActionStacks"/> once retired and drained.</summary>
+    internal void DetachFromSameAction() => sameAction.Remove(this);
+
+    /// <summary>
+    /// Re-homes every currently shown notice into <paramref name="destination"/>, preserving remaining deadlines and
+    /// once-only callbacks while clearing any hover hold from the retiring window (G16).
+    /// </summary>
+    internal void TransferShownTo(Notices destination)
+    {
+        if (shown.Count == 0 || ReferenceEquals(this, destination))
+        {
+            return;
+        }
+
+        var now = clock.GetTimestamp();
+        var moving = shown.ToList();
+        shown.Clear();
+        foreach (var notice in moving)
+        {
+            notice.Hovered = false;
+            destination.Settle(notice, now);
+            destination.shown.Add(notice);
+        }
+
+        Changed?.Invoke();
+        destination.Changed?.Invoke();
     }
 
     /// <summary>The key that runs this stack's newest Undo, which its Undo buttons name: <c>Ctrl+Z</c> in the stash window, none above the tray.</summary>
@@ -498,7 +532,7 @@ public sealed class Notices
     /// it nor its field has focus, each hold ending on its own and time held for both counted once (G16); stopped, its
     /// time left is what it was when it stopped.
     /// </summary>
-    private void Settle(Notice notice, DateTimeOffset now)
+    private void Settle(Notice notice, long now)
     {
         var runs = clockRuns && !notice.Hovered && !notice.FieldFocused;
         if (runs)
@@ -513,8 +547,8 @@ public sealed class Notices
     }
 
     /// <summary>What is left of the notice's time at <paramref name="now"/>; while its clock is stopped, what was left when it stopped.</summary>
-    private static TimeSpan TimeLeftAt(Notice notice, DateTimeOffset now) =>
-        notice.RunningSince is { } since ? notice.TimeLeft - (now - since) : notice.TimeLeft;
+    private TimeSpan TimeLeftAt(Notice notice, long now) =>
+        notice.RunningSince is { } since ? notice.TimeLeft - clock.GetElapsedTime(since, now) : notice.TimeLeft;
 
     /// <summary>An item by its name, or by its file's name when it has none (G17: nothing requires a name).</summary>
     private static string Name(StashItem item) => item.Name.Length > 0 ? $"“{item.Name}”" : item.FileName;

@@ -31,5 +31,5 @@ public interface IScreen
     Outcome ExcludeFromCapture(Avalonia.Controls.TopLevel window);
 }
 
-/// <summary>A display: its bounds and working area in physical pixels, its scaling, and whether it is the primary one (E1, S10).</summary>
-public sealed record Display(PixelRect Bounds, PixelRect WorkingArea, double Scaling, bool IsPrimary);
+/// <summary>A display: its bounds and working area in physical pixels, its scaling, whether it is primary, and its stable platform identity when available (E1, S10).</summary>
+public sealed record Display(PixelRect Bounds, PixelRect WorkingArea, double Scaling, bool IsPrimary, string? Id = null);

@@ -16,6 +16,9 @@ internal sealed class SameActionStacks
     /// <summary><paramref name="stack"/> keeps this history from now on.</summary>
     internal void Add(Notices stack) => stacks.Add(stack);
 
+    /// <summary>Detaches a retired stack once its in-flight work has drained so it is no longer held alive.</summary>
+    internal void Remove(Notices stack) => stacks.Remove(stack);
+
     /// <summary>
     /// The same action's rule for <paramref name="notice"/>, just raised: when a later act of its action has raised a
     /// notice already, it is taken over at once; otherwise each earlier act's notice of that action naming a problem, in

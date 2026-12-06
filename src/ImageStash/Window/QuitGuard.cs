@@ -1,3 +1,4 @@
+using ImageStash.Editor;
 using ImageStash.Store;
 
 namespace ImageStash.Window;
@@ -68,7 +69,8 @@ public sealed class QuitGuard
             return;
         }
 
-        var unfinished = Unfinished();
+        var snapshot = CaptureWork();
+        var unfinished = Unfinished(snapshot);
         if (unfinished.Count == 0)
         {
             asked = false;
@@ -77,16 +79,40 @@ public sealed class QuitGuard
         }
 
         asked = true;
-        using var acting = UserAct.Begin(Action);
         summon();
+        RaiseNotice(snapshot, unfinished);
+    }
+
+    private void RaiseNotice(GuardedWork snapshot, IReadOnlyList<string> unfinished)
+    {
+        using var acting = UserAct.Begin(Action);
         notices.Raise(
             Words(unfinished),
             namesAProblem: true,
             button: new NoticeButton(QuitAnywayLabel, () =>
             {
-                QuitOnce();
+                ConfirmQuit(snapshot);
                 return Task.CompletedTask;
             }));
+    }
+
+    private void ConfirmQuit(GuardedWork confirmed)
+    {
+        if (quitting)
+        {
+            return;
+        }
+
+        // Revalidate guarded work so any edit, recording, or file-adding import started or newly dirtied since the
+        // sticky notice was raised is named before quitting instead of terminated unwarned (G3).
+        var current = CaptureWork();
+        if (HasNewWork(confirmed, current))
+        {
+            RaiseNotice(current, Unfinished(current));
+            return;
+        }
+
+        QuitOnce();
     }
 
     /// <summary>Runs once the tray menu has closed after Quit ImageStash: keeps the summoned window in front when Quit asked (G1, G3, G34).</summary>
@@ -99,26 +125,38 @@ public sealed class QuitGuard
         }
     }
 
-    private List<string> Unfinished()
+    private GuardedWork CaptureWork() => new(
+        editing.Session is { WouldLoseChanges: true } session ? (session, session.Item.Id, session.DirtyGeneration) : null,
+        recordClip.ActiveRecordingId,
+        import.AddingBatchId);
+
+    private static bool HasNewWork(GuardedWork confirmed, GuardedWork current) =>
+        (current.Edit is not null && current.Edit != confirmed.Edit)
+        || (current.RecordingId is not null && current.RecordingId != confirmed.RecordingId)
+        || (current.ImportBatchId is not null && current.ImportBatchId != confirmed.ImportBatchId);
+
+    private static List<string> Unfinished(GuardedWork work)
     {
         var list = new List<string>(3);
-        if (editing.Session is { WouldLoseChanges: true } session)
+        if (work.Edit is { } edit)
         {
-            list.Add($"your unsaved edit of {Notices.Describe([session.Item])}");
+            list.Add($"your unsaved edit of {Notices.Describe([edit.Session.Item])}");
         }
 
-        if (recordClip.RecordingUnfinished)
+        if (work.RecordingId is not null)
         {
             list.Add("a recording in progress");
         }
 
-        if (import.Busy is not null)
+        if (work.ImportBatchId is not null)
         {
             list.Add("an import in progress");
         }
 
         return list;
     }
+
+    private sealed record GuardedWork((EditorSession Session, long ItemId, long DirtyGeneration)? Edit, long? RecordingId, long? ImportBatchId);
 
     private static string Words(IReadOnlyList<string> unfinished)
     {

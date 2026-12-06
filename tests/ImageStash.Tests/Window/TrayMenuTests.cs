@@ -417,8 +417,14 @@ public sealed class TrayMenuTests
         menu.NameUnavailableShortcut(Held(ShortcutAct.StashClipboardImage, "Ctrl+Alt+V"));
 
         Assert.IsLessThanOrEqualTo(127, tray.ToolTip!.Length);
-        CollectionAssert.AreEqual(new[] { "Ctrl+Alt+V is unavailable", "Record a clip unavailable", "Take a screenshot: Ctrl+PrtScn is unavailable", "Open ImageStash unavailable" }, tray.ToolTip.Split('\n'),
-            "each line by its combination or its act, whichever is shorter, so every shortcut is still named, the room left keeping one act beside its combination (G33)");
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                "Stash clipboard image: Ctrl+Alt+V is unavailable",
+                "Unavailable: Record a clip, Ctrl+PrtScn, Open ImageStash",
+            },
+            tray.ToolTip.Split('\n'),
+            "grouping the remaining shortest lines keeps the newest shortcut's act beside its combination (G33)");
     }
 
     [TestMethod]
@@ -434,8 +440,15 @@ public sealed class TrayMenuTests
         menu.NameUnavailableShortcut(Held(ShortcutAct.StashClipboardImage, "Win+Alt+V"));
 
         Assert.IsLessThanOrEqualTo(127, tray.ToolTip!.Length);
-        CollectionAssert.AreEqual(new[] { "Couldn't finish an unfinished rename", "Unavailable: Win+Alt+V, Alt+F10, Ctrl+F8, Alt+F9" }, tray.ToolTip.Split('\n'),
-            "a line each would leave the failure out: the shortcuts share one line, so the failure and every unavailable shortcut are still named (G33, G35)");
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                "Stash clipboard image: Win+Alt+V is unavailable",
+                "Couldn't finish an unfinished rename",
+                "Unavailable: Alt+F10, Ctrl+F8, Alt+F9",
+            },
+            tray.ToolTip.Split('\n'),
+            "grouping the remaining shortest shortcuts keeps the failure and every shortcut, plus the newest act beside its combination (G33, G35)");
     }
 
     [TestMethod]
@@ -470,10 +483,27 @@ public sealed class TrayMenuTests
     {
         var started = StartedShortcuts.Start(held: [Shortcut.Parse("Ctrl+Alt+Space").Value!, Shortcut.Parse("Ctrl+PrtScn").Value!, Shortcut.Parse("Ctrl+Shift+PrtScn").Value!]);
 
-        var newestWhole = string.Join("\n", "Ctrl+Shift+PrtScn is used by another app, so Record a clip has no shortcut.", "Ctrl+PrtScn is unavailable", "Open ImageStash unavailable");
-        Assert.IsGreaterThan(127, newestWhole.Length, "the newest's why does not fit beside the other two");
-        Assert.AreEqual(string.Join("\n", "Record a clip unavailable", "Ctrl+PrtScn is used by another app, so Take a screenshot has no shortcut.", "Open ImageStash unavailable"), started.Tray.ToolTip,
-            "a why gives way only when the tooltip cannot hold it: the next newest's fits, so it is kept (G33)");
+        Assert.IsLessThanOrEqualTo(127, started.Tray.ToolTip!.Length);
+        Assert.AreEqual(
+            string.Join("\n", "Ctrl+Shift+PrtScn is used by another app, so Record a clip has no shortcut.", "Unavailable: Ctrl+PrtScn, Ctrl+Alt+Space"),
+            started.Tray.ToolTip,
+            "a why gives way only when the tooltip cannot hold it: grouping the remaining shortest lines fits the newest's full reason (G33)");
+    }
+
+    [TestMethod]
+    public void AllFourDefaultShortcutsUnavailableUnpausedKeepsNewestReasonByGroupingShortestLines()
+    {
+        var started = StartedShortcuts.Start(held:
+        [
+            Shortcut.Parse("Ctrl+Alt+Space").Value!,
+            Shortcut.Parse("Ctrl+PrtScn").Value!,
+            Shortcut.Parse("Ctrl+Shift+PrtScn").Value!,
+            Shortcut.Parse("Win+Alt+V").Value!,
+        ]);
+
+        Assert.IsLessThanOrEqualTo(127, started.Tray.ToolTip!.Length);
+        StringAssert.Contains(started.Tray.ToolTip, "is used by another app", "unpaused tooltip keeps a full unavailability reason when grouping remaining shortest lines fits (G33)");
+        StringAssert.Contains(started.Tray.ToolTip, "Unavailable:", "remaining shortest shortcut lines are grouped to make room for the reason");
     }
 
     [TestMethod]

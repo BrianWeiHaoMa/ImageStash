@@ -115,6 +115,8 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
     private readonly PictureImport pictures = new(heldFileRetry, failure => notices.Raise(failure));
     private PendingQueryKeys? scopeKeys;
     private int undoing;
+    private long nextAddingBatchId;
+    private long? addingBatchId;
 
     internal void FollowScopeChoices(PendingQueryKeys keys) => scopeKeys = keys;
 
@@ -126,6 +128,12 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
 
     /// <summary>Whether an import notice's Undo is running, kept separate from <see cref="Busy"/> so QuitGuard warns only while adding files (G3, State: Move).</summary>
     public bool Undoing => Volatile.Read(ref undoing) > 0;
+
+    /// <summary>
+    /// Identity of the import batch currently adding files to the store, or null during Undo or post-commit
+    /// presentation (<see cref="QuitGuard"/>, G3).
+    /// </summary>
+    public long? AddingBatchId => addingBatchId;
 
     /// <summary>
     /// Raised before the window shows a batch's result (the search cleared, All with the new items first and selected), at
@@ -242,8 +250,8 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
     /// <paramref name="began"/>, read at the paste, and offers the new item's name for renaming where focus would move to
     /// the grid (G13, G17).
     /// </summary>
-    public Task<IReadOnlyList<ImportedFile>> Paste(PastedPicture picture, IReadOnlyList<string> litTags, ImportBegan began, StashStore? issuedStore = null, int? issuedReplacements = null) =>
-        Batch(async store => [await pictures.Save(store, picture, litTags, ArrivalKind.WindowPasteImage)], StillOnly, began, "the clipboard", issuedStore ?? listing.Store, issuedReplacements ?? listing.Replacements, offerPastedName: true);
+    public Task<IReadOnlyList<ImportedFile>> Paste(PastedPicture picture, IReadOnlyList<string> litTags, ImportBegan began, StashStore? issuedStore = null, int? issuedReplacements = null, bool offerPastedName = true) =>
+        Batch(async store => [await pictures.Save(store, picture, litTags, ArrivalKind.WindowPasteImage)], StillOnly, began, "the clipboard", issuedStore ?? listing.Store, issuedReplacements ?? listing.Replacements, offerPastedName: offerPastedName);
 
     /// <summary>
     /// The refusal of an import while the stash cannot take one: it is still opening, or did not open, or a Move is asked
@@ -411,7 +419,16 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
             }
 
             SetBusy("Adding to your stash…");
-            var results = await steps(store);
+            List<ImportedFile> results;
+            addingBatchId = ++nextAddingBatchId;
+            try
+            {
+                results = await steps(store);
+            }
+            finally
+            {
+                addingBatchId = null;
+            }
             if (expectedReplacements != listing.Replacements || !ReferenceEquals(listing.Store, store))
             {
                 return results;

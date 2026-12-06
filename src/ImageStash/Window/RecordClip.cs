@@ -64,8 +64,14 @@ public sealed class RecordClip
     public bool InProgress { get; private set; }
 
     /// <summary>
+    /// Identity of the currently active unfinished recording (from Record until its clip is saved into the stash,
+    /// excluding post-save clipboard copy and listing refresh), or null when none is active (G3, G15).
+    /// </summary>
+    public long? ActiveRecordingId => capture.ActiveRecordingId;
+
+    /// <summary>
     /// True from Record until the clip is saved into the stash, false while selecting, while the region only waits to be
-    /// recorded, or once cancelled (G3, G15).
+    /// recorded, once cancelled, or during post-save clipboard copy and listing refresh (G3, G15).
     /// </summary>
     public bool RecordingUnfinished => capture.RecordingUnfinished;
 
@@ -175,7 +181,8 @@ public sealed class RecordClip
         try
         {
             var options = new RecordingOptions(TimeSpan.FromSeconds(current.RecordingMaxSeconds), current.RecordPointer);
-            recorded = await capture.Record(listing.Store!, options, async clip => ended = await end.Save(clip.Name, clip.WorkPath, clip.Clip.Written));
+            recorded = await capture.Record(listing.Store!, options, async clip =>
+                ended = await end.Save(clip.Name, clip.WorkPath, clip.Clip.Written, capture.MarkRecordingSaved));
         }
         finally
         {

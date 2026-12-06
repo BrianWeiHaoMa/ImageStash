@@ -31,11 +31,12 @@ public sealed class CaptureEnd(Listing listing, Notices notifications, CaptureNo
     /// copy is on, then listed again. A recording's clip is committed with <paramref name="written"/>, the facts and the
     /// content hash its encoder took as it wrote it; a screenshot, with none, is read back from its file.
     /// </summary>
-    public async Task<EndedCapture> Save(string name, string workPath, MediaRead? written)
+    public async Task<EndedCapture> Save(string name, string workPath, MediaRead? written, Action? onSaved = null)
     {
         var saved = written is null
             ? await pictures.SaveStaged(listing.Store!, name, workPath)
             : await pictures.SaveWritten(listing.Store!, name, workPath, written);
+        onSaved?.Invoke();
         var copied = saved is { Result: ImportResultKind.Added, Item: { } item } && await CopiedIfAsked(item);
         // After any outcome: a row committed before a later step failed is listed or not as Store recorded it.
         await listing.Refresh();

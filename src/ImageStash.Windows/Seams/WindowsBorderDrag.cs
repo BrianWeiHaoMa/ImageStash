@@ -14,6 +14,7 @@ namespace ImageStash.Windows.Seams;
 /// </summary>
 public sealed class WindowsBorderDrag : IBorderDrag
 {
+    internal const uint WmGetMinMaxInfo = 0x0024;
     internal const uint WmSizing = 0x0214;
 
     private const int EdgeLeft = 1;
@@ -28,19 +29,52 @@ public sealed class WindowsBorderDrag : IBorderDrag
     public void StopAtMinimum(Avalonia.Controls.Window window) =>
         Win32Properties.AddWndProcHookCallback(window, (nint handle, uint message, nint wParam, nint lParam, ref bool handled) =>
         {
-            if (message != WmSizing || !GetWindowRect(handle, out var outer) || !GetClientRect(handle, out var client))
+            if (message == WmGetMinMaxInfo)
+            {
+                if (!TryFrame(handle, out var frame))
+                {
+                    return 0;
+                }
+
+                var info = Marshal.PtrToStructure<MinMaxInfo>(lParam);
+                Marshal.StructureToPtr(ApplyMinTrackSize(info, new Size(window.MinWidth, window.MinHeight), window.RenderScaling, frame), lParam, fDeleteOld: false);
+                handled = true;
+                return 0;
+            }
+
+            if (message != WmSizing || !TryFrame(handle, out var sizingFrame))
             {
                 return 0;
             }
 
-            var frame = new PixelSize(outer.Right - outer.Left - client.Right, outer.Bottom - outer.Top - client.Bottom);
-            var least = Least(new Size(window.MinWidth, window.MinHeight), window.RenderScaling, frame);
+            var least = Least(new Size(window.MinWidth, window.MinHeight), window.RenderScaling, sizingFrame);
             var asked = Marshal.PtrToStructure<Rectangle>(lParam);
             var edge = (int)wParam;
-            Marshal.StructureToPtr(Kept(Stopped(asked, edge, least), edge, frame, window.RenderScaling), lParam, fDeleteOld: false);
+            Marshal.StructureToPtr(Kept(Stopped(asked, edge, least), edge, sizingFrame, window.RenderScaling), lParam, fDeleteOld: false);
             handled = true;
             return 1;
         });
+
+    private static bool TryFrame(nint handle, out PixelSize frame)
+    {
+        if (!GetWindowRect(handle, out var outer) || !GetClientRect(handle, out var client)
+            || outer.Right <= outer.Left || outer.Bottom <= outer.Top)
+        {
+            frame = default;
+            return false;
+        }
+
+        frame = new PixelSize(outer.Right - outer.Left - client.Right, outer.Bottom - outer.Top - client.Bottom);
+        return true;
+    }
+
+    /// <summary>Updates <see cref="MinMaxInfo.MinTrackSize"/> to the exact DPI-scaled outer minimum track size (E1, G2).</summary>
+    internal static MinMaxInfo ApplyMinTrackSize(MinMaxInfo info, Size minimum, double scaling, PixelSize frame)
+    {
+        var least = Least(minimum, scaling, frame);
+        info.MinTrackSize = new Point { X = least.Width, Y = least.Height };
+        return info;
+    }
 
     /// <summary>The whole window at the client's <paramref name="minimum"/>: rounded up, so the client is never short of it and the layout grows nothing back.</summary>
     internal static PixelSize Least(Size minimum, double scaling, PixelSize frame) =>
@@ -118,6 +152,22 @@ public sealed class WindowsBorderDrag : IBorderDrag
     internal struct Rectangle
     {
         public int Left, Top, Right, Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Point
+    {
+        public int X, Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct MinMaxInfo
+    {
+        public Point Reserved;
+        public Point MaxSize;
+        public Point MaxPosition;
+        public Point MinTrackSize;
+        public Point MaxTrackSize;
     }
 
     [DllImport("user32.dll", ExactSpelling = true)]

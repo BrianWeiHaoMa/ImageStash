@@ -232,6 +232,43 @@ public sealed class ClipboardPasteNameTests
         }));
     }
 
+    [TestMethod]
+    public async Task CtrlVFromPreviewOrItsFieldsKeepsF12AutoNameWithoutOpeningInlineRename()
+    {
+        using var pasting = await ListedStash.Open(SetClock.Ahead);
+        var older = await pasting.Stash.ImportFixture("older", "still.png");
+        await pasting.Summon();
+
+        ControlThread.Run(() => ControlThread.FinishOnDispatcher(async () =>
+        {
+            var host = new PreviewRunHost(pasting);
+            try
+            {
+                foreach (var startPlace in new[] { KeyPlace.Preview, KeyPlace.PreviewName, KeyPlace.PreviewTags })
+                {
+                    host.Preview.Open(older);
+                    await host.Preview.Refresh();
+                    host.SetPlace(startPlace);
+
+                    pasting.Stash.Clock.Now += TimeSpan.FromSeconds(1);
+                    var expectedName = AutoName.Pasted(pasting.Stash.Clock.GetLocalNow());
+                    pasting.Clipboard.Reading = Picture(MediaFixtures.Bytes("transparent.png"), null);
+                    await host.Press(Key.V, KeyModifiers.Control);
+                    await pasting.Listing.Settle();
+
+                    var pasted = (await pasting.Stash.All()).Single(item => item.Name == expectedName);
+                    Assert.IsFalse(host.Preview.IsOpen, $"{startPlace}: Preview closed without re-opening inline rename (G13)");
+                    Assert.IsFalse(host.Preview.EditingName, $"{startPlace}: inline rename must not open when Ctrl+V started in Preview");
+                    Assert.AreEqual(expectedName, pasted.Name, $"{startPlace}: keeps F12 Pasted auto-name");
+                }
+            }
+            finally
+            {
+                await host.LetGo();
+            }
+        }));
+    }
+
     private static Outcome<ClipboardReading> Picture(byte[]? png, MediaFrame? image) =>
         Outcome<ClipboardReading>.Of(new ClipboardReading([], png, image, false));
 

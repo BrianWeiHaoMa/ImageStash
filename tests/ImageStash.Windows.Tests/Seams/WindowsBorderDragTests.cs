@@ -114,8 +114,53 @@ public sealed class WindowsBorderDragTests
         }
     });
 
+    [TestMethod]
+    public void MinTrackSizeAppliesExactDpiScaledOuterMinimumInBothScalingDirections()
+    {
+        var minimum = new Size(540, 508);
+
+        // 150% primary -> 100% secondary: shrinks inflated 150% MinTrackSize down to exact 100% outer minimum.
+        var fromHigh = new WindowsBorderDrag.MinMaxInfo { MinTrackSize = new WindowsBorderDrag.Point { X = 834, Y = 809 } };
+        var onLow = WindowsBorderDrag.ApplyMinTrackSize(fromHigh, minimum, scaling: 1.0, frame: new PixelSize(16, 31));
+        Assert.AreEqual((556, 539), (onLow.MinTrackSize.X, onLow.MinTrackSize.Y), "150% -> 100% secondary monitor");
+
+        // 100% primary -> 150% secondary: raises 100% MinTrackSize up to exact 150% outer minimum.
+        var fromLow = new WindowsBorderDrag.MinMaxInfo { MinTrackSize = new WindowsBorderDrag.Point { X = 556, Y = 539 } };
+        var onHigh = WindowsBorderDrag.ApplyMinTrackSize(fromLow, minimum, scaling: 1.5, frame: new PixelSize(24, 47));
+        Assert.AreEqual((834, 809), (onHigh.MinTrackSize.X, onHigh.MinTrackSize.Y), "100% -> 150% secondary monitor");
+    }
+
+    [TestMethod]
+    public void TheWindowsOwnAnswerToGetMinMaxInfoHoldsItsMinimumPlusItsFrame() => TrayDesktop.Run(() =>
+    {
+        var window = new Avalonia.Controls.Window { Width = 500, Height = 400, MinWidth = 400, MinHeight = 300, ShowActivated = false, Position = new PixelPoint(-8000, 100) };
+        new WindowsBorderDrag().StopAtMinimum(window);
+        window.Show();
+        try
+        {
+            var handle = window.TryGetPlatformHandle()!.Handle;
+            Assert.IsTrue(GetWindowRect(handle, out var outer));
+            Assert.IsTrue(GetClientRect(handle, out var client));
+            var frame = new PixelSize(outer.Right - outer.Left - client.Right, outer.Bottom - outer.Top - client.Bottom);
+            var least = WindowsBorderDrag.Least(new Size(400, 300), window.RenderScaling, frame);
+            var info = new WindowsBorderDrag.MinMaxInfo();
+
+            var answered = SendMinMaxInfo(handle, WindowsBorderDrag.WmGetMinMaxInfo, 0, ref info);
+
+            Assert.AreEqual(0, answered, "WM_GETMINMAXINFO returns 0 when handled");
+            Assert.AreEqual((least.Width, least.Height), (info.MinTrackSize.X, info.MinTrackSize.Y));
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
     [DllImport("user32.dll", EntryPoint = "SendMessageW", ExactSpelling = true)]
     private static extern nint SendMessage(nint window, uint message, nint wParam, ref WindowsBorderDrag.Rectangle rectangle);
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW", ExactSpelling = true)]
+    private static extern nint SendMinMaxInfo(nint window, uint message, nint wParam, ref WindowsBorderDrag.MinMaxInfo info);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

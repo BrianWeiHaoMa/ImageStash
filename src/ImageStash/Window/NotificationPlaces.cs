@@ -32,6 +32,18 @@ public sealed class NotificationPlaces
         return tracked;
     }
 
+    /// <summary>Stops tracking a retired notifications window.</summary>
+    public void Untrack(Placed tracked) => placed.Remove(tracked);
+
+    /// <summary>Places every tracked notifications window again (e.g. after a display topology change).</summary>
+    public void PlaceAll()
+    {
+        foreach (var tracked in placed.ToList())
+        {
+            Place(tracked);
+        }
+    }
+
     /// <summary>Places <paramref name="tracked"/> now, if it has a window to place.</summary>
     public void Place(Placed tracked)
     {
@@ -57,7 +69,7 @@ public sealed class NotificationPlaces
         }
 
         stashWindow = standing;
-        foreach (var tracked in placed)
+        foreach (var tracked in placed.ToList())
         {
             Place(tracked);
         }

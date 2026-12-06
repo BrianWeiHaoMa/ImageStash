@@ -204,7 +204,7 @@ public sealed class SummonTests
         var scaledBarOff = Summon.Pinned(new WindowPosition(2000, -48), Two, new WindowSize(900, 700));
 
         Assert.AreEqual(new PixelRect(100, 800, 900, 700), belowTheBottom, "the title bar on the display, the rest below it (G2)");
-        Assert.AreEqual(new PixelRect(1500, 100, 900, 700), acrossTwo, "straddling two displays");
+        Assert.AreEqual(new PixelRect(1500, 100, 1350, 1050), acrossTwo, "straddling two displays: majority on Right150 scales by 150% (E1, G2)");
         Assert.AreEqual(new PixelRect(200, -20, 900, 640), barPartlyAbove, "part of the title bar on the display is enough to grab it by");
         Assert.AreEqual(new PixelRect(2000, -40, 1350, 1050), scaledBar, "the strip scaled with the display (E1)");
         Assert.IsTrue(Right150.WorkingArea.Contains(scaledBarOff), $"a strip wholly above the working area is not: {scaledBarOff}");

@@ -205,17 +205,18 @@ public sealed class WindowsScreen : IScreen
         _ => "",
     };
 
-    /// <summary>The monitor's bounds and working area, its scaling from its effective DPI, and whether it is primary; null when Windows cannot say.</summary>
+    /// <summary>The monitor's bounds and working area, its scaling from its effective DPI, whether it is primary, and its GDI device identity; null when Windows cannot say.</summary>
     private static Display? Read(nint monitor)
     {
-        var info = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
+        var info = new MonitorInfoEx { Size = (uint)Marshal.SizeOf<MonitorInfoEx>() };
         if (!GetMonitorInfoW(monitor, ref info))
         {
             return null;
         }
 
         var scaling = GetDpiForMonitor(monitor, EffectiveDpi, out var dpi, out _) == 0 && dpi > 0 ? dpi / 96d : 1;
-        return new Display(PixelRectOf(info.Monitor), PixelRectOf(info.Work), scaling, (info.Flags & MonitorInfoPrimary) != 0);
+        var id = string.IsNullOrWhiteSpace(info.Device) ? null : info.Device;
+        return new Display(PixelRectOf(info.Monitor), PixelRectOf(info.Work), scaling, (info.Flags & MonitorInfoPrimary) != 0, id);
     }
 
     private static PixelRect PixelRectOf(Rectangle rectangle) =>
@@ -234,13 +235,15 @@ public sealed class WindowsScreen : IScreen
         public int Left, Top, Right, Bottom;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MonitorInfo
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MonitorInfoEx
     {
         public uint Size;
         public Rectangle Monitor;
         public Rectangle Work;
         public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string Device;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -288,9 +291,9 @@ public sealed class WindowsScreen : IScreen
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool EnumDisplayMonitors(nint deviceContext, nint clip, MonitorProcedure procedure, nint data);
 
-    [DllImport("user32.dll", ExactSpelling = true)]
+    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);
+    private static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfoEx info);
 
     [DllImport("shcore.dll", ExactSpelling = true)]
     private static extern int GetDpiForMonitor(nint monitor, int type, out uint dpiX, out uint dpiY);

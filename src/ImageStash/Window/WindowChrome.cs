@@ -24,14 +24,16 @@ public sealed class WindowChrome
     private readonly WindowPin pin;
     private readonly FlyoutEdge edge;
     private readonly FlyoutTopmost topmost = new();
+    private readonly Func<IReadOnlyList<Display>>? displays;
     private bool pinned;
     private bool placing;
 
-    public WindowChrome(Avalonia.Controls.Window window, SettingsKeeper settings, WindowPin pin, IQuietWindows quietWindows)
+    public WindowChrome(Avalonia.Controls.Window window, SettingsKeeper settings, WindowPin pin, IQuietWindows quietWindows, Func<IReadOnlyList<Display>>? displays = null)
     {
         this.window = window;
         this.settings = settings;
         this.pin = pin;
+        this.displays = displays;
         edge = new FlyoutEdge(window.BeginResizeDrag);
         // Rounded as Windows 11 rounds its windows, in either state, the flyout's edge following the same corner (F10).
         quietWindows.RoundCorners(window);
@@ -230,5 +232,5 @@ public sealed class WindowChrome
     private Size Frame() => window.FrameSize is { } outer && window.IsVisible ? outer - window.ClientSize : default;
 
     /// <summary>The displays the window is placed on, in physical pixels.</summary>
-    public IReadOnlyList<Display> Displays() => Summon.DisplaysOf(window.Screens);
+    public IReadOnlyList<Display> Displays() => displays?.Invoke() is { Count: > 0 } live ? live : Summon.DisplaysOf(window.Screens);
 }

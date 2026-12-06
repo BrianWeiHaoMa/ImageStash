@@ -224,7 +224,7 @@ public sealed class WindowActivation
 
     /// <summary>The display holding most of the window while it shows, where a paste it cannot make is said (G16); null while it is hidden.</summary>
     private Display? StandsOn() => window.IsVisible
-        ? Summon.StandsOn(chrome.Outer(), Summon.DisplaysOf(window.Screens))
+        ? Summon.StandsOn(chrome.Outer(), chrome.Displays())
         : null;
 
     /// <summary>

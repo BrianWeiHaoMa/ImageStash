@@ -485,11 +485,34 @@ public sealed class NoticeTests
     /// <summary>A clock that moves on by <see cref="Step"/> at every reading.</summary>
     private sealed class ReadingClock : TimeProvider
     {
-        public DateTimeOffset Now { get; set; } = new(2026, 11, 23, 12, 0, 0, TimeSpan.Zero);
+        private DateTimeOffset now = new(2026, 11, 23, 12, 0, 0, TimeSpan.Zero);
+        private long ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public DateTimeOffset Now
+        {
+            get => now;
+            set
+            {
+                if (value > now)
+                {
+                    ticks += (value - now).Ticks;
+                }
+
+                now = value;
+            }
+        }
 
         public TimeSpan Step { get; set; }
 
         public override DateTimeOffset GetUtcNow() => Now += Step;
+
+        public override long GetTimestamp()
+        {
+            Now += Step;
+            return ticks;
+        }
     }
 
     /// <summary><paramref name="count"/> words, each <paramref name="word"/>.</summary>

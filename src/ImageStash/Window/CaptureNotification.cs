@@ -180,14 +180,17 @@ public sealed class CaptureNotification(
         var trim = kind == CaptureKind.Recording;
         var replacements = listing.Replacements;
         var stack = stacks.On(on);
-        var stoodOn = ReferenceEquals(stack, stacks.Tray) ? null : on;
         // The notice's words name the item; its card shows the name in its field instead, so a rename shows there.
         var raised = stack.Raise(NoticeText(item, kind, onClipboard, lengthMs), "Undo", () => Undo(item.Id, stack, replacements),
-            card: (notice, notices) => new CaptureCard(notice, notices, item, words, listing, renaming, quietWindows, heldFileRetry,
-                () => FieldTookFocus?.Invoke(),
-                (shown, inFront, targetBefore) => Open(new CaptureOpening(shown, new CaptureEdit(shown, trim, replacements), inFront) { StoodOn = stoodOn, Replacements = replacements, TargetBefore = targetBefore }),
-                (shown, inFront, targetBefore) => Open(new CaptureOpening(shown, null, inFront) { StoodOn = stoodOn, Replacements = replacements, TargetBefore = targetBefore }),
-                replacements, targets));
+            card: (notice, notices) =>
+            {
+                var current = listing.Items.FirstOrDefault(listed => listed.Id == item.Id) ?? item;
+                return new CaptureCard(notice, notices, current, words, listing, renaming, quietWindows, heldFileRetry,
+                    () => FieldTookFocus?.Invoke(),
+                    (shown, inFront, targetBefore) => Open(new CaptureOpening(shown, new CaptureEdit(shown, trim, replacements), inFront) { StoodOn = stacks.DisplayOf(notices), Replacements = replacements, TargetBefore = targetBefore }),
+                    (shown, inFront, targetBefore) => Open(new CaptureOpening(shown, null, inFront) { StoodOn = stacks.DisplayOf(notices), Replacements = replacements, TargetBefore = targetBefore }),
+                    replacements, targets);
+            });
         shownWords.AddOrUpdate(raised, words);
         _ = words.Measure(item.FilePath);
     }
@@ -265,7 +268,7 @@ public sealed class CaptureNotification(
                 var emptied = await handoff.EmptyClipboardOf(id);
                 if (!emptied.Succeeded)
                 {
-                    stack.Raise(emptied.Failure);
+                    stacks.Live(stack).Raise(emptied.Failure);
                 }
             }
 

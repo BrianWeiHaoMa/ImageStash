@@ -216,8 +216,14 @@ public sealed class GlobalShortcutsTests
         var withoutWhy = string.Join("\n", "Stash clipboard image: Win+Alt+V is unavailable", "Record a clip: Ctrl+Shift+PrtScn is unavailable", "Take a screenshot: Ctrl+PrtScn is unavailable", "Open ImageStash: Ctrl+Alt+Space is unavailable");
         Assert.IsGreaterThan(127, withoutWhy.Length, "the four cut to act and combination do not fit, and the platform would cut the oldest away");
         Assert.IsLessThanOrEqualTo(127, started.Tray.ToolTip!.Length);
-        CollectionAssert.AreEqual(new[] { "Win+Alt+V is unavailable", "Record a clip: Ctrl+Shift+PrtScn is unavailable", "Ctrl+PrtScn is unavailable", "Open ImageStash unavailable" }, started.Tray.ToolTip.Split('\n'),
-            "each unavailable shortcut still named, by its combination as the settings spell it or by its act, whichever is shorter (G33)");
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                "Ctrl+Shift+PrtScn is used by another app, so Record a clip has no shortcut.",
+                "Unavailable: Win+Alt+V, Ctrl+PrtScn, Ctrl+Alt+Space",
+            },
+            started.Tray.ToolTip.Split('\n'),
+            "grouping the remaining shortest shortcuts keeps a full unavailability reason while naming every shortcut (G33)");
         started.Tray.Entries[Record].Chosen();
         Assert.AreEqual(1, started.RecordedFromTray, "the tray still reaches every act");
     }
@@ -231,8 +237,14 @@ public sealed class GlobalShortcutsTests
         var byCombination = string.Join("\n", "Ctrl+Alt+Shift+BrowserFavorites is unavailable", "Couldn't register the record shortcut", "Couldn't register the screenshot shortcut", "Couldn't register the open shortcut");
         Assert.IsGreaterThan(127, byCombination.Length, "the four by their shortest lines do not fit, and the platform would cut the oldest away");
         Assert.IsLessThanOrEqualTo(127, started.Tray.ToolTip!.Length);
-        CollectionAssert.AreEqual(new[] { "Stash clipboard image unavailable", "Record a clip unavailable", "Take a screenshot unavailable", "Open ImageStash unavailable" }, started.Tray.ToolTip.Split('\n'),
-            "each unavailable shortcut still named, by its entry in the menu (G33)");
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                "Open ImageStash: Ctrl+Alt+Shift+BrowserHome is unavailable",
+                "Unavailable: Stash clipboard image, Record a clip, Take a screenshot",
+            },
+            started.Tray.ToolTip.Split('\n'),
+            "grouping the remaining shortest entries keeps one act beside its combination while naming every unavailable shortcut (G33)");
     }
 
     [TestMethod]

@@ -79,6 +79,8 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
 
     // UI thread. True from Record (RecordLive) until the clip is saved or the recording ends.
     private bool recordingLive;
+    private long nextRecordingId;
+    private long? activeRecordingId;
 
     // UI thread. True from WaitForRecord's frame.Show until CloseFrame has closed the frame and bar once.
     private bool frameOpen;
@@ -88,6 +90,16 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
 
     /// <summary>True from Record until the clip is saved into the stash, false while selecting, waiting, or once cancelled (G3, G15).</summary>
     public bool RecordingUnfinished => recordingLive && !cancelled;
+
+    /// <summary>Identity of the currently active unfinished recording, or null when none is active (G3).</summary>
+    public long? ActiveRecordingId => RecordingUnfinished ? activeRecordingId : null;
+
+    /// <summary>Marks the active recording's clip as saved into the stash so post-save clipboard/refresh work no longer counts as unfinished (G3).</summary>
+    public void MarkRecordingSaved()
+    {
+        recordingLive = false;
+        activeRecordingId = null;
+    }
 
     /// <summary>The recording's stage as the tray shows it.</summary>
     public RecordingStage Stage => RecordingWaiting ? RecordingStage.Waiting : RecordingSampling ? RecordingStage.Sampling : RecordingStage.None;
@@ -328,6 +340,7 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
         }
 
         recorder = running;
+        activeRecordingId = ++nextRecordingId;
         recordingLive = true;
         try
         {
@@ -376,6 +389,7 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
         {
             // Whatever ended this, no thread of the recording samples past it; after its end, Cancel does nothing.
             recordingLive = false;
+            activeRecordingId = null;
             running.Cancel();
         }
     }

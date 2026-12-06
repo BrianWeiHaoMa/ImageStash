@@ -295,6 +295,7 @@ public sealed class TrayMenu
         shortcutLines = shortcutLines.Take(ShortcutEntries.Length).ToList();
         int[]? best = null;
         int[]? bestScore = null;
+        var bestGrouped = false;
         var ways = (int)Math.Pow(shortcutForms.Length, shortcutLines.Count);
         for (var way = 0; way < ways; way++)
         {
@@ -306,9 +307,18 @@ public sealed class TrayMenu
             }
 
             var score = ShorteningScore(forms.Select(form => shortcutForms[form]));
-            if (Text().Length <= budget && (bestScore is null || score.AsSpan().SequenceCompareTo(bestScore) > 0))
+            var fitsUngrouped = Text(groupShortcuts: false).Length <= budget;
+            var fits = fitsUngrouped || Text(groupShortcuts: true).Length <= budget;
+            if (!fits)
             {
-                (best, bestScore) = (forms, score);
+                continue;
+            }
+
+            var grouped = !fitsUngrouped;
+            var compare = bestScore is null ? 1 : score.AsSpan().SequenceCompareTo(bestScore);
+            if (compare > 0 || (compare == 0 && bestGrouped && !grouped))
+            {
+                (best, bestScore, bestGrouped) = (forms, score, grouped);
             }
         }
 
@@ -317,7 +327,7 @@ public sealed class TrayMenu
             shortened[shortcutLines[j]] = best?[j] ?? shortcutForms.Length - 1;
         }
 
-        return Text(groupShortcuts: best is null);
+        return Text(groupShortcuts: best is null || bestGrouped);
     }
 
     private (string Text, ShortcutProblem? Shortest, Failure? ShortestFailure) NamedLine(int index, int? formIndex, ShortcutTipForm[] shortcutForms)

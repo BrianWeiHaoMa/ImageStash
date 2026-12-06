@@ -29,7 +29,8 @@ public sealed class NoticeStack
     private readonly Func<bool> mayPlay;
     private readonly bool inWindow;
     private readonly List<Room> rooms = [];
-    private bool held;
+    private bool areaHeld;
+    private bool liveHeld;
     private bool frameAsked;
 
     /// <param name="cardFor">The card a notice is drawn as.</param>
@@ -66,7 +67,7 @@ public sealed class NoticeStack
     /// <summary>The notices changed: a card for each notice raised, and each card whose notice has left begins to leave.</summary>
     public void Show()
     {
-        var now = notices.Clock.GetUtcNow();
+        var now = notices.Clock.GetTimestamp();
         var plays = mayPlay();
         var changed = false;
         var leaving = rooms.Where(room => !room.Leaving && !notices.Shown.Contains(room.Notice)).ToList();
@@ -75,7 +76,9 @@ public sealed class NoticeStack
         foreach (var notice in notices.Shown.Where(notice => rooms.All(room => room.Notice != notice)).ToList())
         {
             var room = new Room(notice, cardFor(notice), inWindow);
-            if (held)
+            room.View.PointerEntered += (_, _) => SetRoomPointer(room, over: true);
+            room.View.PointerExited += (_, _) => SetRoomPointer(room, over: false);
+            if (liveHeld)
             {
                 notices.Hover(notice, over: true);
             }
@@ -93,9 +96,23 @@ public sealed class NoticeStack
             changed = true;
         }
 
+        var exit = plays ? Lasting(LookKeys.CardExit) : TimeSpan.Zero;
         foreach (var room in leaving)
         {
-            changed |= Leave(room, plays ? Lasting(LookKeys.CardExit) : TimeSpan.Zero, now);
+            room.Leaving = true;
+            room.Card.IsHitTestVisible = false;
+            room.View.Background = Brushes.Transparent;
+            room.EnteringSince = null;
+        }
+
+        if (leaving.Count > 0)
+        {
+            changed |= SyncHold();
+        }
+
+        foreach (var room in leaving)
+        {
+            changed |= Leave(room, exit, now);
         }
 
         if (changed)
@@ -116,13 +133,13 @@ public sealed class NoticeStack
             return;
         }
 
-        var now = notices.Clock.GetUtcNow();
+        var now = notices.Clock.GetTimestamp();
         var changed = false;
         foreach (var room in rooms.ToList())
         {
             if (room.EnteringSince is { } entering)
             {
-                var part = Part(now - entering, room.Entrance);
+                var part = Part(notices.Clock.GetElapsedTime(entering, now), room.Entrance);
                 room.View.Opacity = part;
                 if (part >= 1)
                 {
@@ -131,9 +148,9 @@ public sealed class NoticeStack
             }
             else if (room.LeavingSince is { } leaving)
             {
-                var part = Part(now - leaving, room.Exit);
+                var part = Part(notices.Clock.GetElapsedTime(leaving, now), room.Exit);
                 room.View.Opacity = room.OpacityAtLeaving * (1 - part);
-                if (inWindow && !held && room.HeightAtLeaving > 0)
+                if (inWindow && !liveHeld && room.HeightAtLeaving > 0)
                 {
                     room.View.Height = room.HeightAtLeaving * (1 - part);
                 }
@@ -183,33 +200,77 @@ public sealed class NoticeStack
     /// </summary>
     public void Held(bool over)
     {
-        if (held == over)
+        if (areaHeld == over)
         {
             return;
         }
 
-        held = over;
-        foreach (var notice in notices.Shown.ToList())
+        areaHeld = over;
+        if (!over)
         {
-            notices.Hover(notice, over);
+            foreach (var room in rooms)
+            {
+                room.PointerOver = false;
+            }
         }
 
-        if (!over && GiveUpKeptRooms())
+        if (SyncHold())
         {
             RoomChanged?.Invoke();
         }
+    }
+
+    private void SetRoomPointer(Room room, bool over)
+    {
+        if (room.PointerOver == over)
+        {
+            return;
+        }
+
+        room.PointerOver = over;
+        if (SyncHold())
+        {
+            RoomChanged?.Invoke();
+        }
+    }
+
+    private bool ShouldHold()
+    {
+        if (!areaHeld)
+        {
+            return false;
+        }
+
+        // Ignore leaving cards when per-room pointer tracking is active so a dismissed card's transparent placeholder
+        // never keeps another live card's Undo clock frozen under a stationary pointer (G16).
+        return rooms.Any(room => room.PointerOver)
+            ? rooms.Any(room => !room.Leaving && room.PointerOver)
+            : rooms.Any(room => !room.Leaving);
+    }
+
+    private bool SyncHold()
+    {
+        var next = ShouldHold();
+        if (liveHeld == next)
+        {
+            return false;
+        }
+
+        liveHeld = next;
+        foreach (var notice in notices.Shown.ToList())
+        {
+            notices.Hover(notice, next);
+        }
+
+        return !next && GiveUpKeptRooms();
     }
 
     /// <summary>
     /// The card begins to leave: dead at once, its ground taking a click where it lies, so the click acts on nothing
     /// beneath; it fades out over <paramref name="exit"/>, or gives up its room now when that is none.
     /// </summary>
-    private bool Leave(Room room, TimeSpan exit, DateTimeOffset now)
+    private bool Leave(Room room, TimeSpan exit, long now)
     {
-        room.Leaving = true;
-        room.Card.IsHitTestVisible = false;
-        room.View.Background = Brushes.Transparent;
-        room.EnteringSince = null;
         if (exit <= TimeSpan.Zero)
         {
             return Faded(room);
@@ -228,8 +289,9 @@ public sealed class NoticeStack
     private bool Faded(Room room)
     {
         room.LeavingSince = null;
+        room.FadedOut = true;
         room.View.Opacity = 0;
-        if (held && rooms.Any(other => !other.Leaving))
+        if (liveHeld && rooms.Any(other => !other.Leaving))
         {
             return false;
         }
@@ -238,14 +300,19 @@ public sealed class NoticeStack
         View.Children.Remove(room.View);
         GiveUpKeptRooms();
         // With no card left the window closes, and no pointer is on a window that has gone: no hold outlives it.
-        held &= rooms.Count > 0;
+        if (rooms.Count == 0)
+        {
+            areaHeld = false;
+            liveHeld = false;
+        }
+
         return true;
     }
 
     /// <summary>Gives up the room of each card that has faded out; whether any did.</summary>
     private bool GiveUpKeptRooms()
     {
-        var kept = rooms.Where(room => room.Leaving && room.LeavingSince is null).ToList();
+        var kept = rooms.Where(room => room.FadedOut).ToList();
         foreach (var room in kept)
         {
             rooms.Remove(room);
@@ -299,11 +366,15 @@ public sealed class NoticeStack
 
         public bool Leaving { get; set; }
 
-        public DateTimeOffset? EnteringSince { get; set; }
+        public bool FadedOut { get; set; }
+
+        public bool PointerOver { get; set; }
+
+        public long? EnteringSince { get; set; }
 
         public TimeSpan Entrance { get; set; }
 
-        public DateTimeOffset? LeavingSince { get; set; }
+        public long? LeavingSince { get; set; }
 
         public TimeSpan Exit { get; set; }
 

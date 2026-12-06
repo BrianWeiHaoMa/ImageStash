@@ -60,7 +60,7 @@ internal sealed class TagRenameBox : TextBox
                     {
                         SelectedText = Regex.Replace(words, @"\s+", " ");
                     }
-                });
+                }, offerPastedName: false);
             }
         }
         else

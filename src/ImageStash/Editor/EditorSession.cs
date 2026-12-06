@@ -41,6 +41,8 @@ public sealed partial class EditorSession : IDisposable
     private Task<EditResult>? saving;
     private bool closed;
     private LayerList layers;
+    private long dirtyGeneration;
+    private bool wasDirty;
 
     // The original's hash as the session decoded and shows it, which every read of the item since (an estimate's, a
     // Save's) is compared against before a Save renders (G21).
@@ -417,9 +419,22 @@ public sealed partial class EditorSession : IDisposable
     }
 
     /// <summary>Advances when Undo or Redo restores a snapshot.</summary>
+    /// <summary>Monotonically incremented each time this session transitions from clean to dirty (G3).</summary>
+    public long DirtyGeneration => dirtyGeneration;
+
     internal int HistoryRevision { get; private set; }
 
-    internal void RaiseChanged() => Changed?.Invoke();
+    internal void RaiseChanged()
+    {
+        var dirty = WouldLoseChanges;
+        if (dirty && !wasDirty)
+        {
+            dirtyGeneration++;
+        }
+
+        wasDirty = dirty;
+        Changed?.Invoke();
+    }
 
     /// <summary>Shows <paramref name="layers"/> while a drag runs, as no step of its own.</summary>
     internal void Show(LayerList layers, int? selected)
