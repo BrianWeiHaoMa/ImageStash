@@ -29,7 +29,9 @@ internal static class OpenWithBegin
 
         while (true)
         {
-            var row = await thread.Run(() => OpenWithCopies.ReadRow(store, item.Id, gone, Action));
+            var row = await thread.RunOrClosed(
+                () => OpenWithCopies.ReadRow(store, item.Id, gone, Action),
+                () => Failure.Refusal(Action, gone, StoreThread.ClosedReason));
             if (!row.Succeeded)
             {
                 return row.Failure;
@@ -60,7 +62,9 @@ internal static class OpenWithBegin
             // the summon's listing and a handoff's confirmation run between them (G1, G35).
             var made = await HeldFileRetry.RunSpaced(
                 store.RetryDuration,
-                () => thread.Run(() => MakeCopy(store, root, item.Id, gone, session)),
+                () => thread.RunOrClosed(
+                    () => MakeCopy(store, root, item.Id, gone, session),
+                    () => Failure.Refusal(Action, gone, StoreThread.ClosedReason)),
                 attempt => attempt.Failure?.Reason == HeldFileRetry.HeldReason);
             if (!made.Succeeded)
             {
@@ -79,7 +83,13 @@ internal static class OpenWithBegin
             Outcome<bool> recorded;
             using (replaced)
             {
-                recorded = await thread.Run(() => Record(store, root, item.Id, gone, session, missing, replaced, copy, read));
+                recorded = await thread.RunOrClosed(
+                    () => Record(store, root, item.Id, gone, session, missing, replaced, copy, read),
+                    () =>
+                    {
+                        OpenWithRoot.DeleteUnrecorded(store, root, copy.Record.Folder);
+                        return Failure.Refusal(Action, gone, StoreThread.ClosedReason);
+                    });
             }
 
             if (!recorded.Succeeded)

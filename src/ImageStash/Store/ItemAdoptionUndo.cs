@@ -35,9 +35,12 @@ internal static class ItemAdoptionUndo
     {
         // From the moment it is asked, as the adoption is marked (G20, G8).
         using var running = store.RunningAdoptions.Begin(id);
+        using var changing = store.InHand.BeginItemChange(id);
         while (true)
         {
-            var ready = await thread.Run(() => Ready(store, id, revision));
+            var ready = await thread.RunOrClosed(
+                () => Ready(store, id, revision),
+                () => Failure.Refusal(Action, id.ToString(), StoreThread.ClosedReason));
             if (!ready.Succeeded)
             {
                 return ready.Failure;
@@ -56,12 +59,24 @@ internal static class ItemAdoptionUndo
                 return render.Failure;
             }
 
-            var committed = await thread.Run(() => Commit(store, undo, render?.Value));
+            var committed = await thread.RunOrClosed(
+                () => Commit(store, undo, render?.Value),
+                () => Failure.Refusal(Action, undo.Row.Subject, StoreThread.ClosedReason));
             if (committed.Value is { } started)
             {
                 var undone = await LiveFileSteps.Run(
                     thread, store, started.Item, started.Steps, started.Commits, Action, AdoptionSteps.IsUndo,
-                    steps => RunSteps(store, steps, Action, started.Subject, retryHeld: false),
+                    steps =>
+                    {
+                        var before = store.FileSteps;
+                        var refused = RunSteps(store, steps, Action, started.Subject, retryHeld: false);
+                        if (store.FileSteps > before)
+                        {
+                            store.InHand.RecordItemChanged(id, store.Commits, store.FileSteps);
+                        }
+
+                        return refused;
+                    },
                     steps => Completed(store, started.Item.Id, steps, Action));
                 return undone.Succeeded ? Outcome<StashItem?>.Of(undone.Value) : Outcome<StashItem?>.FailAfterCommit(undone.Failure, undone.Value);
             }
@@ -83,6 +98,8 @@ internal static class ItemAdoptionUndo
     /// <summary>Finishes the row's pending Undo before another change of it, or refuses that change by name with why; never undoes it.</summary>
     public static Failure? FinishPending(StoreContext store, StoredFiles files, string name, string action)
     {
+        using var changing = store.InHand.BeginItemChange(files.Id);
+        var stepsBefore = store.FileSteps;
         var subject = ItemQueries.Named(name, files.FinishedFile);
         var read = Row.Read(store, action, files.Id);
         if (!read.Succeeded)
@@ -91,6 +108,11 @@ internal static class ItemAdoptionUndo
         }
 
         var failure = read.Value is { } row ? Finish(store, row, action).Failure : null;
+        if (store.FileSteps > stepsBefore)
+        {
+            store.InHand.RecordItemChanged(files.Id, store.Commits, store.FileSteps);
+        }
+
         return failure is null ? null : new Failure(action, subject, $"its earlier undo of an adoption cannot finish yet: {failure.Reason}");
     }
 
@@ -238,6 +260,7 @@ internal static class ItemAdoptionUndo
             return committed.Failure;
         }
 
+        store.InHand.RecordItemChanged(row.Files.Id, store.Commits);
         var steps = committed.Value!;
         var landing = PendingStep.Restoring(steps)!;
         var asCommitted = row.Item! with { FileName = landing.To, FilePath = store.Folder.InRoot(landing.To), Facts = landing.Facts!, RenderedRevision = row.LayerRevision + 1, Edited = render is not null };
@@ -378,8 +401,16 @@ internal static class ItemAdoptionUndo
 
     private static Outcome Recycled(Outcome<RecycledFile> recycled) => recycled.Succeeded ? Outcome.Done : recycled.Failure;
 
-    private static Failure? Completed(StoreContext store, long id, IReadOnlyList<PendingStep> steps, string action) =>
-        store.Change(action, () => Complete(store, id, steps)).Failure;
+    private static Failure? Completed(StoreContext store, long id, IReadOnlyList<PendingStep> steps, string action)
+    {
+        var completed = store.Change(action, () => Complete(store, id, steps));
+        if (completed.Succeeded)
+        {
+            store.InHand.RecordItemChanged(id, store.Commits);
+        }
+
+        return completed.Failure;
+    }
 
     /// <summary>The last transaction: the previous picture's names, its original's record and hash, an edited one's render facts; the record cleared.</summary>
     private static void Complete(StoreContext store, long id, IReadOnlyList<PendingStep> steps)

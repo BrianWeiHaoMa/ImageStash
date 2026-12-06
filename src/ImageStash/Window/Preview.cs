@@ -490,11 +490,26 @@ public sealed class Preview : Border
 
         var read = ++reads;
         var found = await store.ItemWithTagCounts(item.Id);
+        if (read != reads || !ReferenceEquals(listing.Store, store))
+        {
+            return;
+        }
+
         var (current, counts) = found.Value;
         var uses = current is null ? null : await store.UseHistory(item.Id);
+        if (read != reads || !ReferenceEquals(listing.Store, store))
+        {
+            return;
+        }
+
         var fileBytes = current is null ? null : await Task.Run(() => PreviewFacts.FileLength(current.FilePath));
+        if (read != reads || !ReferenceEquals(listing.Store, store))
+        {
+            return;
+        }
+
         var layers = current is null ? null : await PreviewFacts.EditedLayers(store, current);
-        if (read != reads)
+        if (read != reads || !ReferenceEquals(listing.Store, store))
         {
             return;
         }

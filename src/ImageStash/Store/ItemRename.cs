@@ -55,12 +55,14 @@ internal static class ItemRename
             return Recorded(store, item);
         }
 
+        using var changing = store.InHand.BeginItemChange(item.Id);
         var committed = store.Change(Action, () => Commit(store, row, name));
         if (!committed.Succeeded)
         {
             return committed.Failure;
         }
 
+        store.InHand.RecordItemChanged(item.Id, store.Commits);
         var (steps, finishedFile) = committed.Value;
         // It keeps the stamp it was handed, older than this commit: its file may not carry the new name yet, so a handoff
         // made while the store cannot be read refuses it rather than trust its path.
@@ -76,6 +78,11 @@ internal static class ItemRename
         }
 
         var cleared = steps.Count == 0 ? Outcome.Done : store.Change(Action, () => store.Execute("UPDATE items SET pending_steps = NULL WHERE id = $id", ("$id", item.Id)));
+        if (steps.Count > 0 && cleared.Succeeded)
+        {
+            store.InHand.RecordItemChanged(item.Id, store.Commits);
+        }
+
         return ItemQueries.AfterCommit(store, asCommitted, cleared.Failure);
     }
 
@@ -115,16 +122,29 @@ internal static class ItemRename
             return null;
         }
 
+        using var changing = store.InHand.BeginItemChange(row.Id);
+        var stepsBefore = store.FileSteps;
         foreach (var step in row.Steps.Where(step => step.IsRename && !step.IsDone(store.Folder)))
         {
             var finished = Move(store, step.FromPath(store.Folder), step.ToPath(store.Folder), action);
             if (!finished.Succeeded)
             {
+                if (store.FileSteps > stepsBefore)
+                {
+                    store.InHand.RecordItemChanged(row.Id, store.Commits, store.FileSteps);
+                }
+
                 return new Failure(action, Subject(name, row.FinishedFile), $"its earlier rename cannot finish yet: {finished.Failure.Reason}");
             }
         }
 
-        return store.Change(action, () => store.Execute("UPDATE items SET pending_steps = NULL WHERE id = $id", ("$id", row.Id))).Failure;
+        var cleared = store.Change(action, () => store.Execute("UPDATE items SET pending_steps = NULL WHERE id = $id", ("$id", row.Id)));
+        if (cleared.Succeeded || store.FileSteps > stepsBefore)
+        {
+            store.InHand.RecordItemChanged(row.Id, store.Commits, store.FileSteps);
+        }
+
+        return cleared.Failure;
     }
 
     /// <summary>

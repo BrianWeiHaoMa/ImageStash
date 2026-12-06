@@ -134,10 +134,27 @@ public static class HeldFileRetry
             }
             catch (SqliteException e)
             {
-                var held = IsStoreHeld(e, storePath, opening);
-                if (!held || clock.Elapsed >= duration)
+                if (opening && e.SqliteErrorCode == SqliteReadOnly)
                 {
-                    return new Failure(action, Path.GetFileName(storePath), held ? HeldReason : StoreReasonFor(e));
+                    var probe = ProbeWritable(storePath);
+                    if (probe == WriteProbe.Writable && clock.Elapsed < duration)
+                    {
+                        continue;
+                    }
+
+                    var readOnlyHeld = probe == WriteProbe.Held;
+                    if (!readOnlyHeld || clock.Elapsed >= duration)
+                    {
+                        return new Failure(action, Path.GetFileName(storePath), readOnlyHeld ? HeldReason : StoreReasonFor(e));
+                    }
+                }
+                else
+                {
+                    var held = IsStoreHeld(e, storePath, opening);
+                    if (!held || clock.Elapsed >= duration)
+                    {
+                        return new Failure(action, Path.GetFileName(storePath), held ? HeldReason : StoreReasonFor(e));
+                    }
                 }
             }
 
@@ -158,7 +175,7 @@ public static class HeldFileRetry
 
     private const int SqliteBusy = 5;
     private const int SqliteLocked = 6;
-    private const int SqliteReadOnly = 8;
+    internal const int SqliteReadOnly = 8;
     private const int SqliteIoError = 10;
     private const int SqliteCorrupt = 11;
     private const int SqliteFull = 13;
@@ -174,6 +191,32 @@ public static class HeldFileRetry
         SqliteCantOpen or SqliteIoError => (opening && OpenElsewhere(storePath)) || OpenElsewhere(storePath + "-journal"),
         _ => false,
     };
+
+    private enum WriteProbe
+    {
+        Writable,
+        Held,
+        Refused,
+    }
+
+    // Distinguishes a file whose permissions/attributes deny writes (even if a compatible reader holds FileShare.ReadWrite)
+    // from another program holding it without write sharing, and from a brief hold that already released.
+    private static WriteProbe ProbeWritable(string path)
+    {
+        try
+        {
+            using var probe = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+            return WriteProbe.Writable;
+        }
+        catch (IOException io) when ((io.HResult & 0xFFFF) is ErrorSharingViolation or ErrorLockViolation)
+        {
+            return WriteProbe.Held;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return WriteProbe.Refused;
+        }
+    }
 
     /// <summary>The words for a file failure that is not a held file.</summary>
     public static string ReasonFor(Exception e) => e switch

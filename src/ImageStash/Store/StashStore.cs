@@ -174,7 +174,10 @@ public sealed class StashStore : IDisposable
     public Task<Outcome<ItemForEdit?>> ForEdit(long id) =>
         store.MoveRefusal("Read an item", StashFolder.StoreFileName) is { } moving
             ? Task.FromResult<Outcome<ItemForEdit?>>(moving)
-            : OnceAdoptionsHaveRun([id], () => ItemQueries.ForEdit(store, id));
+            : OnceAdoptionsHaveRun(
+                [id],
+                () => ItemQueries.ForEdit(store, id),
+                () => Failure.Refusal("Read an item", StashFolder.StoreFileName, StoreThread.ClosedReason));
 
     /// <summary>
     /// The items a caller holds, confirmed by identity in one read, before they are handed over (G8): each as the stash
@@ -184,9 +187,12 @@ public sealed class StashStore : IDisposable
     /// as <see cref="ForEdit"/> is, so it never hands over a file a waiting change is about to move.
     /// </summary>
     public Task<Confirmation> Confirm(IReadOnlyList<StashItem> items, string action) =>
-        store.MoveStage != MoveStage.None || store.ImportSpent
-            ? Task.FromResult(ItemQueries.Confirm(store, action, items))
-            : OnceAdoptionsHaveRun([.. items.Select(item => item.Id)], () => ItemQueries.Confirm(store, action, items));
+        store.MoveRefusal(action, "") is { } moving
+            ? Task.FromResult(ItemQueries.RefuseConfirm(store, action, items, moving.Reason))
+            : OnceAdoptionsHaveRun(
+                [.. items.Select(item => item.Id)],
+                () => ItemQueries.Confirm(store, action, items),
+                () => ItemQueries.RefuseConfirm(store, action, items, StoreThread.ClosedReason));
 
     /// <summary>
     /// Holds the file names of items a drag-out carries, as it starts and without waiting on the store's thread, until
@@ -315,21 +321,15 @@ public sealed class StashStore : IDisposable
     /// <summary>Reverses the changed facts of the issuing store's result in one transaction.</summary>
     internal Task<ItemFactResult> UndoItemFacts(ItemFactResult result)
     {
-        const string closed = "the stash is closed";
         if (!result.IssuedBy(store))
         {
             return Task.FromResult(result.RefuseUndo("the change belongs to another stash"));
         }
 
-        try
-        {
-            // Closing can begin before this call is queued or while it waits for the store's thread.
-            return thread.Run(() => Volatile.Read(ref disposed) != 0 ? result.RefuseUndo(closed) : ReverseItemFacts(result));
-        }
-        catch (InvalidOperationException) when (Volatile.Read(ref disposed) != 0)
-        {
-            return Task.FromResult(result.RefuseUndo(closed));
-        }
+        // Closing can begin before this call is queued or while it waits for the store's thread.
+        return thread.RunOrClosed(
+            () => Volatile.Read(ref disposed) != 0 ? result.RefuseUndo(StoreThread.ClosedReason) : ReverseItemFacts(result),
+            () => result.RefuseUndo(StoreThread.ClosedReason));
     }
 
     private ItemFactResult ReverseItemFacts(ItemFactResult result)
@@ -462,7 +462,10 @@ public sealed class StashStore : IDisposable
     public Task<Outcome> ExpireAdoption(long id, long revision) => thread.Run(() => AdoptionUndo.Expire(store, id, revision));
 
     /// <summary>Every item's Open with… session with its copy's path, and, to the first call after the open, the adoptions the start made.</summary>
-    public Task<Outcome<OpenWithSessions>> OpenWithSessions() => thread.Read(() => OpenWithCopies.Sessions(store));
+    public Task<Outcome<OpenWithSessions>> OpenWithSessions() =>
+        thread.ReadOrClosed(
+            () => OpenWithCopies.Sessions(store),
+            () => Failure.Refusal(OpenWithCopies.ListAction, StashFolder.StoreFileName, StoreThread.ClosedReason));
 
     /// <summary>
     /// Moves the stash to <paramref name="destination"/>, an empty folder (G30, State: Move), and answers its full path:
@@ -482,7 +485,10 @@ public sealed class StashStore : IDisposable
 
         try
         {
-            return await OnceAdoptionsHaveRun(null, () => StashMove.Move(store, keeper, destination, progress));
+            return await OnceAdoptionsHaveRun(
+                null,
+                () => StashMove.Move(store, keeper, destination, progress),
+                () => Failure.Refusal(StashMove.Action, MoveFolders.Subject(destination), StoreThread.ClosedReason));
         }
         finally
         {
@@ -506,7 +512,10 @@ public sealed class StashStore : IDisposable
 
         try
         {
-            return await OnceAdoptionsHaveRun(null, () => StashExport.Export(store, keeper, archivePath, progress));
+            return await OnceAdoptionsHaveRun(
+                null,
+                () => StashExport.Export(store, keeper, archivePath, progress),
+                () => Failure.Refusal(StashExport.Action, StashArchive.Subject(archivePath), StoreThread.ClosedReason));
         }
         finally
         {
@@ -531,7 +540,10 @@ public sealed class StashStore : IDisposable
 
         try
         {
-            return await OnceAdoptionsHaveRun(null, () => StashImport.Import(store, keeper, archivePath, progress));
+            return await OnceAdoptionsHaveRun(
+                null,
+                () => StashImport.Import(store, keeper, archivePath, progress),
+                () => Failure.Refusal(StashImport.Action, StashArchive.Subject(archivePath), StoreThread.ClosedReason));
         }
         finally
         {
@@ -553,11 +565,13 @@ public sealed class StashStore : IDisposable
     // A call whose caller opens or hands out the files it answers, or that moves them all: queued as a change, and asked
     // again once the Open with… adoptions and Undos of these items (null: of any item) running when it came up have ended
     // (RunningAdoptions), since other calls run between their own (G20, G8, State: Move).
-    private async Task<T> OnceAdoptionsHaveRun<T>(IReadOnlyList<long>? ids, Func<T> read)
+    private async Task<T> OnceAdoptionsHaveRun<T>(IReadOnlyList<long>? ids, Func<T> read, Func<T> whenClosed)
     {
         while (true)
         {
-            var (running, answer) = await thread.Run(() => (ids is null ? store.RunningAdoptions.OfAny() : store.RunningAdoptions.Of(ids)) is { } changes ? (changes, default(T)) : (null, read()));
+            var (running, answer) = await thread.RunOrClosed(
+                () => (ids is null ? store.RunningAdoptions.OfAny() : store.RunningAdoptions.Of(ids)) is { } changes ? (changes, default(T)) : (null, read()),
+                () => ((Task?)null, whenClosed()));
             if (running is null)
             {
                 return answer!;
@@ -579,8 +593,8 @@ public sealed class StashStore : IDisposable
             return;
         }
 
-        thread.Run(() => { store.Connection.Dispose(); return true; });
-        thread.Dispose();
+        // Seal admission before draining and dispose SQLite on StoreThread strictly last so no queued step runs on a closed connection.
+        thread.Dispose(store.Connection.Dispose);
     }
 
     private enum WholeStash

@@ -37,8 +37,15 @@ internal static class ItemSaveRecovery
             return null;
         }
 
+        using var changing = store.InHand.BeginItemChange(files.Id);
+        var (commitsBefore, stepsBefore) = (store.Commits, store.FileSteps);
         var save = IsSave(row);
         var failure = save ? FinishSave(store, row, action).Failure : FinishRevert(store, row, action);
+        if (failure is null || store.Commits > commitsBefore || store.FileSteps > stepsBefore)
+        {
+            store.InHand.RecordItemChanged(files.Id, store.Commits, store.FileSteps);
+        }
+
         return failure is null
             ? null
             : new Failure(action, ItemQueries.Named(name, files.FinishedFile), $"its earlier {(save ? "save" : "revert to the original")} cannot finish yet: {failure.Reason}");

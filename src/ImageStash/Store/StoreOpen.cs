@@ -217,7 +217,19 @@ internal static class StoreOpen
     // failures of the files whose sizes could not be read again.
     private static Outcome<IReadOnlyList<Failure>> ConnectAndMigrate(StoreContext store)
     {
-        var connected = HeldFileRetry.OpenStore(Action, store.Folder.StoreFile, store.RetryDuration, () => { store.Connection.Open(); return true; });
+        var connected = HeldFileRetry.OpenStore(Action, store.Folder.StoreFile, store.RetryDuration, () =>
+        {
+            store.Connection.Open();
+            // SQLite's Windows VFS silently falls back to read-only when another program holds the file with
+            // FileShare.Read (E3); close and signal SQLITE_READONLY so HeldFileRetry retries until writable.
+            if (SQLitePCL.raw.sqlite3_db_readonly(store.Connection.Handle, "main") != 0)
+            {
+                store.Connection.Close();
+                throw new SqliteException("The database opened read-only.", HeldFileRetry.SqliteReadOnly);
+            }
+
+            return true;
+        });
         if (!connected.Succeeded)
         {
             return connected.Failure;

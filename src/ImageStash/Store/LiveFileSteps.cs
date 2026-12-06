@@ -31,11 +31,16 @@ internal static class LiveFileSteps
         Func<IReadOnlyList<PendingStep>, Failure?> runSteps,
         Func<IReadOnlyList<PendingStep>, Failure?> complete)
     {
+        var subject = ItemQueries.Named(asCommitted.Name, asCommitted.FileName);
         var attempted = await HeldFileRetry.RunSpaced(
             store.RetryDuration,
-            () => thread.Run(() => Attempt(store, asCommitted.Id, steps, commits, action, owns, runSteps, complete)),
+            () => thread.RunOrClosed(
+                () => Attempt(store, asCommitted.Id, steps, commits, action, owns, runSteps, complete),
+                () => new Attempted(Failure.Refusal(action, subject, StoreThread.ClosedReason), Held: false)),
             attempt => attempt.Held);
-        return await thread.Run(() => ItemQueries.AfterCommit(store, asCommitted, attempted.Failure));
+        return await thread.RunOrClosed(
+            () => ItemQueries.AfterCommit(store, asCommitted, attempted.Failure),
+            () => Outcome<StashItem>.FailAfterCommit(attempted.Failure ?? Failure.Refusal(action, subject, StoreThread.ClosedReason), asCommitted));
     }
 
     private static Attempted Attempt(

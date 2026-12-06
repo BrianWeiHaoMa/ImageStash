@@ -49,9 +49,12 @@ internal static class ItemAdoption
         // From the moment it is asked, so Edit's read and a handoff's confirmation of the item, which other calls between
         // its own would otherwise let through, answer once it has run (G20, G8).
         using var running = store.RunningAdoptions.Begin(id);
+        using var changing = store.InHand.BeginItemChange(id);
         while (true)
         {
-            var awaiting = await thread.Run(() => AwaitingRewrite(store, id, gone));
+            var awaiting = await thread.RunOrClosed(
+                () => AwaitingRewrite(store, id, gone),
+                () => Failure.Refusal(Action, gone, StoreThread.ClosedReason));
             if (awaiting.Failure is { } refused)
             {
                 return refused;
@@ -72,12 +75,24 @@ internal static class ItemAdoption
 
             // Read off the store's thread, as a classification reads it, so a long decode keeps no listing waiting (G1).
             var read = await Task.Run(() => store.Reader(work, take.Session.File, store.RetryDuration));
-            var committed = await thread.Run(() => Commit(store, id, gone, take, work, read));
+            var committed = await thread.RunOrClosed(
+                () => Commit(store, id, gone, take, work, read),
+                () => Failure.Refusal(Action, gone, StoreThread.ClosedReason));
             if (committed.Value is { } started)
             {
                 return await LiveFileSteps.Run(
                     thread, store, started.Item, started.Steps, started.Commits, Action, AdoptionSteps.IsAdoption,
-                    steps => RunSteps(store, steps, Action, started.Subject, retryHeld: false),
+                    steps =>
+                    {
+                        var before = store.FileSteps;
+                        var refused = RunSteps(store, steps, Action, started.Subject, retryHeld: false);
+                        if (store.FileSteps > before)
+                        {
+                            store.InHand.RecordItemChanged(id, store.Commits, store.FileSteps);
+                        }
+
+                        return refused;
+                    },
                     steps => Completed(store, started.Item.Id, steps, Action));
             }
 
@@ -99,8 +114,15 @@ internal static class ItemAdoption
     /// </summary>
     public static Failure? FinishPending(StoreContext store, StoredFiles files, string name, string action)
     {
+        using var changing = store.InHand.BeginItemChange(files.Id);
+        var stepsBefore = store.FileSteps;
         var subject = ItemQueries.Named(name, files.FinishedFile);
         var failure = Finish(store, files.Id, files.Steps, action, subject);
+        if (store.FileSteps > stepsBefore)
+        {
+            store.InHand.RecordItemChanged(files.Id, store.Commits, store.FileSteps);
+        }
+
         return failure is null ? null : new Failure(action, subject, $"its earlier adoption cannot finish yet: {failure.Reason}");
     }
 
@@ -225,6 +247,7 @@ internal static class ItemAdoption
             return committed.Failure;
         }
 
+        store.InHand.RecordItemChanged(id, store.Commits);
         var place = committed.Value![^1];
         var asCommitted = row.Item! with { FileName = place.To, FilePath = store.Folder.InRoot(place.To), Facts = facts, RenderedRevision = row.LayerRevision + 1, Edited = false };
         return Outcome<Started?>.Of(new Started(asCommitted, committed.Value, row.Subject, store.Commits));
@@ -330,8 +353,16 @@ internal static class ItemAdoption
         return null;
     }
 
-    private static Failure? Completed(StoreContext store, long id, IReadOnlyList<PendingStep> steps, string action) =>
-        store.Change(action, () => Complete(store, id, steps.First(step => step.Step == PendingStep.PlaceAdopted))).Failure;
+    private static Failure? Completed(StoreContext store, long id, IReadOnlyList<PendingStep> steps, string action)
+    {
+        var completed = store.Change(action, () => Complete(store, id, steps.First(step => step.Step == PendingStep.PlaceAdopted)));
+        if (completed.Succeeded)
+        {
+            store.InHand.RecordItemChanged(id, store.Commits);
+        }
+
+        return completed.Failure;
+    }
 
     /// <summary>
     /// Runs one step on disk, a held file retried when <paramref name="retryHeld"/> before its failure is named (G35, E3): the

@@ -40,7 +40,7 @@ public sealed class Renaming(Listing listing, Notices notices, Handoff handoff)
         try
         {
             SetBusy($"Renaming {Notices.Describe([item])}…");
-            var renamed = await store.Rename(item, name);
+            var renamed = await handoff.DuringItemMutation(item.Id, () => store.Rename(item, name));
             // A failure after the commit has changed the name too; the listing shows it with its file where it is.
             await listing.Refresh();
             if (!renamed.Succeeded)

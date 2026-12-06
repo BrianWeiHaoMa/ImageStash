@@ -297,9 +297,9 @@ internal static class ItemQueries
     {
         // Not as handed in either: once a Move copies, the files are about to be another folder's (State: Move); once an
         // import has spent the store, they are the replaced folder's (State: Import stash…).
-        if (store.MoveStage != MoveStage.None || store.ImportSpent)
+        if (store.MoveRefusal(action, "") is { } moving)
         {
-            return new Confirmation([.. items.Select(item => Outcome<StashItem>.Fail(store.MoveRefusal(action, Named(item.Name, item.FileName))!))], store.InHand.Hold([]));
+            return RefuseConfirm(store, action, items, moving.Reason);
         }
 
         var firsts = items.DistinctBy(item => item.Id).ToList();
@@ -328,6 +328,10 @@ internal static class ItemQueries
         var held = store.InHand.Hold(confirmed.Values.Where(answer => answer.Succeeded).Select(answer => answer.Value!));
         return new Confirmation(items.Select(item => confirmed[item.Id]).ToList(), held);
     }
+
+    /// <summary>Refuses every item in a confirmation with <paramref name="reason"/> without touching SQLite or holding names.</summary>
+    public static Confirmation RefuseConfirm(StoreContext store, string action, IReadOnlyList<StashItem> items, string reason) =>
+        new([.. items.Select(item => Outcome<StashItem>.Fail(Failure.Refusal(action, Named(item.Name, item.FileName), reason)))], store.InHand.Hold([]));
 
     /// <summary>Why an action on an item failed while the store could not be read, as <paramref name="unread"/> says it (G35).</summary>
     public static string Unreadable(Failure unread) => $"the stash could not be read ({unread.Subject}: {unread.Reason})";

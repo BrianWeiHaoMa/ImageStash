@@ -145,6 +145,87 @@ public sealed class NamesInHandTests
         Assert.AreEqual("Can't drag out: cat changed in the stash since it was shown.", refused.Failure?.Sentence);
     }
 
+    [TestMethod]
+    public async Task HoldWhileDraggedRefusesStaleSnapshotsAfterSameItemRenameDeleteRemoveSaveRevertAndAdoption()
+    {
+        using var stash = new TestStash();
+        var store = await stash.OpenCleanly();
+
+        // 1. Rename
+        var renamedItem = await stash.ImportFixture("cat", "still.png");
+        Assert.IsTrue((await store.Rename(renamedItem, "dog")).Succeeded);
+        AssertRefused(store, renamedItem, "after Rename");
+
+        // 2. Delete
+        var deletedItem = await stash.ImportFixture("bird", "transparent.png");
+        Assert.IsTrue((await store.Delete([deletedItem.Id])).Single().Succeeded);
+        AssertRefused(store, deletedItem, "after Delete");
+
+        // 3. BatchRemoval (Remove)
+        var removedItem = await stash.ImportFixture("owl", "still.webp");
+        Assert.IsTrue((await store.Remove([removedItem.Id])).Single().Succeeded);
+        AssertRefused(store, removedItem, "after BatchRemoval");
+
+        // 4. First Save, Second Save, and Revert
+        var fish = await stash.ImportFixture("fish", "transparent.webp");
+        var firstSaved = await stash.SaveEdit(fish, EditedItems.Arrow);
+        Assert.IsTrue(firstSaved.Succeeded, firstSaved.Failure?.Sentence);
+        AssertRefused(store, fish, "after first Save");
+
+        var shownAfterFirst = (await store.Item(fish.Id)).Value!;
+        var secondSaved = await stash.SaveEdit(shownAfterFirst, EditedItems.BlackBoxAndBox);
+        Assert.IsTrue(secondSaved.Succeeded, secondSaved.Failure?.Sentence);
+        AssertRefused(store, shownAfterFirst, "after second Save");
+
+        var shownAfterSecond = (await store.Item(fish.Id)).Value!;
+        var reverted = await store.Save(shownAfterSecond, ImageStash.Layers.LayerList.Empty, null);
+        Assert.IsTrue(reverted.Succeeded, reverted.Failure?.Sentence);
+        AssertRefused(store, shownAfterSecond, "after Revert");
+
+        // 5. Open-with Adoption and UndoAdoption
+        var frog = await stash.ImportPicture("frog", "frog.png", MediaFixtures.DistinctPng(11, 12, 10));
+        await OpenedWith.AwaitingRewrite(stash, frog, MediaFixtures.DistinctPng(12, 12, 10));
+        var adopted = await store.AdoptRewrite(frog.Id);
+        Assert.IsTrue(adopted.Succeeded, adopted.Failure?.Sentence);
+        AssertRefused(store, frog, "after AdoptRewrite");
+
+        var shownAfterAdopt = (await store.Item(frog.Id)).Value!;
+        var undone = await store.UndoAdoption(frog.Id, adopted.Value!.RenderedRevision);
+        Assert.IsTrue(undone.Succeeded, undone.Failure?.Sentence);
+        AssertRefused(store, shownAfterAdopt, "after UndoAdoption");
+    }
+
+    [TestMethod]
+    public async Task HoldWhileDraggedRefusesWhileASameItemFileChangeIsInFlight()
+    {
+        using var stash = new TestStash { Retry = TimeSpan.FromSeconds(5) };
+        var store = await stash.OpenCleanly();
+        var cat = await stash.ImportFixture("cat", "still.png");
+
+        Task<Outcome<StashItem>> renaming;
+        Outcome<IDisposable> duringFlight;
+        using (TestStash.Hold(cat.FilePath))
+        {
+            renaming = store.Rename(cat, "tiger");
+            await Task.Delay(150);
+            // Even a snapshot read during WaitAnsweringReads is refused while the rename is in flight (G9).
+            var readDuringFlight = (await store.Item(cat.Id)).Value!;
+            duringFlight = store.HoldWhileDragged([readDuringFlight], "Drag out");
+        }
+
+        Assert.IsTrue((await renaming).Succeeded);
+        Assert.IsFalse(duringFlight.Succeeded);
+        Assert.AreEqual(NamesInHand.ChangedSinceShown, duringFlight.Failure?.Reason);
+    }
+
+    private static void AssertRefused(StashStore store, StashItem stale, string because)
+    {
+        var outcome = store.HoldWhileDragged([stale], "Drag out");
+        using var held = outcome.Value;
+        Assert.IsFalse(outcome.Succeeded, $"HoldWhileDragged must refuse stale snapshot {because}");
+        Assert.AreEqual(NamesInHand.ChangedSinceShown, outcome.Failure?.Reason, because);
+    }
+
     // A first Save whose render's place is refused: the item is listed on its original, moved into originals\.
     private static async Task<StashItem> SaveWaitingOnItsRender(TestStash stash, StashItem item)
     {

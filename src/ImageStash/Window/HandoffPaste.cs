@@ -12,6 +12,114 @@ namespace ImageStash.Window;
 /// </summary>
 public sealed partial class Handoff
 {
+    private readonly object activePasteGate = new();
+    private readonly List<(HashSet<long> Ids, TaskCompletionSource Done)> activePastes = [];
+    private readonly Dictionary<long, List<TaskCompletionSource>> activeItemMutations = [];
+
+    /// <summary>
+    /// Runs a same-item store file mutation (<see cref="CaptureNotification"/> Undo, <see cref="Renaming"/>) serialized
+    /// against any active <see cref="Paste"/> on <paramref name="itemId"/> without blocking <c>StoreThread</c> or
+    /// acquiring <c>oneWriteAtATime</c> (G8, G10, G16).
+    /// </summary>
+    internal async Task<T> DuringItemMutation<T>(long itemId, Func<Task<T>> mutation)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        while (true)
+        {
+            Task? paste;
+            lock (activePasteGate)
+            {
+                paste = activePastes.FirstOrDefault(entry => entry.Ids.Contains(itemId)).Done?.Task;
+                if (paste is null)
+                {
+                    if (!activeItemMutations.TryGetValue(itemId, out var list))
+                    {
+                        activeItemMutations[itemId] = list = [];
+                    }
+
+                    list.Add(done);
+                    break;
+                }
+            }
+
+            await paste;
+        }
+
+        try
+        {
+            return await mutation();
+        }
+        finally
+        {
+            lock (activePasteGate)
+            {
+                if (activeItemMutations.TryGetValue(itemId, out var list))
+                {
+                    list.Remove(done);
+                    if (list.Count == 0)
+                    {
+                        activeItemMutations.Remove(itemId);
+                    }
+                }
+            }
+
+            done.TrySetResult();
+        }
+    }
+
+    internal async Task DuringItemMutation(long itemId, Func<Task> mutation) =>
+        await DuringItemMutation(itemId, async () => { await mutation(); return true; });
+
+    private async Task<IDisposable> BeginActivePaste(IReadOnlyList<StashItem> items)
+    {
+        var ids = items.Select(item => item.Id).ToHashSet();
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entry = (ids, done);
+        while (true)
+        {
+            List<Task>? mutations = null;
+            lock (activePasteGate)
+            {
+                foreach (var id in ids)
+                {
+                    if (activeItemMutations.TryGetValue(id, out var list))
+                    {
+                        mutations ??= [];
+                        mutations.AddRange(list.Select(tcs => tcs.Task));
+                    }
+                }
+
+                if (mutations is null)
+                {
+                    activePastes.Add(entry);
+                    return new ActivePasteRelease(this, entry);
+                }
+            }
+
+            await Task.WhenAll(mutations);
+        }
+    }
+
+    private sealed class ActivePasteRelease(Handoff handoff, (HashSet<long> Ids, TaskCompletionSource Done) entry) : IDisposable
+    {
+        private bool released;
+
+        public void Dispose()
+        {
+            lock (handoff.activePasteGate)
+            {
+                if (released)
+                {
+                    return;
+                }
+
+                released = true;
+                handoff.activePastes.Remove(entry);
+            }
+
+            entry.Done.TrySetResult();
+        }
+    }
     /// <summary>
     /// The paste into <paramref name="target"/>. Refused by name, in the flyout, which stays: while the listing holds no
     /// store or a whole-stash act copies, and for the items the store's confirmation refuses (G8, G35). Otherwise the write
@@ -52,6 +160,9 @@ public sealed partial class Handoff
                 return Named(refused);
             }
 
+            // Serialize against same-item CaptureNotification.Undo and Renaming off StoreThread so ActivateAndPaste
+            // never pastes a deleted or moved file path (G8, G10, G16).
+            using var activePaste = await BeginActivePaste(items);
             SetBusy($"Copying {Subject(items)} to the clipboard…");
             // Held through the keystroke: the target reads the files once it pastes.
             using var confirmed = await listing.Store!.Confirm(items, Action);

@@ -258,6 +258,115 @@ public sealed class StoreThreadTests
         Assert.AreEqual("done", await retrying);
     }
 
+    [TestMethod]
+    public async Task DisposingStashStoreSealsAdmissionBeforeDisposingSqliteAndNeverRunsQueuedCallsOnClosedConnection()
+    {
+        for (var round = 0; round < 20; round++)
+        {
+            using var stash = new TestStash();
+            var store = await stash.OpenCleanly();
+            await stash.Import("cat");
+            using var start = new ManualResetEventSlim();
+
+            var reader = Task.Run(async () =>
+            {
+                start.Wait();
+                for (var i = 0; i < 40; i++)
+                {
+                    try
+                    {
+                        var all = await store.All();
+                        Assert.IsTrue(all.Succeeded, all.Failure?.Sentence);
+                    }
+                    catch (InvalidOperationException e) when (e.Message == "The store is closed.")
+                    {
+                        break;
+                    }
+                }
+            });
+            var disposer = Task.Run(() =>
+            {
+                start.Wait();
+                store.Dispose();
+            });
+            start.Set();
+            await Task.WhenAll(reader, disposer);
+        }
+    }
+
+    [TestMethod]
+    public async Task RunOrClosedAndReadOrClosedPropagateOperationExceptionsWhenStoreIsOpen()
+    {
+        using var opened = await OpenedStore.Open(HeldFileRetry.Duration);
+        var runEx = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            opened.Thread.RunOrClosed<int>(() => throw new InvalidOperationException("real bug"), () => 0));
+        var readEx = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            opened.Thread.ReadOrClosed<int>(() => throw new InvalidOperationException("real read bug"), () => 0));
+        Assert.AreEqual("real bug", runEx.Message);
+        Assert.AreEqual("real read bug", readEx.Message);
+    }
+
+    [TestMethod]
+    public async Task DisposingStashStoreWhileMultiStepCallsWaitTurnsClosedQueueIntoNamedOutcomes()
+    {
+        // Exercise each whole-stash operation (Move, Export, Import) independently so none is blocked by wholeStash slot.
+        foreach (var wholeStashKind in new[] { "move", "export", "import" })
+        {
+            using var stash = new TestStash { Retry = TimeSpan.FromSeconds(5) };
+            var store = await stash.OpenCleanly();
+            var cat = await stash.ImportFixture("cat", "still.png");
+            await OpenedWith.AwaitingRewrite(stash, cat, MediaFixtures.Bytes("still.webp"));
+            var dog = await stash.ImportFixture("dog", "transparent.png");
+            var dogCopy = (await store.BeginOpenWith(dog)).Value!;
+
+            using var scratch = new ScratchFolder();
+            var keeper = new SettingsKeeper(scratch.Path, new SettingsLoad(new Settings { StashFolder = stash.Folder.Root }, null, AsSaved: true), TimeSpan.Zero, TimeSpan.Zero, _ => { });
+            Task<Outcome<StashItem>> adopting;
+            Task<Outcome<ItemForEdit?>> forEdit;
+            Task<Confirmation> confirm;
+            Task<Outcome> wholeStash;
+            Task<Outcome<string>> beginOpenWith;
+            Task<Outcome<OpenWithCopy>> classify;
+            using (TestStash.Hold(cat.FilePath))
+            using (TestStash.Hold(dogCopy))
+            {
+                adopting = store.AdoptRewrite(cat.Id);
+                await Task.Delay(150);
+                forEdit = store.ForEdit(cat.Id);
+                confirm = store.Confirm([cat], "Copy");
+                wholeStash = wholeStashKind switch
+                {
+                    "move" => store.Move(keeper, Path.Combine(scratch.Path, "moved")).ContinueWith(t => (Outcome)t.Result),
+                    "export" => store.Export(keeper, scratch.File("out.zip")),
+                    _ => store.Import(keeper, scratch.File("in.zip")).ContinueWith(t => (Outcome)t.Result),
+                };
+                beginOpenWith = store.BeginOpenWith(dog);
+                classify = store.ClassifyOpenWith(dog.Id);
+                await Task.Delay(50);
+                store.Dispose();
+            }
+
+            var adoptResult = await adopting;
+            var editResult = await forEdit;
+            using var confirmResult = await confirm;
+            var wholeStashResult = await wholeStash;
+            var beginResult = await beginOpenWith;
+            var classifyResult = await classify;
+            var sessionsResult = await store.OpenWithSessions();
+
+            Assert.IsFalse(adoptResult.Succeeded);
+            Assert.IsNotNull(adoptResult.Value, "LiveFileSteps.Run returns FailAfterCommit carrying committed item");
+            Assert.AreEqual(StoreThread.ClosedReason, adoptResult.Failure?.Reason);
+            Assert.AreEqual(StoreThread.ClosedReason, editResult.Failure?.Reason);
+            Assert.AreEqual(StoreThread.ClosedReason, confirmResult.Items.Single().Failure?.Reason);
+            Assert.IsTrue(confirmResult.Items.Single().Failure!.Refused);
+            Assert.AreEqual(StoreThread.ClosedReason, wholeStashResult.Failure?.Reason, wholeStashKind);
+            Assert.AreEqual(StoreThread.ClosedReason, beginResult.Failure?.Reason);
+            Assert.AreEqual(StoreThread.ClosedReason, classifyResult.Failure?.Reason);
+            Assert.AreEqual(StoreThread.ClosedReason, sessionsResult.Failure?.Reason);
+        }
+    }
+
     // Read sharing only, as a scanner reads a fresh file (E3): a move or delete of it is refused while this is open.
     private static FileStream Hold(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
 

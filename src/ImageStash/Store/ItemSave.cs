@@ -144,6 +144,7 @@ internal static class ItemSave
     /// </summary>
     private static Outcome<StashItem> SaveLayers(StoreContext store, StashItem item, SaveRow row, LayerList layers, RenderedPicture render)
     {
+        using var changing = store.InHand.BeginItemChange(item.Id);
         var committed = store.Change(Action, () =>
         {
             var files = row.Files;
@@ -182,6 +183,7 @@ internal static class ItemSave
             return committed.Failure;
         }
 
+        store.InHand.RecordItemChanged(item.Id, store.Commits);
         var steps = committed.Value!;
         var finished = steps[^1].To;
         var asCommitted = item with { Name = row.Name, FileName = finished, FilePath = store.Folder.InRoot(finished), Facts = render.Facts, RenderedRevision = row.LayerRevision + 1, Edited = true };
@@ -194,6 +196,7 @@ internal static class ItemSave
     /// </summary>
     private static Outcome<StashItem> Revert(StoreContext store, StashItem item, SaveRow row)
     {
+        using var changing = store.InHand.BeginItemChange(item.Id);
         var committed = store.Change(RevertAction, () =>
         {
             var files = row.Files;
@@ -221,6 +224,7 @@ internal static class ItemSave
             return committed.Failure;
         }
 
+        store.InHand.RecordItemChanged(item.Id, store.Commits);
         var steps = committed.Value!;
         var asCommitted = item with { Name = row.Name, FileName = steps[0].To, FilePath = store.Folder.InRoot(steps[0].To), Facts = row.OriginalFacts, RenderedRevision = row.LayerRevision + 1, Edited = false };
         return RunThenComplete(store, asCommitted, steps, RevertAction, row.Subject, () => CompleteRevert(store, row.Files.Id));
@@ -238,7 +242,13 @@ internal static class ItemSave
             }
         }
 
-        return ItemQueries.AfterCommit(store, asCommitted, store.Change(action, complete).Failure);
+        var completed = store.Change(action, complete);
+        if (completed.Succeeded)
+        {
+            store.InHand.RecordItemChanged(asCommitted.Id, store.Commits);
+        }
+
+        return ItemQueries.AfterCommit(store, asCommitted, completed.Failure);
     }
 
     /// <summary>

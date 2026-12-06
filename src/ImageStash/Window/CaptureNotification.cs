@@ -206,9 +206,14 @@ public sealed class CaptureNotification(NotificationStacks stacks, Listing listi
         try
         {
             var store = listing.Store!;
-            // Its picture's path as the store has it now, a rename since the card was raised included.
-            var before = await store.Item(id);
-            var removed = await store.Remove([id]);
+            Outcome<StashItem?> before = default!;
+            IReadOnlyList<Outcome> removed = default!;
+            await handoff.DuringItemMutation(id, async () =>
+            {
+                // Its picture's path as the store has it now, a rename since the card was raised included.
+                before = await store.Item(id);
+                removed = await store.Remove([id]);
+            });
             if (removed[0].Succeeded || before is { Succeeded: true, Value: { } picture } && !File.Exists(picture.FilePath))
             {
                 var emptied = await handoff.EmptyClipboardOf(id);

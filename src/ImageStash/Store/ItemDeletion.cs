@@ -43,6 +43,7 @@ internal static class ItemDeletion
     public static IReadOnlyList<Outcome<DeletedItem>> Delete(StoreContext store, IReadOnlyList<long> ids)
     {
         var distinct = ids.Distinct().ToList();
+        using var changing = store.InHand.BeginItemChanges(distinct);
         var read = ReadRows(store, Action, distinct);
         if (!read.Succeeded)
         {
@@ -111,6 +112,10 @@ internal static class ItemDeletion
 
             return rows;
         });
+        if (marked.Succeeded && marked.Value!.Count > 0)
+        {
+            store.InHand.RecordItemsChanged(marked.Value.Select(m => m.Row.Files.Id), store.Commits);
+        }
         var markedIds = marked.Succeeded ? marked.Value!.Select(m => m.Row.Files.Id).ToHashSet() : [];
         foreach (var (row, copies) in held.Where(h => !markedIds.Contains(h.Row.Files.Id)))
         {

@@ -56,6 +56,8 @@ public sealed class OpenWith : IDisposable
 
     // Each asking of Store's sessions takes the next number; a session made since an asking went out is not judged by its answer.
     private long askings;
+    // Incremented on ForgetReplacedStash so a suspended Settle(oldStore) never installs watchers for a replaced stash.
+    private long stashGeneration;
 
     /// <param name="notifications">The notices above the tray, where the adoption and every later failure are said.</param>
     /// <param name="clock">The once-a-second asking's timers.</param>
@@ -137,6 +139,10 @@ public sealed class OpenWith : IDisposable
 
         var copy = begun.Value!;
         var session = Watch(item.Id, copy);
+        if (session is null)
+        {
+            return Outcome.Done;
+        }
         Outcome shown;
         dialogUp(true);
         try
@@ -180,12 +186,17 @@ public sealed class OpenWith : IDisposable
     /// there afresh, a watch at another path (an earlier copy Store replaced) ended. Armed before the dialog opens, so a
     /// program the dialog starts is seen from its first write (How the guarantees hold G27).
     /// </summary>
-    private Session Watch(long id, string copy)
+    private Session? Watch(long id, string copy, StashStore? expectedStore = null, long? expectedGeneration = null)
     {
         Session session;
         Session? ended = null;
         lock (gate)
         {
+            if (disposed || (expectedStore is not null && !IsCurrentLocked(expectedStore, expectedGeneration!.Value)))
+            {
+                return null;
+            }
+
             if (sessions.TryGetValue(id, out var kept) && SamePath(kept.CopyPath, copy))
             {
                 if (kept.Watcher is not null)
@@ -320,12 +331,39 @@ public sealed class OpenWith : IDisposable
     private async Task<bool> Settle(StashStore store)
     {
         long asked;
+        long generation;
         lock (gate)
         {
             asked = ++askings;
+            generation = stashGeneration;
         }
 
         var answered = await store.OpenWithSessions();
+        lock (gate)
+        {
+            if (disposed || generation != stashGeneration)
+            {
+                return true;
+            }
+
+            if (!ReferenceEquals(listing.Store, store))
+            {
+                // Temporarily withdrawn (pre-record Import) or switched by Move…: keep any startup adoptions popped from Store
+                // and let FirstChangeWith ask again if this store returns.
+                if (answered.Succeeded && answered.Value!.Adoptions.Count > 0)
+                {
+                    unsaid.AddRange(answered.Value.Adoptions);
+                }
+
+                if (sessionsAskedOf?.TryGetTarget(out var askedStore) == true && ReferenceEquals(askedStore, store))
+                {
+                    sessionsAskedOf = null;
+                }
+
+                return true;
+            }
+        }
+
         if (!answered.Succeeded)
         {
             lock (gate)
@@ -346,7 +384,7 @@ public sealed class OpenWith : IDisposable
         List<Session> rearmed = [];
         lock (gate)
         {
-            if (disposed)
+            if (!IsCurrentLocked(store, generation))
             {
                 return true;
             }
@@ -388,12 +426,31 @@ public sealed class OpenWith : IDisposable
 
         foreach (var (id, copy) in unwatched)
         {
-            Ask(Watch(id, copy));
+            if (Watch(id, copy, store, generation) is { } watched)
+            {
+                Ask(watched);
+            }
+        }
+
+        if (!IsCurrentStore(store, generation))
+        {
+            return true;
         }
 
         await Say(store, answered.Value.Adoptions);
         return true;
     }
+
+    private bool IsCurrentStore(StashStore store, long generation)
+    {
+        lock (gate)
+        {
+            return IsCurrentLocked(store, generation);
+        }
+    }
+
+    private bool IsCurrentLocked(StashStore store, long generation) =>
+        !disposed && generation == stashGeneration && ReferenceEquals(listing.Store, store);
 
     /// <summary>
     /// The start's adoptions said (G27, R9), with the revision each names, never one read from the listing: only the first
@@ -411,15 +468,31 @@ public sealed class OpenWith : IDisposable
             unsaid.Clear();
         }
 
-        foreach (var adoption in due)
+        for (var i = 0; i < due.Count; i++)
         {
+            var adoption = due[i];
+            if (listing.Replacements != replacements)
+            {
+                break;
+            }
+
+            if (!ReferenceEquals(listing.Store, store))
+            {
+                lock (gate)
+                {
+                    unsaid.AddRange(due.GetRange(i, due.Count - i));
+                }
+
+                break;
+            }
+
             // Each adoption an act of its own, as a round's is, so what one says never stands as another's (G16).
             using var acting = UserAct.BeginNew(AdoptionNotifications.Action);
             var item = await store.Item(adoption.Id);
             // An import replaced the stash meanwhile, its store giving this identity to another item: never said (G27, G36).
             if (listing.Replacements != replacements)
             {
-                continue;
+                break;
             }
 
             // The listing let go of this store meanwhile (an import begun, a Move): said once a store is listed again.
@@ -427,10 +500,10 @@ public sealed class OpenWith : IDisposable
             {
                 lock (gate)
                 {
-                    unsaid.Add(adoption);
+                    unsaid.AddRange(due.GetRange(i, due.Count - i));
                 }
 
-                continue;
+                break;
             }
 
             if (item.Succeeded)
@@ -618,10 +691,20 @@ public sealed class OpenWith : IDisposable
     /// </summary>
     public void ForgetReplacedStash()
     {
+        List<Session> ended;
         lock (gate)
         {
+            stashGeneration++;
             unsaid.Clear();
             namedListings.Clear();
+            sessionsAskedOf = null;
+            ended = [.. sessions.Values];
+            sessions.Clear();
+        }
+
+        foreach (var session in ended)
+        {
+            session.Dispose();
         }
 
         replaced.Forget();

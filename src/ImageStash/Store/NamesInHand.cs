@@ -17,6 +17,8 @@ internal sealed class NamesInHand
     private readonly object gate = new();
     private readonly List<(string Path, long Item)> held = [];
     private readonly Dictionary<string, long> chosenAt = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<long, (long Commits, long FileSteps)> changedItemAt = [];
+    private readonly Dictionary<long, int> inFlightItems = [];
 
     /// <summary>
     /// Holds the file of each item as handed over, until the returned hold is disposed: where its path is, which while a
@@ -41,12 +43,50 @@ internal sealed class NamesInHand
     {
         lock (gate)
         {
-            if (items.FirstOrDefault(item => chosenAt.TryGetValue(HandedOver(item), out var at) && at >= item.CommitsWhenRead) is { } changed)
+            if (items.FirstOrDefault(item =>
+                inFlightItems.ContainsKey(item.Id)
+                || (changedItemAt.TryGetValue(item.Id, out var changedAt) && (changedAt.Commits > item.CommitsWhenRead || changedAt.FileSteps > item.FileStepsWhenRead))
+                || (chosenAt.TryGetValue(HandedOver(item), out var at) && at >= item.CommitsWhenRead)) is { } changed)
             {
                 return Failure.Refusal(action, changed.Name.Length > 0 ? changed.Name : changed.FileName, ChangedSinceShown);
             }
 
             return Outcome<IDisposable>.Of(Hold(items));
+        }
+    }
+
+    /// <summary>Marks <paramref name="id"/> as having a file-touching change in flight until disposed, refusing drag-outs of it meanwhile (G9).</summary>
+    public IDisposable BeginItemChange(long id) => BeginItemChanges([id]);
+
+    /// <summary>Marks <paramref name="ids"/> as having a file-touching change in flight until disposed, refusing drag-outs of them meanwhile (G9).</summary>
+    public IDisposable BeginItemChanges(IEnumerable<long> ids)
+    {
+        var distinct = ids.Distinct().ToList();
+        lock (gate)
+        {
+            foreach (var id in distinct)
+            {
+                inFlightItems[id] = inFlightItems.GetValueOrDefault(id) + 1;
+            }
+
+            return new EndItemChange(this, distinct);
+        }
+    }
+
+    /// <summary>Records that <paramref name="id"/> committed or moved files at (<paramref name="commits"/>, <paramref name="fileSteps"/>).</summary>
+    public void RecordItemChanged(long id, long commits, long fileSteps = 0) => RecordItemsChanged([id], commits, fileSteps);
+
+    /// <summary>Records that <paramref name="ids"/> committed or moved files at (<paramref name="commits"/>, <paramref name="fileSteps"/>).</summary>
+    public void RecordItemsChanged(IEnumerable<long> ids, long commits, long fileSteps = 0)
+    {
+        lock (gate)
+        {
+            foreach (var id in ids)
+            {
+                changedItemAt[id] = changedItemAt.TryGetValue(id, out var prior)
+                    ? (Math.Max(prior.Commits, commits), Math.Max(prior.FileSteps, fileSteps))
+                    : (commits, fileSteps);
+            }
         }
     }
 
@@ -95,6 +135,38 @@ internal sealed class NamesInHand
                 {
                     released = true;
                     entries.ForEach(entry => names.held.Remove(entry));
+                }
+            }
+        }
+    }
+
+    private sealed class EndItemChange(NamesInHand names, List<long> ids) : IDisposable
+    {
+        private bool ended;
+
+        public void Dispose()
+        {
+            lock (names.gate)
+            {
+                if (ended)
+                {
+                    return;
+                }
+
+                ended = true;
+                foreach (var id in ids)
+                {
+                    if (names.inFlightItems.TryGetValue(id, out var count))
+                    {
+                        if (count <= 1)
+                        {
+                            names.inFlightItems.Remove(id);
+                        }
+                        else
+                        {
+                            names.inFlightItems[id] = count - 1;
+                        }
+                    }
                 }
             }
         }

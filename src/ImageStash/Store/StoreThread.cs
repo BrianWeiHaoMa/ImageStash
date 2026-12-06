@@ -12,10 +12,13 @@ namespace ImageStash.Store;
 /// </summary>
 internal sealed class StoreThread : IDisposable
 {
+    public const string ClosedReason = "the stash is closed";
+
     private readonly object gate = new();
     private readonly Queue<(long Order, Action Run)> changes = new();
     private readonly Queue<(long Order, Action Run)> reads = new();
     private readonly Thread thread;
+    private Action? onExit;
     private long queued;
     private bool ending;
 
@@ -28,6 +31,14 @@ internal sealed class StoreThread : IDisposable
             {
                 step();
             }
+
+            Action? exit;
+            lock (gate)
+            {
+                exit = onExit;
+            }
+
+            exit?.Invoke();
         })
         { IsBackground = true, Name = "ImageStash store" };
         thread.Start();
@@ -39,11 +50,17 @@ internal sealed class StoreThread : IDisposable
     /// <summary>Queues a change: it runs once every operation queued before it has, and nothing runs inside it.</summary>
     public Task<T> Run<T>(Func<T> operation) => Queue(changes, operation);
 
+    /// <summary>Queues a change, or returns <paramref name="whenClosed"/> when the thread is already closing, without catching exceptions from <paramref name="operation"/>.</summary>
+    public Task<T> RunOrClosed<T>(Func<T> operation, Func<T> whenClosed) => TryQueue(changes, operation, whenClosed);
+
     /// <summary>
     /// Queues a read: it runs in arrival order while the thread is idle, or between a waiting change's attempts. A read runs
     /// its statements through <see cref="StoreContext.Read{T}"/> alone and opens no file.
     /// </summary>
     public Task<T> Read<T>(Func<T> read) => Queue(reads, read);
+
+    /// <summary>Queues a read, or returns <paramref name="whenClosed"/> when the thread is already closing, without catching exceptions from <paramref name="read"/>.</summary>
+    public Task<T> ReadOrClosed<T>(Func<T> read, Func<T> whenClosed) => TryQueue(reads, read, whenClosed);
 
     /// <summary>
     /// The pause between two attempts on a held file, on the store's thread: the reads queued so far and any that arrive
@@ -116,10 +133,14 @@ internal sealed class StoreThread : IDisposable
     }
 
     /// <summary>Lets the operations already queued finish, then ends the thread.</summary>
-    public void Dispose()
+    public void Dispose() => Dispose(null);
+
+    /// <summary>Seals admission, drains every already-queued operation, runs <paramref name="onExit"/> on the store thread strictly last, and waits for it to exit.</summary>
+    public void Dispose(Action? onExit)
     {
         lock (gate)
         {
+            this.onExit ??= onExit;
             ending = true;
             Monitor.PulseAll(gate);
         }
@@ -130,7 +151,10 @@ internal sealed class StoreThread : IDisposable
         }
     }
 
-    private Task<T> Queue<T>(Queue<(long Order, Action Run)> queue, Func<T> operation)
+    private Task<T> Queue<T>(Queue<(long Order, Action Run)> queue, Func<T> operation) =>
+        TryQueue(queue, operation, static () => throw new InvalidOperationException("The store is closed."));
+
+    private Task<T> TryQueue<T>(Queue<(long Order, Action Run)> queue, Func<T> operation, Func<T> whenClosed)
     {
         var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Answer()
@@ -149,7 +173,7 @@ internal sealed class StoreThread : IDisposable
         {
             if (ending)
             {
-                throw new InvalidOperationException("The store is closed.");
+                return Task.FromResult(whenClosed());
             }
 
             queue.Enqueue((queued++, Answer));

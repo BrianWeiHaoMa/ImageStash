@@ -197,4 +197,12 @@ public sealed class OutcomeTests
             Failure.ToolTipActs([failed, new Failure("Read settings", "settings.json", "x"), new Failure("Save settings", "settings.json", "y"), new Failure("Read settings", "settings.json", "z")]),
             "one opening, each act once, newest first");
     }
+
+    [TestMethod]
+    public void PassingNullToOutcomeFailThrowsArgumentNullException()
+    {
+        Assert.ThrowsExactly<ArgumentNullException>(() => Outcome.Fail(null!));
+        Assert.ThrowsExactly<ArgumentNullException>(() => Outcome<int>.Fail(null!));
+        Assert.ThrowsExactly<ArgumentNullException>(() => Outcome<int>.FailAfterCommit(null!, 1));
+    }
 }

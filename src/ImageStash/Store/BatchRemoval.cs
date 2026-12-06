@@ -33,6 +33,7 @@ internal static class BatchRemoval
             return ids.Select(_ => (Outcome)unfinished.Failure).ToList();
         }
 
+        using var changing = store.InHand.BeginItemChanges(ids);
         var marked = store.Change(Action, () =>
         {
             var rows = new List<(StoredFiles Files, bool HeldByDelete)>();
@@ -51,6 +52,11 @@ internal static class BatchRemoval
         if (!marked.Succeeded)
         {
             return ids.Select(_ => (Outcome)marked.Failure).ToList();
+        }
+
+        if (marked.Value!.Count > 0)
+        {
+            store.InHand.RecordItemsChanged(marked.Value.Select(row => row.Files.Id), store.Commits);
         }
 
         var outcomes = RecycleInPlace(store, [.. marked.Value!.Select(row => row.Files)]);

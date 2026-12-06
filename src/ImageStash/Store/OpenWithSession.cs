@@ -44,7 +44,7 @@ internal static class OpenWithCopies
 
     private const string EndAction = "Discard the Open with… copy";
 
-    private const string ListAction = "List the Open with… sessions";
+    internal const string ListAction = "List the Open with… sessions";
 
     public const string NoSession = "it has no Open with… session";
 
@@ -67,7 +67,12 @@ internal static class OpenWithCopies
     /// held-file duration (State: Open with…, G1). The taken file is the caller's to read and discard.
     /// </summary>
     public static Task<Outcome<Taken>> TakeLive(StoreThread thread, StoreContext store, long id, string gone, string action, bool whileMissing) =>
-        HeldFileRetry.RunSpaced(store.RetryDuration, () => thread.Run(() => TakeOnce(store, id, gone, action)), taken => NotTaken(taken, whileMissing));
+        HeldFileRetry.RunSpaced(
+            store.RetryDuration,
+            () => thread.RunOrClosed(
+                () => TakeOnce(store, id, gone, action),
+                () => Failure.Refusal(action, gone, StoreThread.ClosedReason)),
+            taken => NotTaken(taken, whileMissing));
 
     /// <summary>
     /// Every session, listed or marked, with its copy's path, and the adoptions this start made, which the first call
@@ -188,7 +193,9 @@ internal static class OpenWithCopies
                 WorkFolder.Discard(store, work);
                 return picture;
             });
-            var recorded = await thread.Run(() => RecordClassified(store, id, gone, taken.Value, read));
+            var recorded = await thread.RunOrClosed(
+                () => RecordClassified(store, id, gone, taken.Value, read),
+                () => Failure.Refusal(ClassifyAction, gone, StoreThread.ClosedReason));
             if (!recorded.Succeeded)
             {
                 return recorded.Failure;
