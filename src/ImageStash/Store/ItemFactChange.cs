@@ -21,6 +21,7 @@ internal sealed class ItemFactResult(
     public ImmutableArray<Outcome> Outcomes { get; } = outcomes;
     public ImmutableArray<ItemFactDelta> Changes { get; } = changes;
     public bool PinsRestored { get; init; }
+    public bool EmptiedLastCarrier { get; init; }
     internal string UndoAction { get; } = undoAction;
     internal PinRenameUndo? PinRenameUndo { get; init; }
 
@@ -77,7 +78,7 @@ internal static class ItemFactChange
             changes);
     }
 
-    private static (List<ItemFactTarget> Items, Dictionary<long, Failure> Failures) Listed(
+    internal static (List<ItemFactTarget> Items, Dictionary<long, Failure> Failures) Listed(
         StoreContext store, string action, IReadOnlyList<ItemFactTarget> targets)
     {
         var listed = new List<ItemFactTarget>();

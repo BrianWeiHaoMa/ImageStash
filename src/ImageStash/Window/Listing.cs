@@ -466,7 +466,7 @@ public sealed partial class Listing
             // The first show after start: the stash may have changed since its last load, as a capture's commit does
             // before its refresh, so it is judged once more; a stash not yet listed is judged at its first load (G1).
             judge = resetPending && listedOnce;
-            order.Tags.RequestOrder();
+            order.Tags.RequestOrder(matchesStillValid: true);
             if (ListingOrder.Holds(Scope))
             {
                 order.RequestHeldOrder();

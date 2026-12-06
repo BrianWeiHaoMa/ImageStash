@@ -72,7 +72,7 @@ public sealed partial class Listing
             }
 
             UntaggedOnly = on;
-            order.Tags.CancelPendingChoices();
+            order.Tags.UntaggedChanged();
         }
 
         CountChange(true, input);

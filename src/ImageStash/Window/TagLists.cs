@@ -42,18 +42,23 @@ public static class TagLists
 /// <summary>
 /// One open item menu's Add tag ▸ and Remove tag ▸ (G17), on the items the menu was opened on. Add tag ▸ starts empty
 /// until the menu's first read of the tags lands, so a tag no item carries any more is never offered and one just added
-/// is; both lists take their entries and order from that read and keep them until the menu closes
-/// (<see cref="OpenTagList"/>): after each click every number and mark follows the store in place, a tag made since,
-/// or one the items come to carry in Remove tag ▸, joins the end, and a tag a click there took off its last item stays,
-/// reading 0 and unmarked, for the next click there to give back. Remove tag ▸ shows once it has an entry, and from
-/// then on stays. A read that fails is named (G35).
+/// is; when submenu tracking is on (as in <see cref="ItemMenu"/>), each submenu takes its entries and order when it
+/// opens and clears them with a fresh <see cref="OpenTagList"/> when it closes, so an in-flight click from an earlier
+/// opening never grants restore permission to a later one. After each click every number and mark follows the store in
+/// place, a tag made since, or one the items come to carry in Remove tag ▸, joins the end, and a tag a click there took
+/// off its last item stays, reading 0 and unmarked, for the next click there to give back. Remove tag ▸ shows once it
+/// has an entry, and from then on stays. A read that fails is named (G35).
 /// </summary>
-public sealed class ItemMenuTagLists(Listing listing, Notices notices, Organising organising, IReadOnlyList<StashItem> items)
+public sealed class ItemMenuTagLists(Listing listing, Notices notices, Organising organising, IReadOnlyList<StashItem> items, bool trackSubmenus = false)
 {
     private readonly IReadOnlyList<StashItem> opened = items;
-    private readonly OpenTagList add = new();
-    private readonly OpenTagList remove = new();
+    private OpenTagList add = new();
+    private OpenTagList remove = new();
     private IReadOnlyList<StashItem> present = items;
+    private IReadOnlyList<StashItem> lastPresent = items;
+    private IReadOnlyList<TagCount>? lastCounts;
+    private bool addOpen;
+    private bool removeOpen;
     private int reads;
 
     /// <summary>Add tag ▸'s entries as they show now.</summary>
@@ -61,6 +66,50 @@ public sealed class ItemMenuTagLists(Listing listing, Notices notices, Organisin
 
     /// <summary>Remove tag ▸'s entries as they show now; until the first read, the tags the items carry, as the window last counted them.</summary>
     public IReadOnlyList<ItemMenuEntry> RemoveTag { get; private set; } = TagLists.RemoveTagEntries(CarriedAsListed(listing, items), items);
+
+    /// <summary>Snapshots <paramref name="list"/> from the latest counts when that submenu opens (G17).</summary>
+    public void OpenSubmenu(ItemMenuAction list)
+    {
+        if (list == ItemMenuAction.AddTag)
+        {
+            addOpen = true;
+            add = new();
+            if (lastCounts is not null)
+            {
+                AddTag = TagLists.AddTagEntries(add.Rows(lastCounts), present);
+            }
+        }
+        else if (list == ItemMenuAction.RemoveTag)
+        {
+            removeOpen = true;
+            remove = new();
+            var offered = lastCounts is null ? CarriedAsListed(listing, present) : TagLists.Carried(lastCounts, present);
+            RemoveTag = TagLists.RemoveTagEntries(remove.Rows(offered), present);
+        }
+    }
+
+    /// <summary>Clears <paramref name="list"/>'s held order and zero-count restore state when that submenu closes (G17).</summary>
+    public void CloseSubmenu(ItemMenuAction list)
+    {
+        if (list == ItemMenuAction.AddTag)
+        {
+            addOpen = false;
+            add = new();
+            if (lastCounts is not null)
+            {
+                AddTag = TagLists.AddTagEntries(lastCounts, present);
+            }
+        }
+        else if (list == ItemMenuAction.RemoveTag)
+        {
+            removeOpen = false;
+            remove = new();
+            if (lastCounts is not null)
+            {
+                RemoveTag = TagLists.RemoveTagEntries(TagLists.Carried(lastCounts, present), present);
+            }
+        }
+    }
 
     /// <summary>
     /// Reads the stash's tags and the items as the store holds them now, and takes them into both lists; the latest
@@ -90,8 +139,20 @@ public sealed class ItemMenuTagLists(Listing listing, Notices notices, Organisin
         var (all, counts) = loaded.Value;
         var ids = opened.Select(item => item.Id).ToHashSet();
         present = all.Where(item => ids.Contains(item.Id)).ToList();
-        AddTag = TagLists.AddTagEntries(add.Rows(counts), present);
-        RemoveTag = TagLists.RemoveTagEntries(remove.Rows(counts, count => ItemTags.AnyCarry(present, count.Tag)), present);
+        if (present.Count > 0)
+        {
+            lastPresent = present;
+        }
+
+        lastCounts = counts;
+        AddTag = TagLists.AddTagEntries(
+            !trackSubmenus || addOpen ? add.Rows(counts) : counts,
+            present);
+        RemoveTag = TagLists.RemoveTagEntries(
+            !trackSubmenus || removeOpen
+                ? remove.Rows(counts, count => ItemTags.AnyCarry(present, count.Tag))
+                : TagLists.Carried(counts, present),
+            present);
         return true;
     }
 
@@ -100,8 +161,7 @@ public sealed class ItemMenuTagLists(Listing listing, Notices notices, Organisin
     {
         // The click and the reading after it are one act, so what either names is the tag's (G16).
         using var acting = UserAct.Begin(Organising.TagAct);
-        var clicked = present;
-        var outcome = await TagLists.Click(organising, list, clicked, tag, list == ItemMenuAction.RemoveTag ? remove : add);
+        var outcome = await TagLists.Click(organising, list, lastPresent, tag, list == ItemMenuAction.RemoveTag ? remove : add);
         await Read();
         return outcome;
     }

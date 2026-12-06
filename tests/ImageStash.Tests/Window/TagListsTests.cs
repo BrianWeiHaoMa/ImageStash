@@ -422,4 +422,50 @@ public sealed class TagListsTests
         Assert.IsTrue((await lists.Click(ItemMenuAction.AddTag, "solo")).Succeeded);
         CollectionAssert.AreEqual(new (string?, int?, bool)[] { ("solo", 1, true) }, Rows(lists.AddTag));
     }
+
+    [TestMethod]
+    public async Task AddTagSubmenuOpensInCurrentCommonestFirstOrderAfterRemoveTagEdits()
+    {
+        using var listed = await ListedStash.Open();
+        var i1 = await listed.Stash.Import("i1");
+        var i2 = await listed.Stash.Import("i2");
+        var i3 = await listed.Stash.Import("i3");
+        await listed.Stash.Store!.AddTag([i1, i2, i3], "a");
+        await listed.Stash.Store!.AddTag([i1, i2], "b");
+        await listed.Listing.ShowScope(Scope.All);
+        var lists = new ItemMenuTagLists(listed.Listing, listed.Notices, listed.Organising, Listed(listed, i1, i2), trackSubmenus: true);
+        Assert.IsTrue(await lists.Read());
+
+        lists.OpenSubmenu(ItemMenuAction.RemoveTag);
+        Assert.IsTrue((await lists.Click(ItemMenuAction.RemoveTag, "a")).Succeeded);
+        lists.CloseSubmenu(ItemMenuAction.RemoveTag);
+        lists.OpenSubmenu(ItemMenuAction.AddTag);
+
+        CollectionAssert.AreEqual(new (string?, int?, bool)[] { ("b", 2, true), ("a", 1, false) }, Rows(lists.AddTag),
+            "Add tag ▸ opens in current commonest-first order rather than parent-open order (G17)");
+    }
+
+    [TestMethod]
+    public async Task ClosingAndReopeningASubmenuDropsZeroCountRowAndRestorePermission()
+    {
+        using var listed = await ListedStash.Open();
+        var selected = await listed.Stash.Import("selected");
+        await listed.Stash.Store!.AddTag([selected], "solo");
+        await listed.Stash.Store!.AddTag([await listed.Stash.Import("other")], "kept");
+        await listed.Listing.ShowScope(Scope.All);
+        var lists = new ItemMenuTagLists(listed.Listing, listed.Notices, listed.Organising, Listed(listed, selected), trackSubmenus: true);
+        Assert.IsTrue(await lists.Read());
+
+        lists.OpenSubmenu(ItemMenuAction.AddTag);
+        Assert.IsTrue((await lists.Click(ItemMenuAction.AddTag, "solo")).Succeeded);
+        CollectionAssert.AreEqual(new (string?, int?, bool)[] { ("kept", 1, false), ("solo", 0, false) }, Rows(lists.AddTag));
+
+        lists.CloseSubmenu(ItemMenuAction.AddTag);
+        lists.OpenSubmenu(ItemMenuAction.AddTag);
+
+        CollectionAssert.AreEqual(new (string?, int?, bool)[] { ("kept", 1, false) }, Rows(lists.AddTag),
+            "zero-count row does not survive closing and reopening the submenu (G17)");
+        var refused = await lists.Click(ItemMenuAction.AddTag, "solo");
+        Assert.AreEqual("Can't add a tag (selected): no item carries #solo any more.", refused.Failure?.Sentence);
+    }
 }

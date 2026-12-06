@@ -64,46 +64,91 @@ internal static class ItemTags
     public static bool AnyCarry(IReadOnlyList<StashItem> items, string tag) =>
         items.Any(item => item.Tags.Contains(tag, StringComparer.OrdinalIgnoreCase));
 
+    /// <summary>Whether a toggle removes the tag from <paramref name="items"/> rather than adding it (G17).</summary>
+    public static bool ShouldRemove(bool whileAnyCarries, IReadOnlyList<StashItem> items, string tag) =>
+        whileAnyCarries ? AnyCarry(items, tag) : AllCarry(items, tag);
+
     /// <summary>
-    /// Takes the tag off the items while every one carries it, or with <paramref name="whileAnyCarries"/> while any does
-    /// (Remove tag ▸, G17), as the store holds them at the write; else gives it to each, while it still has a carrier.
+    /// Takes the tag off the listed targets while every one carries it, or with <paramref name="whileAnyCarries"/>
+    /// while any does (Remove tag ▸, G17), inside one store transaction; else gives it to each listed target while a
+    /// carrier still exists, or recreates it when <paramref name="allowRecreate"/> is true (an open list giving back
+    /// a tag its own click emptied). When no target is still listed, refuses each missing target under the caller's
+    /// snapshot direction instead of reporting no carrier (G35). Reports <see cref="ItemFactResult.EmptiedLastCarrier"/>
+    /// from the same transaction when this removal left zero listed carriers of <paramref name="tag"/>.
     /// </summary>
-    public static ItemFactResult ToggleExisting(StoreContext store, IReadOnlyList<StashItem> items, string tag, bool whileAnyCarries = false)
+    public static ItemFactResult ToggleExisting(StoreContext store, IReadOnlyList<StashItem> items, string tag,
+        bool whileAnyCarries = false, bool allowRecreate = false)
     {
-        bool Removing(IReadOnlyList<StashItem> carriers) =>
-            whileAnyCarries ? AnyCarry(carriers, tag) : AllCarry(carriers, tag);
-
-        // Read at the write's turn. In particular, an earlier duplicate import can still be comparing its files.
-        var current = ToggleTargets(store, items);
-        if (current.Failure is { } failure)
+        var fallbackRemoving = ShouldRemove(whileAnyCarries, items, tag);
+        var fallbackAction = fallbackRemoving ? RemoveAction : AddAction;
+        var fallbackUndo = fallbackRemoving ? UndoRemoveAction : UndoAddAction;
+        var attemptedAction = fallbackAction;
+        var attemptedUndo = fallbackUndo;
+        var distinct = items.Select(item => new ItemFactTarget(item.Id, item.NameOrFileName)).DistinctBy(item => item.Id).ToList();
+        var committed = store.Change(fallbackAction, () =>
         {
-            var removing = Removing(items);
-            var refusal = failure with { Action = removing ? RemoveAction : AddAction, Subject = $"#{tag}" };
-            return new ItemFactResult(store, removing ? UndoRemoveAction : UndoAddAction,
-                [.. items.Select(_ => Outcome.Fail(refusal))], []);
+            var (listed, failures) = ItemFactChange.Listed(store, fallbackAction, distinct);
+            if (listed.Count == 0)
+            {
+                return (Failures: failures, Changes: ImmutableArray<ItemFactDelta>.Empty, UndoAction: fallbackUndo, EmptiedLastCarrier: false);
+            }
+
+            var carriedById = listed.ToDictionary(item => item.Id, item => Carried(store, item.Id));
+            var removing = whileAnyCarries
+                ? listed.Any(item => carriedById[item.Id].Contains(tag, StringComparer.OrdinalIgnoreCase))
+                : listed.All(item => carriedById[item.Id].Contains(tag, StringComparer.OrdinalIgnoreCase));
+            var action = removing ? RemoveAction : AddAction;
+            var undoAction = removing ? UndoRemoveAction : UndoAddAction;
+            attemptedAction = action;
+            attemptedUndo = undoAction;
+            if (action != fallbackAction && failures.Count > 0)
+            {
+                foreach (var id in failures.Keys.ToList())
+                {
+                    failures[id] = failures[id] with { Action = action };
+                }
+            }
+
+            if (removing)
+            {
+                var removed = listed.Select(item => ChangeMemberships(store, item, [], [tag])).OfType<ItemFactDelta>().ToImmutableArray();
+                var emptied = !removed.IsEmpty && !TryFindListedSpelling(store, tag, out _);
+                return (Failures: failures, Changes: removed, UndoAction: undoAction, EmptiedLastCarrier: emptied);
+            }
+
+            string spelling;
+            if (!TryFindListedSpelling(store, tag, out spelling))
+            {
+                if (!allowRecreate)
+                {
+                    foreach (var item in listed)
+                    {
+                        failures[item.Id] = Failure.Refusal(AddAction, item.Name, NoCarrier(tag));
+                    }
+
+                    return (Failures: failures, Changes: ImmutableArray<ItemFactDelta>.Empty, UndoAction: undoAction, EmptiedLastCarrier: false);
+                }
+
+                spelling = Spellings(store, [tag])[tag];
+            }
+
+            var added = listed.Select(item => ChangeMemberships(store, item, [spelling], [])).OfType<ItemFactDelta>().ToImmutableArray();
+            return (Failures: failures, Changes: added, UndoAction: undoAction, EmptiedLastCarrier: false);
+        });
+
+        if (!committed.Succeeded)
+        {
+            var refusal = committed.Failure with { Action = attemptedAction, Subject = $"#{tag}" };
+            return new ItemFactResult(store, attemptedUndo, [.. items.Select(_ => Outcome.Fail(refusal))], []);
         }
 
-        return Removing(current.Value!) ? Remove(store, items, tag) : AddExisting(store, items, tag);
-    }
-
-    private static Outcome<IReadOnlyList<StashItem>> ToggleTargets(StoreContext store, IReadOnlyList<StashItem> items)
-    {
-        if (items.Count == 1)
+        var (notListed, changes, undoAction, emptiedLastCarrier) = committed.Value;
+        return new ItemFactResult(store, undoAction,
+            [.. items.Select(item => notListed.TryGetValue(item.Id, out var failure) ? Outcome.Fail(failure) : Outcome.Done)],
+            changes)
         {
-            var single = ItemQueries.Item(store, items[0].Id);
-            return single.Succeeded
-                ? Outcome<IReadOnlyList<StashItem>>.Of(single.Value is { } item ? [item] : [])
-                : single.Failure;
-        }
-
-        var all = ItemQueries.All(store);
-        if (!all.Succeeded)
-        {
-            return all.Failure;
-        }
-
-        var ids = items.Select(item => item.Id).ToHashSet();
-        return Outcome<IReadOnlyList<StashItem>>.Of(all.Value!.Where(item => ids.Contains(item.Id)).ToList());
+            EmptiedLastCarrier = emptiedLastCarrier,
+        };
     }
 
     private static ItemFactResult Add(StoreContext store, IReadOnlyList<StashItem> items, IReadOnlyList<string> words, Func<string?>? refusedBecause = null)

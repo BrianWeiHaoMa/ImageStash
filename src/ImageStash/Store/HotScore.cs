@@ -20,16 +20,30 @@ internal static class HotScore
     /// </summary>
     public static Dictionary<long, double> Read(StoreContext store, DateTimeOffset at)
     {
-        var uses = store.Query("SELECT item_id, used_at FROM uses ORDER BY item_id, used_at", r => (Item: r.GetInt64(0), At: r.GetInt64(1)));
-        var itemsPerAct = uses.CountBy(use => use.At).ToDictionary();
-        // Finer than the stored milliseconds, so a use is read at age zero, worth exactly 1.0, only at its very instant.
-        var now = (at - DateTimeOffset.UnixEpoch).TotalMilliseconds;
-        var scores = new Dictionary<long, double>();
+        var uses = store.Query(
+            $"SELECT u.item_id, u.used_at FROM uses u JOIN items i ON i.id = u.item_id WHERE {StashItem.NotDeleted} ORDER BY u.item_id, u.used_at",
+            r => (Item: r.GetInt64(0), At: r.GetInt64(1)));
+        var itemsPerAct = new Dictionary<long, int>();
         (long Item, long At)? previous = null;
         foreach (var use in uses)
         {
+            if (previous is not { } before || before.Item != use.Item || before.At != use.At)
+            {
+                itemsPerAct[use.At] = itemsPerAct.GetValueOrDefault(use.At) + 1;
+            }
+
+            previous = use;
+        }
+
+        // Finer than the stored milliseconds; future timestamps clamp to age zero, worth 1.0.
+        var now = (at - DateTimeOffset.UnixEpoch).TotalMilliseconds;
+        var scores = new Dictionary<long, double>();
+        previous = null;
+        foreach (var use in uses)
+        {
             var adds = previous is not { } before || before.Item != use.Item || use.At - before.At > BurstMilliseconds;
-            var weight = adds ? Math.Pow(0.5, (now - use.At) / HalfLifeMilliseconds) / itemsPerAct[use.At] : 0;
+            var age = Math.Max(0.0, now - use.At);
+            var weight = adds ? Math.Pow(0.5, age / HalfLifeMilliseconds) / itemsPerAct[use.At] : 0;
             scores[use.Item] = scores.GetValueOrDefault(use.Item) + weight;
             previous = use;
         }

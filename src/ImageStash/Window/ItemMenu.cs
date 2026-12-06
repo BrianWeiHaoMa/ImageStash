@@ -180,7 +180,7 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
             MenuKeys.TrackWindowKeys(menu, held, () => pasteHide = hide.ForEnterPress());
         }
 
-        var lists = new ShownTagLists(new ItemMenuTagLists(listing, notices, organising, items));
+        var lists = new ShownTagLists(new ItemMenuTagLists(listing, notices, organising, items, trackSubmenus: true));
         MenuItem? addTagsEntry = null;
         foreach (var entry in Entries(items, pasteTarget, listing.Tags.Count > 0))
         {
@@ -234,6 +234,7 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
 
         lists.AddTag?.Classes.Add(TagListHeight.ItemMenuList);
         lists.RemoveTag?.Classes.Add(TagListHeight.ItemMenuList);
+        lists.WireSubmenus();
         lists.Show();
         var lastTags = listing.Tags;
         void RefreshTagLists()
@@ -495,6 +496,40 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
         public MenuItem? AddTag { get; set; }
 
         public MenuItem? RemoveTag { get; set; }
+
+        /// <summary>Snapshots each tag submenu when it opens and clears its held state when it closes (G17).</summary>
+        public void WireSubmenus()
+        {
+            WireSubmenu(AddTag, ItemMenuAction.AddTag);
+            WireSubmenu(RemoveTag, ItemMenuAction.RemoveTag);
+        }
+
+        private void WireSubmenu(MenuItem? item, ItemMenuAction action)
+        {
+            if (item is null)
+            {
+                return;
+            }
+
+            item.PropertyChanged += (_, e) =>
+            {
+                if (e.Property != MenuItem.IsSubMenuOpenProperty)
+                {
+                    return;
+                }
+
+                if (item.IsSubMenuOpen)
+                {
+                    lists.OpenSubmenu(action);
+                }
+                else
+                {
+                    lists.CloseSubmenu(action);
+                }
+
+                Show();
+            };
+        }
 
         /// <summary>Shows what the lists hold now.</summary>
         public void Show()

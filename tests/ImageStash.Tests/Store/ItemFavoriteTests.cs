@@ -181,6 +181,27 @@ public sealed class ItemFavoriteTests
         Assert.IsLessThan(5000, clock.Elapsed.TotalMilliseconds);
     }
 
+    [TestMethod]
+    public async Task ToggleFavoriteDecidesDirectionFromListedTargetsAloneIgnoringDeletedSiblings()
+    {
+        using var stash = new TestStash();
+        var store = await stash.OpenCleanly();
+        var fav = await stash.Import("fav", TestStash.Bytes(1));
+        var unfav = await stash.Import("unfav", TestStash.Bytes(2));
+        await store.SetFavorite([fav], true);
+        var favSnapshot = (await store.Item(fav.Id)).Value!;
+        var unfavSnapshot = (await store.Item(unfav.Id)).Value!;
+        Assert.IsTrue((await store.Delete([unfav.Id])).Single().Succeeded);
+
+        var toggled = await store.ToggleFavoriteWithChanges([favSnapshot, unfavSnapshot]);
+
+        Assert.IsTrue(toggled.Outcomes[0].Succeeded, toggled.Outcomes[0].Failure?.ToString());
+        Assert.AreEqual(Failure.Refusal(ItemFavorite.RemoveAction, "unfav", ItemFactChange.NotInStash), toggled.Outcomes[1].Failure);
+        Assert.AreEqual(fav.Id, toggled.Changes.Single().Item.Id);
+        Assert.IsTrue(toggled.Changes.Single().PreviousFavorite);
+        Assert.IsFalse((await store.Item(fav.Id)).Value!.Favorite, "surviving favorite toggled off");
+    }
+
     private static List<(long Id, bool Favorite)> Flags(TestStash stash) =>
         stash.SqlQueryWhileOpen("SELECT id, favorite FROM items ORDER BY id", r => (r.GetInt64(0), r.GetBoolean(1)));
 }

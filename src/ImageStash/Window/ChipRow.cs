@@ -425,29 +425,47 @@ public sealed class ChipRow : Panel
         });
 
         var tagStart = pinnedStart + pinnedSection.Chips.Count + (Children.Contains(pinnedSection.Divider) ? 1 : 0);
-        var keep = 0;
-        while (keep < made && keep < tagChips.Count && tagChips[keep].Tag == chipTags[keep])
+        // Ordinal matches chipTags's sequence equality so a case-only spelling change on rerank gets a fresh menu/closure.
+        var keepSet = new HashSet<string>(chipTags.Take(made), StringComparer.Ordinal);
+        var existing = new Dictionary<string, Button>(StringComparer.Ordinal);
+        foreach (var (chip, tag) in tagChips)
         {
-            keep++;
-        }
-
-        if (tagChips.Count > keep)
-        {
-            foreach (var (chip, _) in tagChips.Skip(keep))
+            if (keepSet.Contains(tag))
+            {
+                existing[tag] = chip;
+            }
+            else
             {
                 EndRing(chip);
+                Children.Remove(chip);
             }
-
-            Children.RemoveRange(tagStart + keep, tagChips.Count - keep);
-            tagChips.RemoveRange(keep, tagChips.Count - keep);
         }
 
-        foreach (var tag in chipTags.Skip(keep).Take(made - keep))
+        var nextChips = new List<(Button Chip, string Tag)>(made);
+        for (var i = 0; i < made; i++)
         {
-            var chip = TagChip(tag, pinned: false);
-            tagChips.Add((chip, tag));
-            Children.Insert(Children.Count - 1, chip);
+            var tag = chipTags[i];
+            var targetIndex = tagStart + i;
+            if (existing.TryGetValue(tag, out var reused))
+            {
+                var currentIndex = Children.IndexOf(reused);
+                if (currentIndex != targetIndex)
+                {
+                    Children.Move(currentIndex, targetIndex);
+                }
+
+                nextChips.Add((reused, tag));
+            }
+            else
+            {
+                var chip = TagChip(tag, pinned: false);
+                Children.Insert(targetIndex, chip);
+                nextChips.Add((chip, tag));
+            }
         }
+
+        tagChips.Clear();
+        tagChips.AddRange(nextChips);
 
         if (!needSeparator && Children.Contains(separator))
         {
@@ -551,9 +569,15 @@ public sealed class ChipRow : Panel
                 return;
             }
 
-            e.DragEffects = chip.IsEnabled && e.DragEffects.HasFlag(DragDropEffects.Copy) ? DragDropEffects.Copy : DragDropEffects.None;
+            e.DragEffects = chip.IsEnabled && DropHits(chip, e) && e.DragEffects.HasFlag(DragDropEffects.Copy) ? DragDropEffects.Copy : DragDropEffects.None;
             e.Handled = true;
-            if (e.DragEffects == DragDropEffects.Copy && ringedChip != chip)
+            if (e.DragEffects != DragDropEffects.Copy)
+            {
+                EndRing(chip);
+                return;
+            }
+
+            if (ringedChip != chip)
             {
                 if (ringedChip is { } before)
                 {
@@ -584,14 +608,32 @@ public sealed class ChipRow : Panel
                 return;
             }
 
+            if (!DropHits(chip, e))
+            {
+                e.DragEffects = DragDropEffects.None;
+                e.Handled = true;
+                return;
+            }
+
             drag.TakenByChip = true;
             e.Handled = true;
             e.DragEffects = chip.IsEnabled ? DragDropEffects.Copy : DragDropEffects.None;
             if (chip.IsEnabled)
             {
-                _ = organising.DropOnChip(drag.Items, tag);
+                _ = organising.DropOnChip(drag.Items, tag is null ? null : listing.LiveTag(tag)?.Tag ?? tag);
             }
         });
+    }
+
+    private static bool DropHits(Button chip, DragEventArgs e)
+    {
+        if (!chip.IsHitTestVisible)
+        {
+            return false;
+        }
+
+        var size = chip.Bounds.Size;
+        return size.Width <= 0 || size.Height <= 0 || new Rect(size).Contains(e.GetPosition(chip));
     }
 
     private void EndRing(Button chip)

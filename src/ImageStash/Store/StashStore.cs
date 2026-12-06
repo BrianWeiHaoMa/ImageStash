@@ -292,8 +292,9 @@ public sealed class StashStore : IDisposable
     internal Task<Outcome<TagRemoval>> RemoveTagFromAll(string tag, int expectedItems) =>
         thread.Run(() => ItemTags.RemoveFromAll(store, tag, expectedItems));
 
-    internal Task<ItemFactResult> ToggleExistingTag(IReadOnlyList<StashItem> items, string tag, bool whileAnyCarries = false) =>
-        thread.Run(() => ItemTags.ToggleExisting(store, items, tag, whileAnyCarries));
+    internal Task<ItemFactResult> ToggleExistingTag(IReadOnlyList<StashItem> items, string tag,
+        bool whileAnyCarries = false, bool allowRecreate = false) =>
+        thread.Run(() => ItemTags.ToggleExisting(store, items, tag, whileAnyCarries, allowRecreate));
 
     /// <summary>Corrects a tag's spelling or gives its listed carriers the new word in its place.</summary>
     internal Task<Outcome<TagRename>> RenameTag(string tag, string text) =>
@@ -317,6 +318,9 @@ public sealed class StashStore : IDisposable
 
     internal Task<ItemFactResult> SetFavoriteWithChanges(IReadOnlyList<StashItem> items, bool favorite) =>
         thread.Run(() => ItemFavorite.Set(store, items, favorite));
+
+    internal Task<ItemFactResult> ToggleFavoriteWithChanges(IReadOnlyList<StashItem> items) =>
+        thread.Run(() => ItemFavorite.Toggle(store, items));
 
     /// <summary>Reverses the changed facts of the issuing store's result in one transaction.</summary>
     internal Task<ItemFactResult> UndoItemFacts(ItemFactResult result)

@@ -377,5 +377,69 @@ public sealed class ListingUntaggedTests
         Assert.AreNotEqual(untaggedKey, plainKey, "plain query 'untagged walrus' and Untagged + 'walrus' have distinct state-view keys");
     }
 
+    [TestMethod]
+    public async Task TurningUntaggedOffWithATypedQueryRestoresNarrowingChipsAndAppliesPinnedChipClickDuringReload()
+    {
+        using var listed = await ListedStash.Open();
+        var stash = listed.Stash;
+        var bareCat = await stash.Import("cat bare");
+        var memeCat = await stash.Import("cat meme");
+        var funnyCat = await stash.Import("cat funny");
+        var memeDog = await stash.Import("dog other");
+        stash.Tag(memeCat.Id, "meme");
+        stash.Tag(memeCat.Id, "favpin");
+        stash.Tag(funnyCat.Id, "funny");
+        stash.Tag(memeDog.Id, "meme");
+        Assert.IsTrue((await stash.Store!.PinTag("favpin")).Succeeded);
+        await listed.Listing.ShowScope(Scope.All);
+
+        await listed.Listing.SetUntaggedOnly(true);
+        await listed.Listing.SetQuery("cat");
+
+        CollectionAssert.AreEqual(new[] { bareCat.Id }, Ids(listed));
+        Assert.IsEmpty(listed.Listing.Chips, "untagged matches carry no narrowing tags");
+        Assert.IsFalse(listed.Listing.CanFilterTag("favpin", searching: true, lit: false),
+            "G5: while Untagged is on, no unlit tag chip is available for filtering");
+        await listed.Listing.ChooseTag("favpin");
+        Assert.AreEqual("cat", listed.Listing.Query, "clicking an unlit pinned chip while Untagged is on adds nothing");
+
+        // Turning Untagged off must clear TagChipOrder's cached empty typed row and stale matchedQuery.
+        await listed.Listing.SetUntaggedOnly(false);
+        CollectionAssert.AreEquivalent(new[] { "meme", "funny" }, listed.Listing.Chips.Select(c => c.Tag).ToList(),
+            "narrowing tag chips are restored once Untagged turns off");
+
+        // Repeat and click the live pinned chip while the reload off Untagged is still pending.
+        await listed.Listing.SetUntaggedOnly(true);
+        Assert.IsFalse(listed.Listing.CanFilterTag("favpin", searching: true, lit: false));
+        var reload = listed.Listing.SetUntaggedOnly(false);
+        Assert.IsTrue(listed.Listing.CanFilterTag("favpin", searching: true, lit: false),
+            "cleared matchedQuery lets a live pinned chip queue while reload is pending");
+        var pick = listed.Listing.ChooseTag("favpin");
+        await Task.WhenAll(reload, pick);
+        await listed.Listing.Settle();
+
+        Assert.AreEqual("cat favpin", listed.Listing.Query, "pinned-chip click during reload was applied");
+        CollectionAssert.AreEqual(new[] { memeCat.Id }, Ids(listed));
+    }
+
+    [TestMethod]
+    public async Task TogglingUntaggedOnAndOffPreservesDeadPinnedPlaceInUnfilteredRow()
+    {
+        using var listed = await ListedStash.Open();
+        var item = await listed.Stash.Import("solo");
+        listed.Stash.Tag(item.Id, "solo");
+        Assert.IsTrue((await listed.Stash.Store!.PinTag("solo")).Succeeded);
+        await listed.Listing.ShowScope(Scope.All);
+        Assert.IsTrue((await listed.Organising.RemoveTag([item], "solo")).Succeeded);
+        Assert.HasCount(1, listed.Listing.PinnedChips);
+        Assert.AreEqual(0, listed.Listing.PinnedChips[0].Items);
+
+        await listed.Listing.SetUntaggedOnly(true);
+        await listed.Listing.SetUntaggedOnly(false);
+
+        Assert.HasCount(1, listed.Listing.PinnedChips, "dead pinned place stays held across Untagged round trip (G4)");
+        Assert.AreEqual(("solo", 0), (listed.Listing.PinnedChips[0].Tag, listed.Listing.PinnedChips[0].Items));
+    }
+
     private static List<long> Ids(ListedStash listed) => listed.Listing.Items.Select(item => item.Id).ToList();
 }

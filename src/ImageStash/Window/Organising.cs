@@ -35,12 +35,8 @@ public sealed class Organising(Listing listing, Notices notices)
     /// read from the current stash. A missing item is handed on for the store to refuse.
     /// </summary>
     public Task<Outcome> ToggleFavorite(IReadOnlyList<StashItem> items) =>
-        Change(items, FavoriteAct, FavoriteAction(!AllFavorites(items)), async (store, targets) =>
-        {
-            // A second press may come after the first took the item out of Favorites.
-            var current = (await Now(store, targets)).Select((item, index) => item ?? targets[index]).ToArray();
-            return await store.SetFavoriteWithChanges(targets, !AllFavorites(current));
-        });
+        Change(items, FavoriteAct, FavoriteAction(!AllFavorites(items)),
+            (store, targets) => store.ToggleFavoriteWithChanges(targets));
 
     /// <summary>Sets the flag on every item as given by the menu's entry.</summary>
     public Task<Outcome> SetFavorite(IReadOnlyList<StashItem> items, bool favorite) =>
@@ -226,19 +222,20 @@ public sealed class Organising(Listing listing, Notices notices)
     /// gives it back.
     /// </summary>
     internal Task<Outcome> PickTag(IReadOnlyList<StashItem> items, string tag, bool whileAnyCarries, OpenTagList? list = null) =>
-        Change(items, TagAct, (whileAnyCarries ? ItemTags.AnyCarry(items, tag) : ItemTags.AllCarry(items, tag)) ? ItemTags.RemoveAction : ItemTags.AddAction,
+        Change(items, TagAct, ItemTags.ShouldRemove(whileAnyCarries, items, tag) ? ItemTags.RemoveAction : ItemTags.AddAction,
             async (store, targets) =>
             {
-                if (list?.GivesBack(tag) == true)
+                var result = await store.ToggleExistingTag(targets, tag, whileAnyCarries, allowRecreate: list?.GivesBack(tag) == true);
+                if (list is not null)
                 {
-                    return await store.AddTagWithChanges(targets, tag);
-                }
-
-                var result = await store.ToggleExistingTag(targets, tag, whileAnyCarries);
-                if (list is not null && result.Outcomes.Any(outcome => outcome.Succeeded) && (await store.TagCounts()).Value is { } counts
-                    && !counts.Any(count => StringComparer.OrdinalIgnoreCase.Equals(count.Tag, tag)))
-                {
-                    list.LostLastItem(tag);
+                    if (result.EmptiedLastCarrier)
+                    {
+                        list.LostLastItem(tag);
+                    }
+                    else if (result.Outcomes.Any(outcome => outcome.Succeeded))
+                    {
+                        list.Restored(tag);
+                    }
                 }
 
                 return result;
@@ -251,7 +248,7 @@ public sealed class Organising(Listing listing, Notices notices)
         listing.Store is { } store ? (await Now(store, items)).OfType<StashItem>().ToList() : [];
 
     /// <summary>Whether every item is a favorite, so the menu offers Remove from Favorites and <c>Ctrl+D</c> unsets the flag.</summary>
-    public static bool AllFavorites(IReadOnlyList<StashItem> items) => items.Count > 0 && items.All(item => item.Favorite);
+    public static bool AllFavorites(IReadOnlyList<StashItem> items) => ItemFavorite.AllFavorites(items);
 
     /// <summary>
     /// The tags the items carry, each once, in spelling order ignoring case as the store compares tags: what Remove tag ▸

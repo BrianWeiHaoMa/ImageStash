@@ -36,19 +36,32 @@ internal sealed class TagChipOrder
 
     public void Edited()
     {
-        typed = null;
-        takePinnedOrder = true;
-        newlyUnpinned.Clear();
+        matchedQuery = null;
+        Rerank();
+        ClearPendingChoices();
+    }
+
+    /// <summary>Invalidates search-row places and matched query on Untagged toggle without discarding dead pinned places (G4, G5).</summary>
+    public void UntaggedChanged()
+    {
+        matchedQuery = null;
+        Rerank(resetPinnedPlaces: false);
         ClearPendingChoices();
     }
 
     /// <summary>Cancels queued tag-chip clicks without discarding held chip places (G5).</summary>
     public void CancelPendingChoices() => ClearPendingChoices();
 
-    public void RequestOrder()
+    public void RequestOrder(bool matchesStillValid = false)
     {
         takeUnfilteredOrder = true;
-        Edited();
+        if (!matchesStillValid)
+        {
+            matchedQuery = null;
+        }
+
+        Rerank();
+        ClearPendingChoices();
     }
 
     public void ForgetRead()
@@ -241,10 +254,10 @@ internal sealed class TagChipOrder
     }
 
     /// <summary>Ranks the search row afresh at its next showing without cancelling queued chip clicks (G5).</summary>
-    public void Rerank()
+    public void Rerank(bool resetPinnedPlaces = true)
     {
         typed = null;
-        takePinnedOrder = true;
+        takePinnedOrder |= resetPinnedPlaces;
         newlyUnpinned.Clear();
     }
 

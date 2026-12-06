@@ -548,6 +548,7 @@ public sealed class TagField : StackPanel
             return;
         }
 
+        var previousChosen = Chosen;
         suggested = counted;
         Suggestions = counted.Select(count => count.Tag).ToList();
         chosen = -1;
@@ -561,6 +562,18 @@ public sealed class TagField : StackPanel
             AutomationProperties.SetName(button, suggestion);
             button.Click += (_, _) => Committed?.Invoke(WithSuggestion(Text, suggestion));
             suggestionRow.Children.Add(button);
+        }
+
+        if (previousChosen is not null)
+        {
+            for (var i = 0; i < counted.Count; i++)
+            {
+                if (StringComparer.OrdinalIgnoreCase.Equals(counted[i].Tag, previousChosen))
+                {
+                    Choose(i);
+                    break;
+                }
+            }
         }
 
         UpdateSuggestionRow(box.IsFocused);

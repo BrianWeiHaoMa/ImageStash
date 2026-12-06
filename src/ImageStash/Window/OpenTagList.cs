@@ -58,6 +58,16 @@ public sealed class OpenTagList
         }
     }
 
+    /// <summary>A pick in this list just restored a carrier for <paramref name="tag"/>, so a queued second click toggles it off.</summary>
+    internal void Restored(string tag)
+    {
+        emptiedHere.Remove(tag);
+        if (!live.ContainsKey(tag))
+        {
+            live[tag] = new TagCount(tag, 1);
+        }
+    }
+
     /// <summary>The list closed: its next opening takes its rows anew.</summary>
     public void Close()
     {

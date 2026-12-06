@@ -132,6 +132,65 @@ public sealed class HotScoreTests
         Assert.AreEqual(one, thousand, "a fixed number of statements whatever the stash's size (E4)");
     }
 
+    [TestMethod]
+    public async Task SoftDeletedBatchSiblingDoesNotDepressSurvivingItemsHotScore()
+    {
+        using var stash = new TestStash();
+        var store = await stash.OpenCleanly();
+        var now = stash.Clock.Now;
+        var kept = await stash.Import("kept");
+        var deleted = await stash.Import("deleted");
+        await Use(store, now.AddDays(-1), kept, deleted);
+        await Use(store, now.AddDays(-1).AddMinutes(20), kept, deleted);
+
+        // Two shared uses a day ago score ~0.7937 each while both items are listed.
+        Assert.IsEmpty(await HotIds(store));
+
+        var marked = await store.Delete([deleted.Id]);
+        Assert.IsTrue(marked.Single().Succeeded);
+
+        // Soft-deleted sibling's uses are excluded immediately, before Delete Undo expires (G4, G18).
+        CollectionAssert.AreEqual(new[] { kept.Id }, await HotIds(store));
+    }
+
+    [TestMethod]
+    public async Task DuplicateSameMillisecondUsesOnOneItemCountAsOneItem()
+    {
+        using var stash = new TestStash();
+        var store = await stash.OpenCleanly();
+        var now = stash.Clock.Now;
+        var item = await stash.Import("dup");
+        var t0 = now.AddDays(-2);
+        await Use(store, t0, item);
+        await Use(store, t0, item);
+        await Use(store, t0.AddMinutes(20), item);
+
+        // Distinct item_id per timestamp gives 1 item at t0 (~0.63 + ~0.63 = ~1.26 >= 1.0), not halved to ~0.945.
+        CollectionAssert.AreEqual(new[] { item.Id }, await HotIds(store));
+    }
+
+    [TestMethod]
+    public async Task FutureUseTimestampClampsAgeToZeroInsteadOfInflatingScore()
+    {
+        using var stash = new TestStash();
+        var store = await stash.OpenCleanly();
+        var now = stash.Clock.Now;
+        var pairA = await stash.Import("pair a");
+        var pairB = await stash.Import("pair b");
+        var futureSingle = await stash.Import("future single");
+        var twoUses = await stash.Import("two uses");
+
+        // A 2-item batch use in the future clamps age to 0 -> weight 0.5 each (not >= 1.0).
+        await Use(store, now.AddDays(10), pairA, pairB);
+        // A single use far in the future clamps age to 0 -> weight 1.0 (never > 1.0 or +Infinity).
+        await Use(store, now.AddDays(10000), futureSingle);
+        // Two real uses a day ago score ~1.587, which must outrank the clamped 1.0 future use.
+        await Use(store, now.AddDays(-1), twoUses);
+        await Use(store, now.AddDays(-1).AddMinutes(20), twoUses);
+
+        CollectionAssert.AreEqual(new[] { twoUses.Id, futureSingle.Id }, await HotIds(store));
+    }
+
     private static async Task<int> StatementsOfHot(int count)
     {
         var (found, statements) = await StoreStatements.Count(now => $"""
