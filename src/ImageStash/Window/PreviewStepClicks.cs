@@ -19,9 +19,12 @@ public sealed class PreviewStepClicks
     private readonly Func<StashItem?> shown;
     private readonly Func<bool> closing;
     private readonly Editing editing;
+    private readonly Func<Task<Outcome>?>? pendingCommit;
+    private readonly Func<long>? sessionEpoch;
+    private readonly Func<(bool Showing, long HideEpoch)>? windowState;
 
-    /// <summary>The latest click's turn, which the next click's waits for; true when it completed without a refused commit.</summary>
-    private Task<bool> turn = Task.FromResult(true);
+    /// <summary>The latest click's turn, which the next click's waits for; carries its stamp so a fresh session/restore is never cancelled by an older invalidated queue.</summary>
+    private Task<TurnOutcome> turn = Task.FromResult(new TurnOutcome(true, default));
 
     /// <summary>Whether no step commit/move turn is currently in flight.</summary>
     public bool Idle => turn.IsCompleted;
@@ -29,68 +32,139 @@ public sealed class PreviewStepClicks
     /// <param name="shown">The item the preview shows, null while it is closed.</param>
     /// <param name="closing">Whether a close asked while a commit was in flight waits for its answer (Esc, Space, Back).</param>
     /// <param name="editing">The window's edit, which an edit opening over the preview drops a waiting move for.</param>
-    public PreviewStepClicks(PreviewStepping stepping, Func<StashItem?> shown, Func<bool> closing, Editing editing)
+    /// <param name="pendingCommit">An already-submitted name or tag commit still in flight (e.g. from Enter), or null when none runs.</param>
+    /// <param name="sessionEpoch">Independent preview open/close generation, unchanged across queue-driven step moves.</param>
+    /// <param name="windowState">Whether the window is currently showing and its monotonic hide/minimise epoch.</param>
+    public PreviewStepClicks(
+        PreviewStepping stepping,
+        Func<StashItem?> shown,
+        Func<bool> closing,
+        Editing editing,
+        Func<Task<Outcome>?>? pendingCommit = null,
+        Func<long>? sessionEpoch = null,
+        Func<(bool Showing, long HideEpoch)>? windowState = null)
     {
         this.stepping = stepping;
         this.shown = shown;
         this.closing = closing;
         this.editing = editing;
+        this.pendingCommit = pendingCommit;
+        this.sessionEpoch = sessionEpoch;
+        this.windowState = windowState;
     }
 
     /// <summary>Whether the button stepping <paramref name="way"/> does anything now: where the step's rule gives an item (G19, G7).</summary>
     public bool Available(StepWay way) => stepping.Next(way) is not null;
 
     /// <summary>
-    /// A click on the button stepping <paramref name="way"/>, or a PageUp/PageDown from inside a preview field, after every
-    /// earlier turn: the next item decided now, then <paramref name="commitDraft"/>, which commits what the preview's name or
-    /// tag field holds as its Enter does and answers that commit with the read of its answer, or null when nothing is typed,
-    /// asked until it answers null; then the move, once each commit has succeeded and nothing has closed, covered or moved the
-    /// preview meanwhile, returning focus to the field captured by <paramref name="activeField"/> via <paramref name="restoreField"/>.
+    /// A click on the button stepping <paramref name="way"/>, a PageUp/PageDown from inside a preview field, or an
+    /// outside-field step key while a commit is in flight, after every earlier turn: awaits any in-flight commit and
+    /// commits what the preview's name or tag field holds via <paramref name="commitDraft"/> until settled, then
+    /// recomputes the neighbor on the settled list (falling back to the item's former index if it left the list) and
+    /// moves once nothing has closed, hidden, covered, or independently reopened the preview meanwhile, returning focus
+    /// to the field captured by <paramref name="activeField"/> via <paramref name="restoreField"/>.
     /// </summary>
     public Task Click(StepWay way, Func<Task<Outcome>?> commitDraft, Func<PreviewField>? activeField = null, Action<PreviewField>? restoreField = null)
     {
         var queued = !turn.IsCompleted;
-        turn = Run(turn, queued, way, commitDraft, activeField, restoreField);
+        var stamp = CaptureStamp();
+        turn = Run(turn, queued, stamp, way, commitDraft, activeField, restoreField);
         return turn;
     }
 
-    private async Task<bool> Run(Task<bool> earlier, bool queued, StepWay way, Func<Task<Outcome>?> commitDraft, Func<PreviewField>? activeField, Action<PreviewField>? restoreField)
+    private async Task<TurnOutcome> Run(
+        Task<TurnOutcome> earlier,
+        bool queued,
+        TurnStamp stamp,
+        StepWay way,
+        Func<Task<Outcome>?> commitDraft,
+        Func<PreviewField>? activeField,
+        Action<PreviewField>? restoreField)
     {
-        if (!await earlier && queued)
+        var previous = await earlier;
+        if (!previous.Succeeded && queued && previous.Stamp == stamp)
         {
-            // A step queued behind a commit that was refused stops with it, leaving the preview on the item the refusal names.
-            return false;
+            // A step queued in the same preview/window epoch behind a refused commit or invalidation stops with it.
+            return new(false, stamp);
         }
 
-        if (shown() is not { } from || !Stays(from) || stepping.Next(way) is not { } next)
+        if (!SameTurn(stamp) || shown() is not { } from || !Stays(from))
         {
-            return true;
+            return new(false, stamp);
         }
 
-        // Capture which field held focus before CommitDraft ends or moves it.
+        // Capture which field held focus before any commit ends or moves it.
         var field = activeField?.Invoke() ?? PreviewField.None;
 
-        // Again after each answer: a name typed again while the store answered is committed too, never dropped by the move.
-        while (commitDraft() is { } commit)
+        // Await any already-submitted commit (e.g. Enter) before checking the boundary, since it may reorder the item (G17, G19).
+        while (pendingCommit?.Invoke() is { } inFlight)
         {
-            var outcome = await commit;
-            if (!outcome.Succeeded)
+            var outcome = await inFlight;
+            if (!outcome.Succeeded || !SameTurn(stamp) || shown()?.Id != from.Id || !Stays(from))
             {
-                return false;
-            }
-
-            if (shown()?.Id != from.Id || !Stays(from))
-            {
-                return true;
+                return new(false, stamp);
             }
         }
 
-        if (stepping.MoveTo(next) && field != PreviewField.None)
+        // G19: at the list's first or last item, the step that way does nothing and leaves any unsubmitted draft untouched.
+        if (stepping.Next(way) is null)
         {
+            return new(true, stamp);
+        }
+
+        // Commit any dirty draft (and any follow-up commit) before deciding the post-commit neighbor (G17, G19).
+        var committed = false;
+        while (true)
+        {
+            var commit = pendingCommit?.Invoke() ?? commitDraft();
+            if (commit is null)
+            {
+                break;
+            }
+
+            committed = true;
+            var outcome = await commit;
+            if (!outcome.Succeeded || !SameTurn(stamp) || shown()?.Id != from.Id || !Stays(from))
+            {
+                return new(false, stamp);
+            }
+        }
+
+        if (stepping.Next(way) is { } next)
+        {
+            if (stepping.MoveTo(next) && field != PreviewField.None)
+            {
+                restoreField?.Invoke(field);
+            }
+        }
+        else if (committed && field != PreviewField.None)
+        {
+            // A rename that moved the item onto the boundary closed the name box on commit: keep focus in that field (G19).
             restoreField?.Invoke(field);
         }
 
-        return true;
+        return new(true, stamp);
+    }
+
+    private readonly record struct TurnStamp(long Session, long HideEpoch);
+    private readonly record struct TurnOutcome(bool Succeeded, TurnStamp Stamp);
+
+    private TurnStamp CaptureStamp() => new(
+        sessionEpoch?.Invoke() ?? 0,
+        windowState?.Invoke().HideEpoch ?? 0);
+
+    private bool SameTurn(TurnStamp stamp)
+    {
+        if (windowState is not null)
+        {
+            var (showing, hideEpoch) = windowState();
+            if (!showing || hideEpoch != stamp.HideEpoch)
+            {
+                return false;
+            }
+        }
+
+        return (sessionEpoch?.Invoke() ?? 0) == stamp.Session;
     }
 
     /// <summary>Whether a move from <paramref name="from"/> may still be made: no close waits and no edit opens or is open over it.</summary>

@@ -132,6 +132,9 @@ public sealed partial class ThumbnailGrid : Control
     /// <summary>The rows as last laid out, which the arrow keys move through (Listing.MoveFocus).</summary>
     public IReadOnlyList<GridRow> Rows => rows;
 
+    /// <summary>Stops any playing animation immediately when the thumbnail size changes, so a fast round-trip always re-reads from disk (G6).</summary>
+    public void StopPlayback() => playback.Play(null);
+
     /// <summary>Set while the preview covers the grid, whose animation is then the one playing, so no tile plays (G6).</summary>
     public bool Covered
     {
@@ -263,7 +266,7 @@ public sealed partial class ThumbnailGrid : Control
                         context.DrawImage(picture, JustifiedRows.Cover(picture.PixelSize.Width, picture.PixelSize.Height, box.Width, box.Height), box);
                     }
                 }
-                else if (thumbnails.CouldNotRead(key))
+                else if (thumbnails.CouldNotRead(key, item.FilePath))
                 {
                     var glyph = Text("", IconFace, 16, mark);
                     context.DrawText(glyph, box.Center - new Point(glyph.Width / 2, glyph.Height / 2));
@@ -522,7 +525,7 @@ public sealed partial class ThumbnailGrid : Control
         var (top, height) = View();
         var (first, last) = JustifiedRows.InView(rows, top, height, 0);
         var step = size();
-        StashItem? Playable(StashItem? item) => item is null || thumbnails.CouldNotRead(ThumbnailKey.Of(item, step)) ? null : item;
+        StashItem? Playable(StashItem? item) => item is null || thumbnails.CouldNotRead(ThumbnailKey.Of(item, step), item.FilePath) ? null : item;
         var inView = Enumerable.Range(first, Math.Max(0, last - first + 1)).SelectMany(r => rows[r].Tiles);
         var focused = listing.Focused is { } id ? inView.FirstOrDefault(tile => tile.Id == id) : null;
         var playing = Listing.PlayingItem(Playable(HoveredTile()?.Item), Playable(focused is null ? null : laidOutItems[focused.Index]));
@@ -566,6 +569,7 @@ public sealed partial class ThumbnailGrid : Control
             .Concat(Enumerable.Range(last + 1, Math.Max(0, to - last)))
             .Concat(Enumerable.Range(from, Math.Max(0, Math.Min(first, to + 1) - from)).Reverse());
         var step = size();
+        thumbnails.UseSize(step);
         thumbnails.Want(order
             .SelectMany(r => rows[r].Tiles)
             .Select(tile => Request(laidOutItems[tile.Index], step))

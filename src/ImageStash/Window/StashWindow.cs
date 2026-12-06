@@ -67,6 +67,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     private readonly TagKey tagKey;
     private readonly PreviewStepping previewSteps;
     private readonly PreviewStepFromField previewStepFromField;
+    private readonly WindowShowing windowShowing;
     private readonly WindowStatus status;
     private readonly FooterHints footerHints;
     private readonly SizeWheel sizeWheel = new();
@@ -122,6 +123,8 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         // A size stepped here or chosen on the Settings page: the grid lays its rows out again at it (G6, G32).
         ThumbnailSizing.Changed += () =>
         {
+            thumbnails.UseSize(ThumbnailSizing.Current);
+            grid.StopPlayback();
             grid.InvalidateMeasure();
             grid.InvalidateVisual();
         };
@@ -134,7 +137,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         import.FollowScopeChoices(keys);
         // Esc in the field gives focus back to where Ctrl+T was pressed, the box or the grid (G7).
         tagKey = new TagKey(listing, () => preview.IsOpen, preview.FocusTags, () => tagField.IsVisible, items => tagField.Open(items, FocusManager?.GetFocusedElement() ?? grid));
-        previewSteps = new PreviewStepping(listing, () => preview.Item, item => preview.Open(item));
+        previewSteps = new PreviewStepping(listing, () => preview.Item, preview.OpenFromStep);
         preview.Steps = previewSteps;
         editor = new EditorOverlay(failure => notices.Raise(failure), seams.Fonts);
         footerHints = new FooterHints(listing, pasteTarget, handoff, notices.Clock);
@@ -151,8 +154,11 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         Content = WindowLayout.Rows(head, scopes, body, status.Footer, preview, editor, overBody, chrome.Edge);
         preview.Changed += Cover;
         preview.Changed += previewSteps.Observe;
+        // The notices' clock and queued preview steps follow window visibility and minimise transitions (G16, G19).
+        windowShowing = new WindowShowing(notices, status.NoticesShowing);
         // The preview's ‹ and › and PageUp/PageDown from inside its fields commit first and keep focus in the field (G19).
-        var stepClicks = new PreviewStepClicks(previewSteps, () => preview.Item, () => preview.ClosingAfterCommit, editing);
+        var stepClicks = new PreviewStepClicks(previewSteps, () => preview.Item, () => preview.ClosingAfterCommit, editing,
+            () => preview.PendingCommit, () => preview.StepSession, () => (windowShowing.IsShowing, windowShowing.HideEpoch));
         previewStepFromField = new PreviewStepFromField(stepClicks, preview.CommitDraft, () => preview.ActiveField, preview.FocusField);
         preview.StepButtons.Clicked += way => _ = previewStepFromField.Step(way);
         preview.Changed += () => preview.StepButtons.Show(stepClicks);
@@ -372,7 +378,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         listing.LetGoWhenWithdrawn(() => Task.WhenAll(grid.LetGo(), preview.LetGo(), editing.LetGo()));
         notices.Changed += status.ShowNotices;
         // The notices' clock runs only while the window shows, a hide of any kind or a minimise stopping it (G16).
-        new WindowShowing(notices, status.NoticesShowing).Follow(this);
+        windowShowing.Follow(this);
         busy.Follow(ShowBusy);
         paste.Changed += () => editor.ShowPasteProgress(paste.Busy);
         pasteTarget.Changed += status.ShowHints;
@@ -567,7 +573,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
             case KeyAction.StepOn:
                 var stepWay = action == KeyAction.StepBack ? StepWay.Back : StepWay.On;
                 var field = PreviewStepFromField.FieldFor(place);
-                if (field != PreviewField.None || previewStepFromField.InFlight)
+                if (field != PreviewField.None || previewStepFromField.InFlight || preview.PendingCommit is not null)
                 {
                     // When queued behind an in-flight field step, read ActiveField once that step restores it.
                     _ = previewStepFromField.Step(stepWay, field != PreviewField.None ? field : null);

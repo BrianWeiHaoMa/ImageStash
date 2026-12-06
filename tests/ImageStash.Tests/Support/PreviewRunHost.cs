@@ -28,7 +28,7 @@ public sealed class PreviewRunHost
             listed.Editing, itemMenu, listed.Notices, listed.Stash.Clock, listed.PasteTarget, _ => { }, new Border());
         Stepping = new PreviewStepping(listed.Listing, () => Preview.Item, item =>
         {
-            Preview.Open(item);
+            Preview.OpenFromStep(item);
             SetPlace(KeyPlace.Preview);
         });
         Preview.Steps = Stepping;
@@ -48,7 +48,8 @@ public sealed class PreviewRunHost
             Preview.Open(item, editingName: true, byPerson: false);
             SetPlace(KeyPlace.PreviewName);
         };
-        StepClicks = new PreviewStepClicks(Stepping, () => Preview.Item, () => Preview.ClosingAfterCommit, listed.Editing);
+        StepClicks = new PreviewStepClicks(Stepping, () => Preview.Item, () => Preview.ClosingAfterCommit, listed.Editing,
+            () => Preview.PendingCommit, () => Preview.StepSession, () => (listed.WindowShowing.IsShowing, listed.WindowShowing.HideEpoch));
         StepFromField = new PreviewStepFromField(StepClicks, Preview.CommitDraft, () => ActiveField, RestoreField);
         Preview.StepButtons.Clicked += way => LastStep = StepFromField.Step(way);
         Preview.Changed += () => Preview.StepButtons.Show(StepClicks);
@@ -132,7 +133,7 @@ public sealed class PreviewRunHost
             case KeyAction.StepOn:
                 var way = action == KeyAction.StepBack ? StepWay.Back : StepWay.On;
                 var field = PreviewStepFromField.FieldFor(Place);
-                if (field != PreviewField.None || StepFromField.InFlight)
+                if (field != PreviewField.None || StepFromField.InFlight || Preview.PendingCommit is not null)
                 {
                     LastStep = StepFromField.Step(way, field != PreviewField.None ? field : null);
                     await LastStep;

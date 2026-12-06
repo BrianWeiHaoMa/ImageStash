@@ -88,8 +88,26 @@ public sealed class ListedStash : IDisposable
         PasteKey = new PasteKey(Paste, Editing);
         // The window's controls are not here: the preview and the "Tags of …" field are what a check says they are.
         TagKey = new TagKey(Listing, () => PreviewOpen, () => PreviewTagsFocused++, () => TagFieldItems.Count > 0, items => TagFieldItems = items);
-        PreviewStepping = new PreviewStepping(Listing, () => PreviewOpen ? PreviewItem : null, item => PreviewItem = item);
-        PreviewStepClicks = new PreviewStepClicks(PreviewStepping, () => PreviewOpen ? PreviewItem : null, () => PreviewClosing, Editing);
+        PreviewStepping = new PreviewStepping(Listing, () => PreviewOpen ? PreviewItem : null, item =>
+        {
+            steppingPreview = true;
+            try
+            {
+                PreviewItem = item;
+            }
+            finally
+            {
+                steppingPreview = false;
+            }
+        });
+        PreviewStepClicks = new PreviewStepClicks(
+            PreviewStepping,
+            () => PreviewOpen ? PreviewItem : null,
+            () => PreviewClosing,
+            Editing,
+            () => PreviewPendingCommit is { IsCompleted: false } pending ? pending : null,
+            () => previewSession,
+            () => (WindowShowing.IsShowing, WindowShowing.HideEpoch));
         CaptureNotification = new CaptureNotification(Stacks, Listing, Handoff, new NoWindowShown(), TestStash.ShortRetry, Editing.CloseRemovedItem, Editing.TrackItemChange);
         // The summon as the window's activation treats the target: its own showing keeps it, the tray's reads the window it gained focus from.
         _ = new NotificationOpening(CaptureNotification, PasteTarget, Target, (keepsTarget, stoodOn) =>
@@ -333,7 +351,18 @@ public sealed class ListedStash : IDisposable
     public TagKey TagKey { get; }
 
     /// <summary>Whether the preview is open, as a check says; none of its controls is here.</summary>
-    public bool PreviewOpen { get; set; }
+    public bool PreviewOpen
+    {
+        get => previewOpen;
+        set
+        {
+            if (previewOpen != value)
+            {
+                previewOpen = value;
+                previewSession++;
+            }
+        }
+    }
 
     /// <summary>
     /// The item the open preview shows, as a check opens it and as <see cref="PreviewStepping"/> moves it; setting it is
@@ -345,9 +374,21 @@ public sealed class ListedStash : IDisposable
         set
         {
             previewItem = value;
+            if (!steppingPreview)
+            {
+                previewSession++;
+            }
+
             PreviewStepping.Observe();
         }
     }
+
+    /// <summary>An already-submitted name or tag commit still in flight, as a check sets it to test outside-field stepping.</summary>
+    public Task<Outcome>? PreviewPendingCommit { get; set; }
+
+    private bool previewOpen;
+    private long previewSession;
+    private bool steppingPreview;
 
     /// <summary>The arrows' act in the preview, over <see cref="PreviewOpen"/> and <see cref="PreviewItem"/> in place of the preview control.</summary>
     public PreviewStepping PreviewStepping { get; }
@@ -462,10 +503,17 @@ public sealed class ListedStash : IDisposable
 
                 break;
             case KeyAction.StepBack:
-                PreviewStepping.Step(StepWay.Back);
-                break;
             case KeyAction.StepOn:
-                PreviewStepping.Step(StepWay.On);
+                var stepWay = action == KeyAction.StepBack ? StepWay.Back : StepWay.On;
+                if (!PreviewStepClicks.Idle || PreviewPendingCommit is { IsCompleted: false })
+                {
+                    await PreviewStepClicks.Click(stepWay, () => null);
+                }
+                else
+                {
+                    PreviewStepping.Step(stepWay);
+                }
+
                 break;
             case KeyAction.TogglePreview when PreviewOpen:
                 PreviewOpen = false;

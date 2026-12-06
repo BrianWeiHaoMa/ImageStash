@@ -22,7 +22,7 @@ public sealed class Playback<TImage>(
     Func<MediaFrame, TImage> toImage,
     Action<Action> onUiThread,
     Action<TImage> release,
-    Action<ThumbnailKey, Failure> couldNotRead)
+    Action<ThumbnailRequest, Failure> couldNotRead)
     where TImage : class
 {
     private readonly object gate = new();
@@ -176,7 +176,7 @@ public sealed class Playback<TImage>(
         waking.TrySetResult();
         if (failedRequest is not null)
         {
-            couldNotRead(failedRequest.Key, FrameBitmap.NoMemory(failedRequest.Name));
+            couldNotRead(failedRequest, FrameBitmap.NoMemory(failedRequest.Name));
         }
 
         Changed?.Invoke();
@@ -351,7 +351,7 @@ public sealed class Playback<TImage>(
 
                 if (outOfMemory)
                 {
-                    couldNotRead(request.Key, FrameBitmap.NoMemory(request.Name));
+                    couldNotRead(request, FrameBitmap.NoMemory(request.Name));
                 }
 
                 Changed?.Invoke();
@@ -384,7 +384,7 @@ public sealed class Playback<TImage>(
             release(before);
         }
 
-        couldNotRead(request.Key, failure);
+        couldNotRead(request, failure);
         Changed?.Invoke();
     });
 }

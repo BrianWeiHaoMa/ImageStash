@@ -200,7 +200,7 @@ public sealed class ThumbnailBoundsTests
             },
             onUiThread: action => action(),
             release: released.Add,
-            couldNotRead: (key, failure) => failures.Add((key, failure)));
+            couldNotRead: (request, failure) => failures.Add((request.Key, failure)));
 
         var request = new ThumbnailRequest(new ThumbnailKey(1, 0, ThumbnailSize.Medium), MediaFixtures.Path("animated.gif"), "animated.gif", 64);
 
@@ -236,7 +236,7 @@ public sealed class ThumbnailBoundsTests
                 }
             },
             release: released.Add,
-            couldNotRead: (key, failure) => failures.Add((key, failure)));
+            couldNotRead: (request, failure) => failures.Add((request.Key, failure)));
 
         playback2.Play(request);
         // Deliver exactly frame 0 on UI thread.

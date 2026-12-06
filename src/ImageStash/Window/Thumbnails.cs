@@ -47,7 +47,7 @@ public sealed class Thumbnails<TImage>(
     private readonly object gate = new();
     private readonly Dictionary<ThumbnailKey, (TImage Image, long Bytes, LinkedListNode<ThumbnailKey> Use, string Path)> cache = [];
     private readonly LinkedList<ThumbnailKey> uses = new();
-    private readonly HashSet<ThumbnailKey> marked = [];
+    private readonly Dictionary<ThumbnailKey, string> marked = [];
     private readonly HashSet<ThumbnailKey> failedToRead = [];
     private readonly Dictionary<ThumbnailKey, string> decoding = [];
     private readonly HashSet<ThumbnailKey> superseded = [];
@@ -122,7 +122,16 @@ public sealed class Thumbnails<TImage>(
     {
         lock (gate)
         {
-            return marked.Contains(key);
+            return marked.ContainsKey(key);
+        }
+    }
+
+    /// <summary>Whether <paramref name="key"/> at <paramref name="path"/> is marked as unreadable or failed to read.</summary>
+    public bool CouldNotRead(ThumbnailKey key, string path)
+    {
+        lock (gate)
+        {
+            return marked.TryGetValue(key, out var failedPath) && SamePath(failedPath, path);
         }
     }
 
@@ -131,26 +140,65 @@ public sealed class Thumbnails<TImage>(
     {
         lock (gate)
         {
-            marked.ExceptWith(failedToRead);
+            foreach (var key in failedToRead)
+            {
+                marked.Remove(key);
+            }
+
             failedToRead.Clear();
             Start();
         }
     }
 
     /// <summary>
-    /// The picture of <paramref name="key"/> could not be read after all, as its animation's play found: the tile
-    /// drops what it showed and shows the mark, as if its thumbnail had failed so (G35). Called on the UI thread.
+    /// The picture of <paramref name="request"/> could not be read after all, as its animation's play found: the tile
+    /// drops what it showed and shows the mark, as if its thumbnail had failed so (G35). A late failure for an older
+    /// path or retired thumbnail size is ignored so it never evicts or marks a renamed or resized item (G6). Called on
+    /// the UI thread.
     /// </summary>
-    public void ReadFailed(ThumbnailKey key, Failure failure)
+    public void ReadFailed(ThumbnailRequest request, Failure failure)
     {
         lock (gate)
         {
-            Drop(key);
-            Mark(key, failure);
+            if (wantedSizes.Count > 0 && !wantedSizes.Contains(request.Key.Size))
+            {
+                return;
+            }
+
+            if (wantedPaths.TryGetValue(request.Key, out var currentPath) && !SamePath(currentPath, request.Path))
+            {
+                return;
+            }
+
+            if (cache.TryGetValue(request.Key, out var entry) && !SamePath(entry.Path, request.Path))
+            {
+                return;
+            }
+
+            Drop(request.Key);
+            Mark(request.Key, request.Path, failure);
         }
 
         Told(failure);
         Arrived?.Invoke();
+    }
+
+    /// <summary>
+    /// The grid's thumbnail size is now <paramref name="size"/> (G6, G32): every picture kept, mark held, and read
+    /// under way at any other size is let go at once, even while the grid shows zero items.
+    /// </summary>
+    public void UseSize(ThumbnailSize size)
+    {
+        lock (gate)
+        {
+            if (wantedSizes.Count == 1 && wantedSizes.Contains(size))
+            {
+                return;
+            }
+
+            wantedSizes = [size];
+            LetGoOfOtherSizes();
+        }
     }
 
     /// <summary>The tiles in view, in the order they should arrive; replaces what was asked for before.</summary>
@@ -173,6 +221,12 @@ public sealed class Thumbnails<TImage>(
                 if (cache.TryGetValue(request.Key, out var entry) && !SamePath(entry.Path, request.Path))
                 {
                     Drop(request.Key);
+                }
+
+                if (marked.TryGetValue(request.Key, out var failedPath) && !SamePath(failedPath, request.Path))
+                {
+                    marked.Remove(request.Key);
+                    failedToRead.Remove(request.Key);
                 }
 
                 if (decoding.TryGetValue(request.Key, out var reading) && !SamePath(reading, request.Path))
@@ -227,7 +281,7 @@ public sealed class Thumbnails<TImage>(
                 break;
             }
 
-            if (cache.ContainsKey(request.Key) || marked.Contains(request.Key) || !decoding.TryAdd(request.Key, request.Path))
+            if (cache.ContainsKey(request.Key) || marked.ContainsKey(request.Key) || !decoding.TryAdd(request.Key, request.Path))
             {
                 continue;
             }
@@ -328,7 +382,9 @@ public sealed class Thumbnails<TImage>(
             var changed = failure is not null && MediaDecoder.IsChanged(failure);
             lock (gate)
             {
-                stale = superseded.Remove(key);
+                stale = superseded.Remove(key)
+                    || (wantedPaths.TryGetValue(key, out var wantedPath) && !SamePath(wantedPath, request.Path))
+                    || (wantedSizes.Count > 0 && !wantedSizes.Contains(key.Size));
                 if (stale)
                 {
                     if (image is not null)
@@ -341,12 +397,12 @@ public sealed class Thumbnails<TImage>(
                     if (changed)
                     {
                         // Retries exhausted on a live swap: stop spinning silently, retriable on RetryFailed (G6).
-                        marked.Add(key);
+                        marked[key] = request.Path;
                         failedToRead.Add(key);
                     }
                     else
                     {
-                        Mark(key, failure);
+                        Mark(key, request.Path, failure);
                     }
                 }
                 else
@@ -378,12 +434,16 @@ public sealed class Thumbnails<TImage>(
     /// Marks a picture that could not be read: an unreadable one for good, any other until <see cref="RetryFailed"/>.
     /// Called holding the gate.
     /// </summary>
-    private void Mark(ThumbnailKey key, Failure? failure)
+    private void Mark(ThumbnailKey key, string path, Failure? failure)
     {
-        marked.Add(key);
+        marked[key] = path;
         if (Named(failure))
         {
             failedToRead.Add(key);
+        }
+        else
+        {
+            failedToRead.Remove(key);
         }
     }
 
@@ -408,9 +468,25 @@ public sealed class Thumbnails<TImage>(
     /// </summary>
     private void LetGoOfOtherSizes()
     {
+        if (wanted.Count > 0)
+        {
+            wanted = wanted.Where(request => wantedSizes.Contains(request.Key.Size)).ToList();
+        }
+
+        foreach (var key in wantedPaths.Keys.Where(key => !wantedSizes.Contains(key.Size)).ToList())
+        {
+            wantedPaths.Remove(key);
+        }
+
         foreach (var key in cache.Keys.Where(key => !wantedSizes.Contains(key.Size)).ToList())
         {
             Drop(key);
+        }
+
+        foreach (var key in marked.Keys.Where(key => !wantedSizes.Contains(key.Size)).ToList())
+        {
+            marked.Remove(key);
+            failedToRead.Remove(key);
         }
 
         superseded.UnionWith(decoding.Keys.Where(key => !wantedSizes.Contains(key.Size)));

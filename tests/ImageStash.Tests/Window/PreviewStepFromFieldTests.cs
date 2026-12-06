@@ -158,6 +158,7 @@ public sealed class PreviewStepFromFieldTests
                 await host.OpenPreview(items[0]);
                 host.FocusTagBox();
 
+                Task<KeyAction> step;
                 using (listed.Stash.HoldStore())
                 {
                     // Enter starts AddTags on items[0] while the store is held; box clears at once.
@@ -165,11 +166,15 @@ public sealed class PreviewStepFromFieldTests
                     await host.Press(Key.Enter);
                     Assert.AreEqual("", host.TagBox.Text);
 
-                    // PageDown with empty box steps immediately to items[1] while the commit is still in flight.
-                    Assert.AreEqual(KeyAction.StepOn, await host.Press(Key.PageDown));
-                    Assert.AreEqual(items[1].Id, host.Preview.Item?.Id);
-                    Assert.AreEqual(KeyPlace.PreviewTags, host.Place);
+                    // PageDown awaits the already-submitted Enter commit before stepping (G17, G19).
+                    step = host.Press(Key.PageDown);
+                    Assert.IsFalse(step.IsCompleted, "step awaits the in-flight Enter commit before moving");
+                    Assert.AreEqual(items[0].Id, host.Preview.Item?.Id);
                 }
+
+                Assert.AreEqual(KeyAction.StepOn, await step);
+                Assert.AreEqual(items[1].Id, host.Preview.Item?.Id);
+                Assert.AreEqual(KeyPlace.PreviewTags, host.Place);
 
                 await WaitUntil(async () => (await listed.Stash.All()).Single(i => i.Id == items[0].Id).Tags.Contains("delayed"));
                 var stored = await listed.Stash.All();

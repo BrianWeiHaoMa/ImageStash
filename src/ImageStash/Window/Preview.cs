@@ -64,6 +64,8 @@ public sealed class Preview : Border
     private StashItem? itemShown;
     private int reads;
     private int openings;
+    private long stepSession;
+    private bool steppingMove;
 
     /// <summary>What the facts were last stated from, which their times are stated again from as time passes.</summary>
     private (StashItem Item, long? FileBytes, UseHistory Uses, LayerList Layers)? stated;
@@ -291,6 +293,11 @@ public sealed class Preview : Border
 
         reads++;
         openings++;
+        if (!steppingMove)
+        {
+            stepSession++;
+        }
+
         Item = item;
         IsOpen = true;
         IsVisible = true;
@@ -396,6 +403,26 @@ public sealed class Preview : Border
         return committing;
     }
 
+    /// <summary>Independent preview opening/closing generation, unchanged by queue-driven stepping moves (G19).</summary>
+    public long StepSession => stepSession;
+
+    /// <summary>The in-flight name or tag commit, or null when no commit is currently running (G17, G19).</summary>
+    public Task<Outcome>? PendingCommit => committing.IsCompleted ? null : committing;
+
+    /// <summary>Opens <paramref name="item"/> as a queue-driven step move without invalidating queued step turns (G19).</summary>
+    internal void OpenFromStep(StashItem item)
+    {
+        steppingMove = true;
+        try
+        {
+            Open(item);
+        }
+        finally
+        {
+            steppingMove = false;
+        }
+    }
+
     /// <summary>Whether a close asked while a commit was in flight waits for its answer, so nothing moves the preview meanwhile (G2, G19).</summary>
     public bool ClosingAfterCommit => IsOpen && closingIn == openings;
 
@@ -452,6 +479,7 @@ public sealed class Preview : Border
         }
 
         reads++;
+        stepSession++;
         IsOpen = false;
         IsVisible = false;
         restating.Stop();
@@ -481,7 +509,9 @@ public sealed class Preview : Border
     /// drops every read before it. An item the stash no longer lists closes the preview; a read the store refuses keeps
     /// what shows and is named (G35).
     /// </summary>
-    public async Task Refresh()
+    public Task Refresh() => Refresh(retryOnChange: true);
+
+    private async Task Refresh(bool retryOnChange)
     {
         if (Item is not { } item || listing.Store is not { } store)
         {
@@ -495,25 +525,6 @@ public sealed class Preview : Border
             return;
         }
 
-        var (current, counts) = found.Value;
-        var uses = current is null ? null : await store.UseHistory(item.Id);
-        if (read != reads || !ReferenceEquals(listing.Store, store))
-        {
-            return;
-        }
-
-        var fileBytes = current is null ? null : await Task.Run(() => PreviewFacts.FileLength(current.FilePath));
-        if (read != reads || !ReferenceEquals(listing.Store, store))
-        {
-            return;
-        }
-
-        var layers = current is null ? null : await PreviewFacts.EditedLayers(store, current);
-        if (read != reads || !ReferenceEquals(listing.Store, store))
-        {
-            return;
-        }
-
         if (!found.Succeeded)
         {
             tags.Field.CatalogueReadFailed();
@@ -521,6 +532,7 @@ public sealed class Preview : Border
             return;
         }
 
+        var (current, counts) = found.Value;
         if (current is null)
         {
             // Its own Delete decides what shows next, once that Delete has answered.
@@ -532,20 +544,75 @@ public sealed class Preview : Border
             return;
         }
 
-        tags.Show(Organising.CarriedTags([current]), counts);
-        if (uses is { Succeeded: false } || layers is { Succeeded: false })
+        var uses = await store.UseHistory(item.Id);
+        if (read != reads || !ReferenceEquals(listing.Store, store))
         {
-            notices.Raise(uses?.Failure ?? layers!.Failure!);
             return;
         }
 
+        var fileBytes = await Task.Run(() => PreviewFacts.FileLength(current.FilePath));
+        if (read != reads || !ReferenceEquals(listing.Store, store))
+        {
+            return;
+        }
+
+        var layersAndItem = await PreviewFacts.EditedLayersWithItem(store, current);
+        if (read != reads || !ReferenceEquals(listing.Store, store))
+        {
+            return;
+        }
+
+        // Check deletion or mid-refresh supersession before publishing `current`, so a retired path is never decoded or shown.
+        if (layersAndItem.Succeeded && layersAndItem.Value.Item is null)
+        {
+            if (item.Id != deletingShown)
+            {
+                Close();
+            }
+
+            return;
+        }
+
+        if (layersAndItem.Succeeded && layersAndItem.Value.Item is { } latest && !SamePicture(current, latest))
+        {
+            ClearIncompatibleFacts(latest);
+            if (retryOnChange && read == reads && ReferenceEquals(listing.Store, store))
+            {
+                await Refresh(retryOnChange: false);
+            }
+
+            return;
+        }
+
+        tags.Show(Organising.CarriedTags([current]), counts);
         Item = current;
         name.Show(current);
         picture.Show(current);
-        stated = (current, fileBytes, uses!.Value!, layers!.Value!);
+
+        if (!uses.Succeeded || !layersAndItem.Succeeded)
+        {
+            ClearIncompatibleFacts(current);
+            notices.Raise(!uses.Succeeded ? uses.Failure! : layersAndItem.Failure!);
+            Changed?.Invoke();
+            return;
+        }
+
+        stated = (current, fileBytes, uses.Value!, layersAndItem.Value.Layers);
         RestateTimes();
         Changed?.Invoke();
     }
+
+    private void ClearIncompatibleFacts(StashItem current)
+    {
+        if (stated is { } old && !SamePicture(old.Item, current))
+        {
+            ShowFacts([]);
+        }
+    }
+
+    private static bool SamePicture(StashItem a, StashItem b) =>
+        a.Id == b.Id && a.RenderedRevision == b.RenderedRevision && a.Edited == b.Edited
+        && string.Equals(a.FilePath, b.FilePath, StringComparison.Ordinal);
 
     /// <summary>
     /// Enter: the handoff on the item, into <paramref name="target"/> or onto the clipboard (G8); a paste's hide closes the

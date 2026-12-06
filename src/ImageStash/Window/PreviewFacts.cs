@@ -50,8 +50,24 @@ public static class PreviewFacts
             return Outcome<LayerList>.Of(LayerList.Empty);
         }
 
+        var read = await EditedLayersWithItem(store, item);
+        return !read.Succeeded ? read.Failure : Outcome<LayerList>.Of(read.Value.Layers);
+    }
+
+    /// <summary>
+    /// Reads the item's rendered layers alongside the store's current item snapshot so callers can confirm
+    /// revision/path consistency across a multi-step refresh without duplicating the rendered-layer projection.
+    /// </summary>
+    internal static async Task<Outcome<(LayerList Layers, StashItem? Item)>> EditedLayersWithItem(StashStore store, StashItem item)
+    {
+        if (!item.Edited)
+        {
+            var current = await store.Item(item.Id);
+            return !current.Succeeded ? current.Failure : Outcome<(LayerList, StashItem?)>.Of((LayerList.Empty, current.Value));
+        }
+
         var read = await store.ForEdit(item.Id);
-        return !read.Succeeded ? read.Failure : Outcome<LayerList>.Of(read.Value?.RenderedLayers ?? LayerList.Empty);
+        return !read.Succeeded ? read.Failure : Outcome<(LayerList, StashItem?)>.Of((read.Value?.RenderedLayers ?? LayerList.Empty, read.Value?.Item));
     }
 
     /// <summary>"Edited here:", the list's kinds once each in list order by F7's names, and that the original is kept.</summary>

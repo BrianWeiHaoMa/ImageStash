@@ -88,7 +88,7 @@ public sealed class PreviewStepClicksTests
     }
 
     [TestMethod]
-    public async Task ARenameThatReordersTheResultsStepsToTheItemThatFollowedItBeforeTheRename()
+    public async Task ARenameThatReordersTheResultsStepsToItsPostCommitNeighbor()
     {
         using var listed = await ListedStash.Open();
         foreach (var name in new[] { "cat a", "cat b", "bobcat", "wildcat" })
@@ -102,12 +102,12 @@ public sealed class PreviewStepClicksTests
         var results = listed.Listing.Items;
         OpenOn(listed, results[2]);
 
-        // Renamed so "cat" starts a word, it moves to the results' head, before "cat b".
+        // Renamed so "cat" starts a word, it moves to the results' head, before "cat b" (G19: commit first, then step).
         await listed.PreviewStepClicks.Click(StepWay.On, Typed(() => listed.Renaming.Rename(listed.PreviewItem!, "cat wild")));
 
         CollectionAssert.AreEqual(new[] { "cat wild", "cat b", "cat a", "bobcat" }, Names(listed), "the rename reordered the results");
-        Assert.AreEqual(results[3].Id, listed.PreviewItem?.Id, "the item that followed it when the click was made");
-        CollectionAssert.AreEqual(new[] { results[3].Id }, listed.Listing.Selection.ToList());
+        Assert.AreEqual(results[0].Id, listed.PreviewItem?.Id, "steps to the post-commit neighbor that now follows it");
+        CollectionAssert.AreEqual(new[] { results[0].Id }, listed.Listing.Selection.ToList());
     }
 
     [TestMethod]

@@ -11,14 +11,27 @@ namespace ImageStash.Window;
 /// </summary>
 public sealed class WindowShowing(Notices notices, Action<bool>? alsoTold = null)
 {
+    /// <summary>Whether the window is currently visible and not minimised.</summary>
+    public bool IsShowing { get; private set; }
+
+    /// <summary>Monotonic counter incremented whenever the window hides or minimises, so queued actions can drop across a hide-and-reshow cycle.</summary>
+    public long HideEpoch { get; private set; }
+
     /// <summary>Whether a window <paramref name="visible"/> and <paramref name="minimised"/> or not is showing.</summary>
     public static bool Shows(bool visible, bool minimised) => visible && !minimised;
 
     /// <summary>The window is now <paramref name="visible"/> or not, and <paramref name="minimised"/> or not.</summary>
     public void Seen(bool visible, bool minimised)
     {
-        notices.WindowShows(Shows(visible, minimised));
-        alsoTold?.Invoke(Shows(visible, minimised));
+        var showing = Shows(visible, minimised);
+        if (IsShowing && !showing)
+        {
+            HideEpoch++;
+        }
+
+        IsShowing = showing;
+        notices.WindowShows(showing);
+        alsoTold?.Invoke(showing);
     }
 
     /// <summary>Follows <paramref name="window"/> from now on, as it is now and at each change of its visibility or state.</summary>

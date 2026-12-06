@@ -50,7 +50,7 @@ public sealed class PreviewPicture : Control
         look = new DrawnLook(this);
         this.failed = failed;
         playback = new Playback<Bitmap>(LocalClock.Instance, HeldFileRetry.Duration, FrameBitmap.Of,
-            action => Dispatcher.UIThread.Post(action), bitmap => bitmap.Dispose(), (_, failure) => CouldNotRead(failure));
+            action => Dispatcher.UIThread.Post(action), bitmap => bitmap.Dispose(), (request, failure) => CouldNotRead(request, failure));
         playback.Changed += InvalidateVisual;
         Focusable = true;
         // The ring drawn round the picture is the visible focus.
@@ -78,7 +78,10 @@ public sealed class PreviewPicture : Control
 
         var bound = Math.Max(1, Math.Max(item.Facts.Width, item.Facts.Height));
         var request = new ThumbnailRequest(ThumbnailKey.Of(item, ThumbnailSize.Large), item.FilePath, item.Name, bound);
-        if (showing?.Key == request.Key)
+        if (showing is { } current
+            && current.Key == request.Key
+            && string.Equals(current.Path, request.Path, StringComparison.Ordinal)
+            && !couldNotRead)
         {
             return;
         }
@@ -290,7 +293,12 @@ public sealed class PreviewPicture : Control
         {
             if (!MediaDecoder.IsChanged(decoded.Failure))
             {
-                CouldNotRead(decoded.Failure);
+                CouldNotRead(request, decoded.Failure);
+            }
+            else
+            {
+                couldNotRead = true;
+                InvalidateVisual();
             }
 
             return;
@@ -301,7 +309,7 @@ public sealed class PreviewPicture : Control
             var built = FrameBitmap.TryOf(frame, request.Name);
             if (!built.Succeeded)
             {
-                CouldNotRead(built.Failure);
+                CouldNotRead(request, built.Failure);
                 return;
             }
 
@@ -310,8 +318,13 @@ public sealed class PreviewPicture : Control
         }
     }
 
-    private void CouldNotRead(Failure failure)
+    private void CouldNotRead(ThumbnailRequest request, Failure failure)
     {
+        if (showing is null || showing.Key != request.Key || !string.Equals(showing.Path, request.Path, StringComparison.Ordinal))
+        {
+            return;
+        }
+
         couldNotRead = true;
         if (!MediaDecoder.IsUnreadable(failure))
         {
