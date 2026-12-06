@@ -8,9 +8,13 @@ public sealed record StashFolder(string Root)
 {
     public const string StoreFileName = "stash.db";
 
-    public string Originals => Path.Combine(Root, "originals");
+    public const string OriginalsFolderName = "originals";
 
-    public string Work => Path.Combine(Root, ".work");
+    public const string WorkFolderName = ".work";
+
+    public string Originals => Path.Combine(Root, OriginalsFolderName);
+
+    public string Work => Path.Combine(Root, WorkFolderName);
 
     public string StoreFile => Path.Combine(Root, StoreFileName);
 

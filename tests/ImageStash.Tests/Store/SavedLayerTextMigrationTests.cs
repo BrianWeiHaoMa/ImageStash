@@ -221,17 +221,16 @@ public sealed class SavedLayerTextMigrationTests
         using var source = new TestStash();
         await source.OpenCleanly();
         var edited = await Save(source, await source.ImportFixture("edited", "still.png"), Caption("source text"));
-        var damaged = await Save(source, await source.ImportFixture("damaged", "transparent.png"), Caption("discarded text"));
         var rewind = archiveVersion == 5 ? $"{VersionFiveStore.WithoutSixthStep}\nPRAGMA user_version = 5;\n" : "";
         var exported = await Export(source, MovingStash.Keeper(source, []));
         var archive = WithStore(exported, source.Outside($"stale-v{archiveVersion}.zip"), $$"""
-            {{rewind}}UPDATE items SET layers = '{' WHERE id = {{damaged.Id}};
-            UPDATE saved_layer_text SET strings = '["stale text"]';
+            {{rewind}}UPDATE saved_layer_text SET strings = '["stale text"]';
             """);
         if (archiveVersion == 5)
         {
-            archive = Rewritten(archive, source.Outside("stale-v5-manifest.zip"), ("manifest.json", Manifest(storeVersion: 5, items: 2)));
+            archive = Rewritten(archive, source.Outside("stale-v5-manifest.zip"), ("manifest.json", Manifest(storeVersion: 5, items: 1)));
         }
+
         using var target = new TestStash();
         var store = await target.OpenCleanly();
 
@@ -241,8 +240,6 @@ public sealed class SavedLayerTextMigrationTests
         target.Close();
         var reopened = await target.OpenCleanly();
         await HasText(reopened, edited.Id, ["source text"], []);
-        await HasText(reopened, damaged.Id, [], []);
-        Assert.AreEqual(damaged.Name, (await reopened.ForEdit(damaged.Id)).Failure!.Subject);
     }
 
     [TestMethod]

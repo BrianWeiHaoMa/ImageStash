@@ -172,7 +172,15 @@ internal static class ItemFileNames
 
         var firstDot = stem.IndexOf('.');
         var device = firstDot < 0 ? stem : stem[..firstDot];
-        return DeviceNames.Contains(device.TrimEnd(' ')) ? device + "_" + stem[device.Length..] : stem;
+        return IsDeviceName(stem) ? device + "_" + stem[device.Length..] : stem;
+    }
+
+    /// <summary>Whether Windows reserves <paramref name="name"/> as a DOS device name (CON, NUL.tar.gz, COM1, etc.).</summary>
+    public static bool IsDeviceName(string name)
+    {
+        var firstDot = name.IndexOf('.');
+        var device = firstDot < 0 ? name : name[..firstDot];
+        return DeviceNames.Contains(device.TrimEnd(' '));
     }
 
     /// <summary>A set that compares file names as Windows does.</summary>

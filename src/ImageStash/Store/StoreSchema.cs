@@ -95,6 +95,7 @@ internal static class StoreSchema
     public static Outcome Migrate(StoreContext store, long version, IReadOnlyList<RecordedSizePass.Correction> sizes) =>
         store.Change(StoreOpen.Action, () =>
         {
+            ArgumentOutOfRangeException.ThrowIfNegative(version);
             for (var step = (int)version; step < Steps.Length; step++)
             {
                 store.Execute(Steps[step]);

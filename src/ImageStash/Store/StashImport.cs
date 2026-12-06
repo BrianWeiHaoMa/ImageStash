@@ -1,5 +1,6 @@
 using System.Text.Json;
 using ImageStash.Files;
+using ImageStash.Layers;
 using ImageStash.Seams;
 using static ImageStash.Store.MoveFolders;
 
@@ -128,23 +129,13 @@ public static class StashImport
         ImportPending record;
         using (var archiveRead = read.Value!)
         {
-            record = StashImportFolders.Record(stash, archiveRead.Settings);
-            // An archive another program takes hold of part way through is extracted again, from an empty folder, for the
-            // held-file duration (G35).
-            var staged = HeldFileRetry.RunWhileHeld(
-                store.RetryDuration,
-                () =>
-                {
-                    Discard(store, record.ExtractedFolder);
-                    return Stage(store, archiveRead, record, subject, progress);
-                },
-                attempt => attempt.Failure?.Reason == HeldFileRetry.HeldReason,
-                store.Thread.WaitAnsweringReads);
+            var staged = StageCandidate(store, stash, archiveRead, subject, progress);
             if (!staged.Succeeded)
             {
-                Discard(store, record.ExtractedFolder);
                 return staged.Failure;
             }
+
+            record = staged.Value!;
         }
 
         // The point of no return, landed before the stash is touched: from here the next start finishes the import.
@@ -167,14 +158,47 @@ public static class StashImport
         return finished.Succeeded ? Outcome<string>.Of(store.Folder.Root) : Outcome<string>.FailAfterCommit(finished.Failure, store.Folder.Root);
     }
 
-    // The archive's files extracted into the record's folder, the queued reads answered between chunks (G1); its store
-    // opened and migrated there (G31); then the marker written. Failures name the import and the archive.
+    /// <summary>
+    /// Self-contained candidate staging step: extracts <paramref name="archive"/> into a fresh sibling folder beside
+    /// <paramref name="stash"/> with CRC-32 and byte-length verification, opens and migrates the staged store, validates
+    /// every row and its recoverability without mutating live state or running recovery/recycle seams, and writes the
+    /// staging marker only after all checks pass. On refusal or failure, discards the candidate folder and mutates
+    /// nothing else.
+    /// </summary>
+    internal static Outcome<ImportPending> StageCandidate(
+        StoreContext store, string stash, ReadArchive archive, string subject, IProgress<TransferProgress>? progress)
+    {
+        var record = StashImportFolders.Record(stash, archive.Settings);
+        // An archive another program takes hold of part way through is extracted again, from an empty folder, for the
+        // held-file duration (G35).
+        var staged = HeldFileRetry.RunWhileHeld(
+            store.RetryDuration,
+            () =>
+            {
+                Discard(store, record.ExtractedFolder);
+                return Stage(store, archive, record, subject, progress);
+            },
+            attempt => attempt.Failure?.Reason == HeldFileRetry.HeldReason,
+            store.Thread.WaitAnsweringReads);
+        if (!staged.Succeeded)
+        {
+            Discard(store, record.ExtractedFolder);
+            return staged.Failure;
+        }
+
+        return Outcome<ImportPending>.Of(record);
+    }
+
+    // The archive's files extracted into the record's folder with IEEE CRC-32 and byte-length verification, the queued
+    // reads answered between chunks (G1); its store opened, migrated and validated there (G31); then the marker written.
+    // Failures name the import and the archive.
     private static Outcome Stage(StoreContext store, ReadArchive archive, ImportPending record, string subject, IProgress<TransferProgress>? progress)
     {
         var folder = record.ExtractedFolder;
         try
         {
             Directory.CreateDirectory(folder);
+            var chunk = new byte[Chunk];
             progress?.Report(new TransferProgress(TransferPhase.Extracting, 0, archive.Files.Count));
             for (var i = 0; i < archive.Files.Count; i++)
             {
@@ -187,15 +211,11 @@ public static class StashImport
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                using (var from = entry.Open())
                 using (var to = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    var chunk = new byte[Chunk];
-                    int length;
-                    while ((length = from.Read(chunk)) > 0)
+                    if (!ArchiveEntryIntegrity.CopyVerified(entry, to, chunk, store.Thread.AnswerQueuedReads))
                     {
-                        to.Write(chunk, 0, length);
-                        store.Thread.AnswerQueuedReads();
+                        return Failure.Refusal(Action, subject, TransferReasons.Damaged);
                     }
                 }
 
@@ -205,7 +225,7 @@ public static class StashImport
         catch (InvalidDataException e)
         {
             // A damaged archive is refused as unreadable (G35); one another program holds failed.
-            return HeldFileRetry.IsHeldRefusal(e) ? new Failure(Action, subject, HeldFileRetry.HeldReason) : Failure.Refusal(Action, subject, "it is damaged or incomplete");
+            return HeldFileRetry.IsHeldRefusal(e) ? new Failure(Action, subject, HeldFileRetry.HeldReason) : Failure.Refusal(Action, subject, TransferReasons.Damaged);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -274,8 +294,8 @@ public static class StashImport
             try
             {
                 var rows = staged.Query(
-                    "SELECT finished_file, original_file, original_in_originals, pending_steps, deleted, held_copies, open_with_session, adoption_undo FROM items",
-                    r => new Row(r.GetString(0), r.GetString(1), r.GetBoolean(2), Text(r, 3), r.GetBoolean(4), Text(r, 5), Text(r, 6), Text(r, 7)));
+                    "SELECT finished_file, original_file, original_in_originals, pending_steps, deleted, held_copies, open_with_session, adoption_undo, layers, previous_layers FROM items",
+                    r => new Row(r.GetString(0), r.GetString(1), r.GetBoolean(2), Text(r, 3), r.GetBoolean(4), Text(r, 5), Text(r, 6), Text(r, 7), Text(r, 8), Text(r, 9)));
                 if (!rows.All(row => row.Decodes()))
                 {
                     return Undecodable;
@@ -318,9 +338,15 @@ public static class StashImport
 
             try
             {
-                return Rows.All(row => row.Names().All(StashArchive.IsPlainFileName)
-                    && (row.Deleted || row.PendingSteps is not null
-                        || (File.Exists(staging.InRoot(row.FinishedFile)) && File.Exists(row.InOriginals ? staging.InOriginals(row.OriginalFile) : staging.InRoot(row.OriginalFile)))));
+                return Rows.All(row => row.Names().All(name => StashArchive.IsPlainFileName(name) && !StashArchive.IsReservedRootName(name!))
+                    && PendingStepRecovery.IsRecoverableWithoutWork(
+                        staging,
+                        row.FinishedFile,
+                        row.OriginalFile,
+                        row.InOriginals,
+                        row.Deleted,
+                        row.PendingSteps is null ? [] : PendingStep.Decode(row.PendingSteps),
+                        row.AdoptionUndo));
             }
             catch (JsonException)
             {
@@ -330,18 +356,56 @@ public static class StashImport
 
         private static string? Text(Microsoft.Data.Sqlite.SqliteDataReader r, int column) => r.IsDBNull(column) ? null : r.GetString(column);
 
-        public sealed record Row(string FinishedFile, string OriginalFile, bool InOriginals, string? PendingSteps, bool Deleted, string? HeldCopies, string? OpenWith, string? AdoptionUndo)
+        public sealed record Row(
+            string FinishedFile,
+            string OriginalFile,
+            bool InOriginals,
+            string? PendingSteps,
+            bool Deleted,
+            string? HeldCopies,
+            string? OpenWith,
+            string? AdoptionUndo,
+            string? Layers,
+            string? PreviousLayers)
         {
             /// <summary>
-            /// Whether its steps and held copies decode as a build writes them: JSON, no entry left null, and every step of a
-            /// kind a build writes with both its names, since its open would otherwise leave the row unlisted for good.
+            /// Whether its layer lists, adoption undo record, pending steps, and held copies decode as a build writes
+            /// them, with legal step shapes and required fields so startup recovery will not fail or poison the stash.
             /// </summary>
             public bool Decodes()
             {
                 try
                 {
-                    return (PendingSteps is null || PendingStep.Decode(PendingSteps).All(step => step is { From: not null, To: not null } && PendingStep.Kinds.Contains(step.Step)))
-                        && (HeldCopies is null || HeldCopy.Decode(HeldCopies).All(copy => copy is not null));
+                    if (!LayerList.FromJson(Layers, FinishedFile).Succeeded)
+                    {
+                        return false;
+                    }
+
+                    if (PreviousLayers is not null && !LayerList.FromJson(PreviousLayers, FinishedFile).Succeeded)
+                    {
+                        return false;
+                    }
+
+                    if (AdoptionUndo is not null && Store.AdoptionUndo.Decode(AdoptionUndo) is null)
+                    {
+                        return false;
+                    }
+
+                    if (PendingSteps is not null)
+                    {
+                        var steps = PendingStep.Decode(PendingSteps);
+                        if (steps.Count == 0 || PendingStepRecovery.ClassifySteps(steps) == PendingStepKind.Invalid)
+                        {
+                            return false;
+                        }
+                    }
+
+                    if (HeldCopies is not null && !HeldCopy.Decode(HeldCopies).All(copy => copy is { File: not null, Copy: not null }))
+                    {
+                        return false;
+                    }
+
+                    return true;
                 }
                 catch (JsonException)
                 {

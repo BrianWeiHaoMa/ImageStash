@@ -9,6 +9,8 @@ public static class TransferReasons
 {
     public const string NotAnExport = "it is not an ImageStash export";
 
+    public const string Damaged = "it is damaged or incomplete";
+
     /// <summary>The words <see cref="StoreOpen"/> gives a newer store, given the archive that carries one.</summary>
     public const string NewerBuild = "it was written by a newer ImageStash, which this one cannot read";
 
@@ -50,7 +52,7 @@ internal static class StashArchive
 
     public const string SettingsEntry = Settings.FileName;
 
-    public const string OriginalsFolder = "originals";
+    public const string OriginalsFolder = StashFolder.OriginalsFolderName;
 
 
     /// <summary>The manifest as the archive carries it, camelCase as <c>settings.json</c> is.</summary>
@@ -97,8 +99,9 @@ internal static class StashArchive
 
         try
         {
-            var manifest = ReadEntry<Manifest>(zip, ManifestEntry);
-            if (manifest is null || manifest.Format != Format || manifest.FormatVersion < 1 || manifest.Build is null)
+            var manifestEntry = FindUniqueEntry(zip, ManifestEntry);
+            var manifest = manifestEntry is null ? null : ReadEntry<Manifest>(manifestEntry);
+            if (manifest is null || manifest.Format != Format || manifest.FormatVersion < 1 || manifest.Build is null || manifest.Items < 0 || manifest.StoreVersion < 1)
             {
                 zip.Dispose();
                 return Refused(TransferReasons.NotAnExport);
@@ -110,7 +113,8 @@ internal static class StashArchive
                 return Refused(TransferReasons.NewerBuild);
             }
 
-            var settings = ReadEntry<Settings>(zip, SettingsEntry);
+            var settingsEntry = FindUniqueEntry(zip, SettingsEntry);
+            var settings = settingsEntry is null ? null : ReadEntry<Settings>(settingsEntry);
             var files = Files(zip);
             if (settings?.Shortcuts is null || files is null || !files.Any(file => file.Path == StoreEntry))
             {
@@ -120,30 +124,56 @@ internal static class StashArchive
 
             return Outcome<ReadArchive>.Of(new ReadArchive(zip, manifest, TravellingSettings.Of(settings), files));
         }
-        catch (Exception e) when (e is InvalidDataException or JsonException or IOException)
+        catch (InvalidDataException e)
         {
-            // An entry the archive cannot give back (damaged or truncated) is the file's refusal, never a crash (G35).
+            // A damaged or truncated metadata entry inside a ZIP is refused as damaged, never a crash (G35).
             zip.Dispose();
-            return HeldFileRetry.IsHeldRefusal(e) ? Failed(HeldFileRetry.HeldReason) : e is IOException io ? Failed(HeldFileRetry.ReasonFor(io)) : Refused(TransferReasons.NotAnExport);
+            return HeldFileRetry.IsHeldRefusal(e) ? Failed(HeldFileRetry.HeldReason) : Refused(TransferReasons.Damaged);
+        }
+        catch (JsonException)
+        {
+            zip.Dispose();
+            return Refused(TransferReasons.NotAnExport);
+        }
+        catch (IOException e)
+        {
+            zip.Dispose();
+            return HeldFileRetry.IsHeldRefusal(e) ? Failed(HeldFileRetry.HeldReason) : Failed(HeldFileRetry.ReasonFor(e));
         }
     }
 
-    // The entry read as JSON, or null when the archive has none or it holds null.
-    private static T? ReadEntry<T>(ZipArchive zip, string name)
-        where T : class
+    // The single entry matching name ignoring case, or null when missing or duplicated.
+    private static ZipArchiveEntry? FindUniqueEntry(ZipArchive zip, string name)
     {
-        if (zip.GetEntry(name) is not { } entry)
+        ZipArchiveEntry? found = null;
+        foreach (var entry in zip.Entries)
         {
-            return null;
+            if (string.Equals(entry.FullName, name, StringComparison.OrdinalIgnoreCase))
+            {
+                if (found is not null)
+                {
+                    return null;
+                }
+
+                found = entry;
+            }
         }
 
-        using var read = entry.Open();
-        return JsonSerializer.Deserialize<T>(read, Settings.Json);
+        return found;
+    }
+
+    // The entry read as JSON after verifying its IEEE CRC-32 and byte length, or null when it holds null.
+    private static T? ReadEntry<T>(ZipArchiveEntry entry)
+        where T : class
+    {
+        var bytes = ArchiveEntryIntegrity.ReadVerifiedBytes(entry);
+        return JsonSerializer.Deserialize<T>(bytes, Settings.Json);
     }
 
     // Every entry but the manifest and the settings, with the path it takes inside the extracted folder: the store, a
     // root file, or a file of originals\; null when one is anything else (a path that climbs or nests, a name Windows
-    // does not keep as written, a store's journal) or when two take the same path as Windows compares them.
+    // does not keep as written, a reserved folder/marker/device/journal name) or when two take the same path as Windows
+    // compares them.
     private static List<(ZipArchiveEntry Entry, string Path)>? Files(ZipArchive zip)
     {
         var files = new List<(ZipArchiveEntry, string)>();
@@ -151,7 +181,9 @@ internal static class StashArchive
         foreach (var entry in zip.Entries)
         {
             var name = entry.FullName;
-            if (name is ManifestEntry or SettingsEntry || name == OriginalsFolder + "/")
+            if (string.Equals(name, ManifestEntry, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, SettingsEntry, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, OriginalsFolder + "/", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -160,7 +192,7 @@ internal static class StashArchive
             var path = parts switch
             {
                 [StoreEntry] => StoreEntry,
-                [var file] when IsPlainFileName(file) && !IsStoreFileName(file) => file,
+                [var file] when IsPlainFileName(file) && !IsReservedRootName(file) => file,
                 [OriginalsFolder, var file] when IsPlainFileName(file) && !IsStoreFileName(file) => System.IO.Path.Combine(OriginalsFolder, file),
                 _ => null,
             };
@@ -177,10 +209,20 @@ internal static class StashArchive
 
     /// <summary>
     /// A name that stays inside the folder it is joined to, as Windows keeps it: no separator, drive or other character a
-    /// file name may not hold, and no trailing dot or space, which Windows trims; never <c>.</c> or <c>..</c>.
+    /// file name may not hold, no trailing dot or space (which Windows trims), never <c>.</c> or <c>..</c>, and never a
+    /// reserved Windows device name.
     /// </summary>
     public static bool IsPlainFileName(string? name) =>
-        name is { Length: > 0 } && name.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) < 0 && !name.EndsWith('.') && !name.EndsWith(' ');
+        name is { Length: > 0 } && name.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) < 0
+        && !name.EndsWith('.') && !name.EndsWith(' ') && !ItemFileNames.IsDeviceName(name);
+
+    /// <summary>Whether <paramref name="name"/> collides with a reserved stash-root folder, store/journal file, or transfer marker.</summary>
+    public static bool IsReservedRootName(string name) =>
+        IsStoreFileName(name)
+        || string.Equals(name, StashFolder.WorkFolderName, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, OriginalsFolder, StringComparison.OrdinalIgnoreCase)
+        || StashImportFolders.IsMarkerName(name)
+        || MoveFolders.IsMarkerName(name);
 
     /// <summary>The store's name, or that of a file SQLite keeps beside it: never an item's file, carried only as the store's entry.</summary>
     public static bool IsStoreFileName(string name) => StoreFiles.Contains(name);

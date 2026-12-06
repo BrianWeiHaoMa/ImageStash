@@ -35,10 +35,14 @@ internal static class StashImportFolders
         return new ImportPending(stash + ImportingInfix + id, stash + ReplacedInfix + id, MarkerPrefix + id, settings);
     }
 
+    /// <summary>Whether a file name has the exact shape of an import marker (<c>.imagestash-import-&lt;12 hex&gt;</c>).</summary>
+    public static bool IsMarkerName(string name) =>
+        name.StartsWith(MarkerPrefix, StringComparison.OrdinalIgnoreCase) && IsId(name[MarkerPrefix.Length..]);
+
     /// <summary>A marker an import wrote: a file named so and empty, which no item's file is.</summary>
     public static bool IsMarker(string file)
     {
-        if (!Path.GetFileName(file).StartsWith(MarkerPrefix, StringComparison.OrdinalIgnoreCase))
+        if (!IsMarkerName(Path.GetFileName(file)))
         {
             return false;
         }

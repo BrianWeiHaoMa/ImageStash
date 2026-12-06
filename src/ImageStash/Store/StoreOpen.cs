@@ -19,6 +19,8 @@ internal static class StoreOpen
 
     private static readonly Failure Newer = new(Action, StashFolder.StoreFileName, "it was written by a newer ImageStash, which this one cannot read");
 
+    private static readonly Failure DamagedVersion = new(Action, StashFolder.StoreFileName, "its store version is not valid");
+
     /// <summary>
     /// The opened store with the failures named while resolving its pending steps; or the failure that kept it closed,
     /// with nothing written.
@@ -43,6 +45,11 @@ internal static class StoreOpen
         if (version.Value > StoreSchema.CurrentVersion)
         {
             return Newer;
+        }
+
+        if (version.Value < 0)
+        {
+            return DamagedVersion;
         }
 
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
@@ -154,13 +161,13 @@ internal static class StoreOpen
         }.ToString());
         // The live store's thread, retry and seams, over the staged file: nothing else of it is touched here.
         var staged = live with { Connection = connection, Folder = staging };
-        var migrated = ConnectAndMigrate(staged);
+        var migrated = ConnectAndMigrate(staged, staged: true, notAStore: notAStore);
         if (!migrated.Succeeded)
         {
             return migrated.Failure;
         }
 
-        if (migrated.Value!.FirstOrDefault() is { } unread)
+        if (migrated.Value.Named.FirstOrDefault() is { } unread)
         {
             return new Failure(Action, StashFolder.StoreFileName, $"{unread.Subject} in it could not be read again: {unread.Reason}");
         }
@@ -169,7 +176,7 @@ internal static class StoreOpen
         {
             try
             {
-                return (Answered: true, Value: read(staged, version.Value));
+                return (Answered: true, Value: read(staged, migrated.Value.OriginalVersion));
             }
             catch (SqliteException e) when (e.SqliteErrorCode == SqliteError)
             {
@@ -208,14 +215,14 @@ internal static class StoreOpen
             return cleaned.Failure;
         }
 
-        IReadOnlyList<Failure> failures = [.. migrated.Value!, .. named.Value!, .. expired, .. classified, .. cleaned.Value!];
+        IReadOnlyList<Failure> failures = [.. migrated.Value.Named, .. named.Value!, .. expired, .. classified, .. cleaned.Value!];
         return Outcome<(StoreContext, IReadOnlyList<Failure>)>.Of((store, failures));
     }
 
     // The store's connection opened, its version read again, its journal set and verified, an older store's recorded sizes
     // read again and the store brought up: everything an open does before the pending steps are resolved. Answers the
-    // failures of the files whose sizes could not be read again.
-    private static Outcome<IReadOnlyList<Failure>> ConnectAndMigrate(StoreContext store)
+    // failures of the files whose sizes could not be read again and the store's post-rollback version before migration.
+    private static Outcome<(IReadOnlyList<Failure> Named, long OriginalVersion)> ConnectAndMigrate(StoreContext store, bool staged = false, string? notAStore = null)
     {
         var connected = HeldFileRetry.OpenStore(Action, store.Folder.StoreFile, store.RetryDuration, () =>
         {
@@ -245,7 +252,17 @@ internal static class StoreOpen
 
         if (version.Value > StoreSchema.CurrentVersion)
         {
-            return Newer;
+            return staged ? Newer with { Refused = true } : Newer;
+        }
+
+        if (staged && version.Value < 1)
+        {
+            return Failure.Refusal(Action, StashFolder.StoreFileName, notAStore!);
+        }
+
+        if (version.Value < 0)
+        {
+            return DamagedVersion;
         }
 
         // Set and read back at every open: a store another program left in WAL mode is switched back (S2).
@@ -267,7 +284,7 @@ internal static class StoreOpen
 
         if (version.Value >= StoreSchema.CurrentVersion)
         {
-            return Outcome<IReadOnlyList<Failure>>.Of([]);
+            return Outcome<(IReadOnlyList<Failure>, long)>.Of(([], version.Value));
         }
 
         // Read between the version read and the migration, so no file is read inside its transaction (RecordedSizePass).
@@ -278,6 +295,6 @@ internal static class StoreOpen
         }
 
         var migrated = StoreSchema.Migrate(store, version.Value, sizes.Value.Corrections);
-        return migrated.Succeeded ? Outcome<IReadOnlyList<Failure>>.Of(sizes.Value.Named) : migrated.Failure;
+        return migrated.Succeeded ? Outcome<(IReadOnlyList<Failure>, long)>.Of((sizes.Value.Named, version.Value)) : migrated.Failure;
     }
 }

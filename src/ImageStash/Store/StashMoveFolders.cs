@@ -82,6 +82,12 @@ internal static class MoveFolders
         return deleted.Succeeded ? found : deleted.Failure;
     }
 
+    /// <summary>Whether a file name has the exact shape of a Move marker (<c>.imagestash-move-&lt;32 hex&gt;</c>).</summary>
+    public static bool IsMarkerName(string name) =>
+        name.StartsWith(MarkerPrefix, StringComparison.OrdinalIgnoreCase)
+        && name.Length == MarkerPrefix.Length + 32
+        && name[MarkerPrefix.Length..].All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f') or (>= 'A' and <= 'F'));
+
     /// <summary>A marker <see cref="SpelledUnder"/> wrote, which a kill or a held file may have left behind.</summary>
     public static bool IsMarker(string file) => Path.GetFileName(file).StartsWith(MarkerPrefix, StringComparison.OrdinalIgnoreCase);
 
