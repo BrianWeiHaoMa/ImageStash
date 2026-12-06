@@ -45,6 +45,8 @@ public static class MoveReasons
     public const string HoldsTheStash = "it holds the stash folder";
 
     public const string InsideTheStash = "it lies inside the stash folder";
+
+    public const string InsidePendingMove = "it lies inside a folder a Move is still finishing";
 }
 
 /// <summary>
@@ -102,10 +104,17 @@ public static class StashMove
         }
 
         store.MoveStage = MoveStage.Copying;
-        var spelled = JudgeSpellings(store, chosen, Step);
+        var (spelled, markerLeft) = JudgeSpellings(store, chosen, Step);
         if (!spelled.Succeeded)
         {
-            return Abandon(store, keeper, chosen, old, spelled.Failure);
+            // Nothing was copied into chosen yet; clear MoveCopyInProgress directly unless marker deletion itself failed.
+            if (!markerLeft)
+            {
+                Clear(keeper, s => s with { MoveCopyInProgress = null }, Wait);
+            }
+
+            store.MoveStage = MoveStage.None;
+            return spelled.Failure;
         }
 
         var spelledInOld = spelled.Value;
@@ -153,20 +162,10 @@ public static class StashMove
     // stash may lie inside an old folder still to remove.
     internal static List<Failure> FinishLeftOver(SettingsKeeper keeper, string stash, FileStep step, Func<Task<Outcome>, Outcome> wait)
     {
-        var settings = keeper.Current;
-        var named = new List<Failure>();
-        var clearCopy = settings.MoveCopyInProgress is { } copy && FinishNamed(copy, stash, partialCopy: true, step, named);
-        var clearRemoval = settings.PreviousStashFolderPendingRemoval is { } previous && FinishNamed(previous, stash, partialCopy: false, step, named);
+        var (named, clearCopy, clearRemoval) = CleanLeftOver(keeper, stash, step);
         if (clearCopy || clearRemoval)
         {
-            var cleared = Clear(
-                keeper,
-                s => s with
-                {
-                    MoveCopyInProgress = clearCopy ? null : s.MoveCopyInProgress,
-                    PreviousStashFolderPendingRemoval = clearRemoval ? null : s.PreviousStashFolderPendingRemoval,
-                },
-                wait);
+            var cleared = ClearLeftOverFields(keeper, clearCopy, clearRemoval, wait);
             if (!cleared.Succeeded)
             {
                 named.Add(cleared.Failure);
@@ -176,8 +175,31 @@ public static class StashMove
         return named;
     }
 
+    // Runs leftover Move folder cleanup without writing settings.json, protecting both stash and optional extraKeep
+    // (such as a staged import candidate beside a nested stash) so the caller can clear completed fields atomically.
+    internal static (List<Failure> Failures, bool ClearCopy, bool ClearRemoval) CleanLeftOver(
+        SettingsKeeper keeper, string stash, FileStep step, string? extraKeep = null)
+    {
+        var settings = keeper.Current;
+        var named = new List<Failure>();
+        var clearCopy = settings.MoveCopyInProgress is { } copy && FinishNamed(copy, stash, partialCopy: true, step, named, extraKeep);
+        var clearRemoval = settings.PreviousStashFolderPendingRemoval is { } previous && FinishNamed(previous, stash, partialCopy: false, step, named, extraKeep);
+        return (named, clearCopy, clearRemoval);
+    }
+
+    /// <summary>The one definition of clearing completed Move recovery fields in <c>settings.json</c>.</summary>
+    internal static Settings ApplyClearedFields(Settings s, bool clearCopy, bool clearRemoval) =>
+        s with
+        {
+            MoveCopyInProgress = clearCopy ? null : s.MoveCopyInProgress,
+            PreviousStashFolderPendingRemoval = clearRemoval ? null : s.PreviousStashFolderPendingRemoval,
+        };
+
+    internal static Outcome ClearLeftOverFields(SettingsKeeper keeper, bool clearCopy, bool clearRemoval, Func<Task<Outcome>, Outcome> wait) =>
+        Clear(keeper, s => ApplyClearedFields(s, clearCopy, clearRemoval), wait);
+
     // Whether the folder a field names is dealt with, so the field can go; a failure to name is added either way.
-    private static bool FinishNamed(string named, string stash, bool partialCopy, FileStep step, List<Failure> failures)
+    private static bool FinishNamed(string named, string stash, bool partialCopy, FileStep step, List<Failure> failures, string? extraKeep)
     {
         string folder;
         try
@@ -190,7 +212,7 @@ public static class StashMove
             return true;
         }
 
-        var finished = Empty(FinishAction, folder, stash, partialCopy, step, progress: null);
+        var finished = Empty(FinishAction, folder, stash, partialCopy, step, progress: null, extraKeep: extraKeep);
         if (finished.Succeeded)
         {
             return true;
@@ -255,35 +277,35 @@ public static class StashMove
     // The chosen folder's spelling under the old folder when it lies inside it under another spelling (a short name, a
     // link), which comparing paths misses, or the same refusals Judge gives by path; by markers written into the chosen
     // folder, so only once the copy in progress names it.
-    private static Outcome<string?> JudgeSpellings(StoreContext store, string chosen, FileStep step)
+    private static (Outcome<string?> Outcome, bool MarkerLeft) JudgeSpellings(StoreContext store, string chosen, FileStep step)
     {
         var subject = Subject(chosen);
-        var inOld = SpelledUnder(Action, chosen, store.Folder.Root, step);
+        var (inOld, inOldMarkerLeft) = SpelledUnderWithMarker(Action, chosen, store.Folder.Root, step);
         if (!inOld.Succeeded)
         {
-            return inOld.Failure;
+            return (inOld.Failure, inOldMarkerLeft);
         }
 
         if (inOld.Value is { } spelled && (Same(spelled, store.Folder.Work) || Inside(spelled, store.Folder.Work)))
         {
-            return Failure.Refusal(Action, subject, MoveReasons.InsideWork);
+            return (Failure.Refusal(Action, subject, MoveReasons.InsideWork), false);
         }
 
         if (store.OpenWithRoot is { } root)
         {
-            var inOpenWith = SpelledUnder(Action, chosen, root, step);
+            var (inOpenWith, inOpenWithMarkerLeft) = SpelledUnderWithMarker(Action, chosen, root, step);
             if (!inOpenWith.Succeeded)
             {
-                return inOpenWith.Failure;
+                return (inOpenWith.Failure, inOpenWithMarkerLeft);
             }
 
             if (inOpenWith.Value is not null)
             {
-                return Failure.Refusal(Action, subject, MoveReasons.InsideOpenWith);
+                return (Failure.Refusal(Action, subject, MoveReasons.InsideOpenWith), false);
             }
         }
 
-        return inOld;
+        return (inOld, false);
     }
 
     // The store file first, whole because no transaction runs beside it on this thread, then every other file of the old

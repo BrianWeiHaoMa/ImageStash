@@ -92,7 +92,7 @@ public sealed class SettingsWindow : Avalonia.Controls.Window
             Margin = new Thickness(0, 8, 0, 0),
         };
         AutomationProperties.SetName(folder, SettingsPage.StashFolderTitle);
-        startWithWindows = Toggle(SettingsPage.StartWithWindowsTitle, on => page.SetStartWithWindows(on));
+        startWithWindows = Toggle(SettingsPage.StartWithWindowsTitle, on => _ = page.SetStartWithWindows(on));
         theme = Choices(SettingsPage.ThemeTitle, SettingsPage.Themes.Select(choice => ((object)choice.Theme, choice.Words)), value => page.SetTheme((Theme)value));
         thumbnailSize = Choices(SettingsPage.ThumbnailSizeTitle, SettingsPage.ThumbnailSizes.Select(choice => ((object)choice.Size, choice.Words)), value => page.SetThumbnailSize((ThumbnailSize)value));
         searchLooksIn = Choices(SettingsPage.SearchLooksInTitle, SettingsPage.SearchLooksInChoices.Select(choice => ((object)choice.Choice, choice.Words)),

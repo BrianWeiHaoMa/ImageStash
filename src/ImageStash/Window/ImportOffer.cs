@@ -7,7 +7,7 @@ namespace ImageStash.Window;
 /// An import offered for confirmation inside the Import row (G36): the chosen file, what its manifest says it holds, and
 /// how many items the whole stash holds, with the words the row says of it.
 /// </summary>
-public sealed record ImportOffer(string Path, ExportSummary Summary, int CurrentItems)
+public sealed record ImportOffer(string Path, ExportSummary Summary, int CurrentItems, string Fingerprint = "")
 {
     /// <summary>What both the offer and the Import row's line say of the replaced stash's files, as G29 qualifies the Recycle Bin.</summary>
     public const string ReplacedFilesWords = "Replaced files go to the Recycle Bin, which may not keep a large stash.";

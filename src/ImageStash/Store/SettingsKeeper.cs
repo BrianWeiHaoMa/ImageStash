@@ -19,12 +19,18 @@ public sealed class SettingsKeeper
     private readonly TimeSpan quiet;
     private readonly Action<Failure> failed;
     private readonly Failure? unwritable;
-    private readonly CancellationTokenSource flushing = new();
     private Settings current;
+    private long revision;
+    private long savedRevision;
+    private long writingRevision;
+    private int inFlight;
+    private Outcome lastWrite = Outcome.Done;
     private bool scheduled;
-    // Ends the quiet spell of the write scheduled, once a ChangeNow is waiting behind it.
+    // Ends the quiet spell of the write scheduled, once a ChangeNow or Flush is waiting behind it.
     private CancellationTokenSource? hurry;
     private Task writes = Task.CompletedTask;
+    private Task startWithWindowsQueue = Task.CompletedTask;
+    private int startWithWindowsInFlight;
 
     /// <param name="load">The settings start read. While the file there could not be read or parsed, nothing is
     /// written: the defaults standing in would replace the user's own choices, the stash location among them.</param>
@@ -51,20 +57,67 @@ public sealed class SettingsKeeper
         }
     }
 
+    /// <summary>True while a write or Start-with-Windows update is scheduled or in flight, or an earlier <see cref="Change"/> revision has not yet landed on disk.</summary>
+    public bool HasPendingWrite
+    {
+        get
+        {
+            lock (gate)
+            {
+                return (writable && (scheduled || inFlight > 0 || revision > savedRevision)) || startWithWindowsInFlight > 0;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Serializes <c>StartWithWindows</c> toggles on the shared keeper across Settings window close/reopen and lets
+    /// <see cref="Flush"/> await any in-flight toggle before shutdown.
+    /// </summary>
+    internal Task<Outcome> RunStartWithWindows(Func<Task<Outcome>> work)
+    {
+        lock (gate)
+        {
+            startWithWindowsInFlight++;
+            var previous = startWithWindowsQueue;
+            var next = RunSerialized(previous, work);
+            startWithWindowsQueue = next;
+            return next;
+        }
+
+        async Task<Outcome> RunSerialized(Task previous, Func<Task<Outcome>> action)
+        {
+            try
+            {
+                await previous;
+                return await action();
+            }
+            finally
+            {
+                lock (gate)
+                {
+                    startWithWindowsInFlight--;
+                }
+            }
+        }
+    }
+
     public void Change(Func<Settings, Settings> change)
     {
         lock (gate)
         {
             current = change(current);
-            if (!writable || scheduled)
+            if (!writable)
             {
                 return;
             }
 
-            scheduled = true;
-            hurry = CancellationTokenSource.CreateLinkedTokenSource(flushing.Token);
-            var quietEnds = hurry;
-            writes = writes.ContinueWith(_ => WriteLatest(quietEnds), TaskScheduler.Default).Unwrap();
+            revision++;
+            if (scheduled)
+            {
+                return;
+            }
+
+            ScheduleWriteLocked(immediate: false);
         }
     }
 
@@ -89,19 +142,85 @@ public sealed class SettingsKeeper
                 hurry!.Cancel();
             }
 
+            inFlight++;
             var written = writes.ContinueWith(_ => WriteNow(change), TaskScheduler.Default);
             writes = written;
             return written;
         }
     }
 
-    /// <summary>Writes what is still unwritten without waiting for quiet; completes when every write has ended.</summary>
-    public Task Flush()
+    /// <summary>
+    /// Writes what is still unwritten without waiting for quiet, retrying any earlier failed <see cref="Change"/>
+    /// revision without replaying a refused <see cref="ChangeNow"/>; completes with the final write's outcome.
+    /// </summary>
+    public Task<Outcome> Flush()
     {
-        flushing.Cancel();
+        Task pending;
+        Task togglePending;
         lock (gate)
         {
-            return writes;
+            if (scheduled)
+            {
+                hurry!.Cancel();
+            }
+            else if (writable && revision > savedRevision && revision > writingRevision)
+            {
+                ScheduleWriteLocked(immediate: true);
+            }
+
+            pending = writes;
+            togglePending = startWithWindowsQueue;
+        }
+
+        return AwaitFlush(pending, togglePending);
+    }
+
+    private void ScheduleWriteLocked(bool immediate)
+    {
+        scheduled = true;
+        inFlight++;
+        hurry = new CancellationTokenSource();
+        var quietEnds = hurry;
+        if (immediate)
+        {
+            quietEnds.Cancel();
+        }
+
+        writes = writes.ContinueWith(_ => WriteLatest(quietEnds), TaskScheduler.Default).Unwrap();
+    }
+
+    private async Task<Outcome> AwaitFlush(Task pending, Task togglePending)
+    {
+        while (true)
+        {
+            await togglePending.ConfigureAwait(false);
+            await pending.ConfigureAwait(false);
+            lock (gate)
+            {
+                if (startWithWindowsInFlight > 0 && togglePending != startWithWindowsQueue)
+                {
+                    togglePending = startWithWindowsQueue;
+                    pending = writes;
+                    continue;
+                }
+
+                if (scheduled)
+                {
+                    hurry!.Cancel();
+                    pending = writes;
+                    togglePending = startWithWindowsQueue;
+                    continue;
+                }
+
+                if (inFlight > 0 && pending != writes)
+                {
+                    pending = writes;
+                    togglePending = startWithWindowsQueue;
+                    continue;
+                }
+
+                return revision > savedRevision ? lastWrite : Outcome.Done;
+            }
         }
     }
 
@@ -109,46 +228,106 @@ public sealed class SettingsKeeper
     {
         try
         {
-            await Task.Delay(quiet, quietEnds.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-        }
+            try
+            {
+                await Task.Delay(quiet, quietEnds.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
 
-        Settings latest;
-        lock (gate)
-        {
-            latest = current;
-            scheduled = false;
-            // Nothing cancels it once scheduled is false, which is read and set under the same lock.
-            quietEnds.Dispose();
-        }
+            Settings latest;
+            long targetRevision;
+            lock (gate)
+            {
+                scheduled = false;
+                // Nothing cancels it once scheduled is false, which is read and set under the same lock.
+                quietEnds.Dispose();
+                if (revision <= savedRevision)
+                {
+                    return;
+                }
 
-        var written = Settings.Write(folder, latest, heldFileRetry);
-        if (!written.Succeeded)
+                latest = current;
+                targetRevision = revision;
+                writingRevision = targetRevision;
+            }
+
+            try
+            {
+                var written = Settings.Write(folder, latest, heldFileRetry);
+                lock (gate)
+                {
+                    lastWrite = written;
+                    if (written.Succeeded && targetRevision > savedRevision)
+                    {
+                        savedRevision = targetRevision;
+                    }
+                }
+
+                if (!written.Succeeded)
+                {
+                    failed(written.Failure);
+                }
+            }
+            finally
+            {
+                lock (gate)
+                {
+                    writingRevision = 0;
+                }
+            }
+        }
+        finally
         {
-            failed(written.Failure);
+            lock (gate)
+            {
+                inFlight--;
+            }
         }
     }
 
     // Its caller names a refusal itself, so it is not told to failed as well.
     private Outcome WriteNow(Func<Settings, Settings> change)
     {
-        Settings changed;
-        lock (gate)
+        try
         {
-            changed = change(current);
-        }
+            Settings changed;
+            long baseRevision;
+            lock (gate)
+            {
+                changed = change(current);
+                baseRevision = revision;
+            }
 
-        var written = Settings.Write(folder, changed, heldFileRetry);
-        if (written.Succeeded)
+            var written = Settings.Write(folder, changed, heldFileRetry);
+            if (written.Succeeded)
+            {
+                lock (gate)
+                {
+                    current = change(current);
+                    if (revision == baseRevision)
+                    {
+                        revision++;
+                        savedRevision = revision;
+                        lastWrite = Outcome.Done;
+                    }
+                    else
+                    {
+                        // A concurrent Change arrived mid-write; its scheduled WriteLatest will persist both.
+                        revision++;
+                    }
+                }
+            }
+
+            return written;
+        }
+        finally
         {
             lock (gate)
             {
-                current = change(current);
+                inFlight--;
             }
         }
-
-        return written;
     }
 }

@@ -15,16 +15,19 @@ namespace ImageStash.Tests.Support;
 /// </summary>
 public sealed class StashWithTray : IDisposable
 {
-    private StashWithTray(ListedStash listed, RecordingTray tray)
+    private StashWithTray(ListedStash listed, RecordingTray tray, QuitGuard quitGuard)
     {
         Listed = listed;
         Tray = tray;
+        QuitGuard = quitGuard;
         FooterBusy = BusyOf(listed);
     }
 
     public ListedStash Listed { get; }
 
     public RecordingTray Tray { get; }
+
+    public QuitGuard QuitGuard { get; }
 
     /// <summary>The window's one footer busy list, shared with <see cref="StashWindow"/> (G35, G36).</summary>
     public WindowBusy FooterBusy { get; }
@@ -56,6 +59,7 @@ public sealed class StashWithTray : IDisposable
     {
         var tray = new RecordingTray(toolTipLength: 127);
         StashWithTray? walked = null;
+        QuitGuard? walkedQuit = null;
         var listed = await ListedStash.OpenWithTray(parts =>
             {
                 void SummonFromTray()
@@ -65,7 +69,18 @@ public sealed class StashWithTray : IDisposable
                     _ = parts.Summon();
                 }
 
-                var quit = new QuitGuard(parts.Notices, parts.Editing, parts.Import, parts.RecordClip, SummonFromTray, () => walked!.Quits++, () => walked!.QuitKeepForwards++);
+                var quit = new QuitGuard(
+                    parts.Notices,
+                    parts.Editing,
+                    parts.Import,
+                    parts.RecordClip,
+                    SummonFromTray,
+                    () => walked!.Quits++,
+                    () => walked!.QuitKeepForwards++,
+                    parts.Settings,
+                    failure => App.SettingsWriteFailed(failure, parts.Notices, openPage: null),
+                    parts.Listing);
+                walkedQuit = quit;
                 return new TrayMenu(tray,
                     SummonFromTray,
                     () => _ = parts.Screenshot.Take(),
@@ -81,7 +96,7 @@ public sealed class StashWithTray : IDisposable
             held,
             opener,
             captureClock);
-        walked = new StashWithTray(listed, tray);
+        walked = new StashWithTray(listed, tray, walkedQuit!);
         return walked;
     }
 

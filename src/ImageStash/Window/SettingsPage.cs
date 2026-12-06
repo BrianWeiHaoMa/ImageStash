@@ -309,14 +309,39 @@ public sealed class SettingsPage
     }
 
     /// <summary>
-    /// Sets or clears the Run entry now (F1) and writes the choice whatever the entry answered: the settings are the
-    /// record and the entry follows them at every start (State: Settings), so a refusal is named on the row and the next
-    /// start applies the choice again.
+    /// Persists the choice in <c>settings.json</c> via <see cref="SettingsKeeper.ChangeNow"/> and updates the Run entry
+    /// (F1, G28), serialized on the shared keeper across rapid toggles and window reopen: disabling writes <c>false</c>
+    /// before calling <c>Clear</c> (leaving <c>Clear</c> uncalled if persistence fails); enabling sets the Run entry
+    /// before persisting <c>true</c> so no crash window leaves the setting on without a Run entry.
     /// </summary>
-    public Outcome SetStartWithWindows(bool on)
+    public Task<Outcome> SetStartWithWindows(bool on) =>
+        keeper.RunStartWithWindows(() => ApplyStartWithWindowsAsync(on));
+
+    private async Task<Outcome> ApplyStartWithWindowsAsync(bool on)
     {
-        var outcome = StartWithWindowsRule.Apply(on, startWithWindows, executablePath);
-        Change(s => s with { StartWithWindows = on });
+        if (!on)
+        {
+            var written = await keeper.ChangeNow(s => s with { StartWithWindows = false });
+            if (!written.Succeeded)
+            {
+                Show(StartWithWindowsTitle, written);
+                return written;
+            }
+
+            WriteFailure = null;
+            var cleared = StartWithWindowsRule.Apply(false, startWithWindows, executablePath);
+            Show(StartWithWindowsTitle, cleared);
+            return cleared;
+        }
+
+        var set = StartWithWindowsRule.Apply(true, startWithWindows, executablePath);
+        var saved = await keeper.ChangeNow(s => s with { StartWithWindows = true });
+        if (saved.Succeeded)
+        {
+            WriteFailure = null;
+        }
+
+        var outcome = !set.Succeeded ? set : saved;
         Show(StartWithWindowsTitle, outcome);
         return outcome;
     }

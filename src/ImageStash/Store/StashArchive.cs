@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.Json;
 using ImageStash.Files;
 
@@ -80,7 +81,7 @@ internal static class StashArchive
     /// the refusal, naming <paramref name="action"/> and <paramref name="subject"/>. The stream is the archive's, and is
     /// closed with it.
     /// </summary>
-    public static Outcome<ReadArchive> Read(Stream stream, string action, string subject)
+    public static Outcome<ReadArchive> Read(Stream stream, string action, string subject, bool computeFingerprint = true, Action? afterChunk = null)
     {
         // A file that is no export, or one a newer build wrote, is refused (G36); one that could not be read failed.
         Failure Refused(string reason) => Failure.Refusal(action, subject, reason);
@@ -122,7 +123,9 @@ internal static class StashArchive
                 return Refused(TransferReasons.NotAnExport);
             }
 
-            return Outcome<ReadArchive>.Of(new ReadArchive(zip, manifest, TravellingSettings.Of(settings), files));
+            // Hash the same open stream only after the manifest and archive layout pass (State: Import stash…).
+            var fingerprint = computeFingerprint ? HashAndRewind(stream, afterChunk) : "";
+            return Outcome<ReadArchive>.Of(new ReadArchive(zip, manifest, TravellingSettings.Of(settings), files, fingerprint));
         }
         catch (InvalidDataException e)
         {
@@ -140,6 +143,23 @@ internal static class StashArchive
             zip.Dispose();
             return HeldFileRetry.IsHeldRefusal(e) ? Failed(HeldFileRetry.HeldReason) : Failed(HeldFileRetry.ReasonFor(e));
         }
+    }
+
+    // Computes the SHA-256 fingerprint of stream on its single open handle and rewinds it.
+    private static string HashAndRewind(Stream stream, Action? afterChunk)
+    {
+        stream.Position = 0;
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[1 << 20];
+        int read;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            sha.AppendData(buffer, 0, read);
+            afterChunk?.Invoke();
+        }
+
+        stream.Position = 0;
+        return Convert.ToHexStringLower(sha.GetHashAndReset());
     }
 
     // The single entry matching name ignoring case, or null when missing or duplicated.
@@ -232,7 +252,7 @@ internal static class StashArchive
 }
 
 /// <summary>An archive <see cref="StashArchive.Read"/> checked, open until disposed.</summary>
-internal sealed class ReadArchive(ZipArchive zip, StashArchive.Manifest manifest, TravellingSettings settings, IReadOnlyList<(ZipArchiveEntry Entry, string Path)> files) : IDisposable
+internal sealed class ReadArchive(ZipArchive zip, StashArchive.Manifest manifest, TravellingSettings settings, IReadOnlyList<(ZipArchiveEntry Entry, string Path)> files, string fingerprint) : IDisposable
 {
     public StashArchive.Manifest Manifest { get; } = manifest;
 
@@ -241,7 +261,11 @@ internal sealed class ReadArchive(ZipArchive zip, StashArchive.Manifest manifest
     /// <summary>The entries to extract, each with its path inside the folder it is extracted into.</summary>
     public IReadOnlyList<(ZipArchiveEntry Entry, string Path)> Files { get; } = files;
 
+    public string Fingerprint { get; } = fingerprint;
+
     public ExportSummary Summary => new(Manifest.Items, Manifest.StoreVersion, Manifest.Build);
+
+    public OfferedArchive Offered => new(Summary, Fingerprint);
 
     public void Dispose() => zip.Dispose();
 }

@@ -217,7 +217,7 @@ public sealed class Transferring
                 return Outcome.Done;
             }
 
-            var summary = await Task.Run(() => StashImport.Summary(chosen, heldFileRetry));
+            var summary = await Task.Run(() => StashImport.Inspect(chosen, heldFileRetry));
             if (!summary.Succeeded)
             {
                 return Named(summary.Failure);
@@ -235,7 +235,7 @@ public sealed class Transferring
                 return Named(new Failure(StashImport.Action, Path.GetFileName(chosen), current.Failure.Reason));
             }
 
-            Offer = new ImportOffer(chosen, summary.Value!, current.Value);
+            Offer = new ImportOffer(chosen, summary.Value!.Summary, current.Value, summary.Value.Fingerprint);
             return Outcome.Done;
         }
         finally
@@ -299,10 +299,15 @@ public sealed class Transferring
             begun = true;
             SetBusy(ImportingWords(subject));
             await listing.Withdraw();
-            var replaced = await Reporting(progress => store.Import(keeper, offer.Path, progress), told => ImportProgress(subject, told));
-            if (replaced.Value is not { } folder)
+            var replaced = await Reporting(progress => store.ImportConfirmed(keeper, offer.Path, new ImportExpectation(offer.Fingerprint, offer.CurrentItems), progress), told => ImportProgress(subject, told));
+            if (replaced.Succeeded && replaced.Value!.OfferChanged)
             {
-                // Nothing changed: the same stash is listed again (G36, G35).
+                await listing.StashOpened(store);
+                Offer = new ImportOffer(offer.Path, replaced.Value.RefreshedOffer!.Summary, replaced.Value.RefreshedCurrentItems!.Value, replaced.Value.RefreshedOffer.Fingerprint);
+                return Outcome.Done;
+            }
+            if (replaced.Value?.ReplacedFolder is not { } folder)
+            {
                 await listing.StashOpened(store);
                 return Named(replaced.Failure!);
             }
@@ -367,19 +372,20 @@ public sealed class Transferring
             return Named(new Failure(StashImport.Action, Path.GetFileName(offer.Path), current.Failure.Reason));
         }
 
-        var summary = await Task.Run(() => StashImport.Summary(offer.Path, heldFileRetry));
+        var summary = await Task.Run(() => StashImport.Inspect(offer.Path, heldFileRetry));
         if (!summary.Succeeded)
         {
             Offer = null;
             return Named(summary.Failure);
         }
 
-        if (current.Value == offer.CurrentItems && summary.Value!.Items == offer.Summary.Items)
+        if (current.Value == offer.CurrentItems && summary.Value!.Summary.Items == offer.Summary.Items
+            && string.Equals(summary.Value.Fingerprint, offer.Fingerprint, StringComparison.Ordinal))
         {
             return null;
         }
 
-        Offer = new ImportOffer(offer.Path, summary.Value!, current.Value);
+        Offer = new ImportOffer(offer.Path, summary.Value!.Summary, current.Value, summary.Value.Fingerprint);
         return Outcome.Done;
     }
 
@@ -462,7 +468,6 @@ public sealed class Transferring
         _ => $"Importing {archiveName}: finishing…",
     };
 
-    /// <summary>The export or the import is asked: every beginning of a change is refused with its words until it ends.</summary>
     private void Begin(string inProgress, bool export, string words)
     {
         asked = inProgress;
@@ -472,7 +477,6 @@ public sealed class Transferring
         SetBusy(words);
     }
 
-    /// <summary>It has ended: changes may begin again.</summary>
     private void End()
     {
         asked = null;

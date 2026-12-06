@@ -3,6 +3,7 @@ using ImageStash.Capture;
 using ImageStash.Layers;
 using ImageStash.Media;
 using ImageStash.Seams;
+using ImageStash.Store;
 using ImageStash.Tests.Support;
 using ImageStash.Window;
 
@@ -255,6 +256,53 @@ public sealed class QuitGuardTests
         await recording;
         releaseImport.SetResult();
         await importing;
+    }
+
+    [TestMethod]
+    public async Task DirtyQuitBlocksReEntryAndNewProtectedActsWhileFlushingAndDeliversFailureSynchronouslyBeforeShutdown()
+    {
+        using var walked = await StashWithTray.Open();
+        var cat = await walked.Listed.Stash.ImportFixture("cat", "still.png");
+        await walked.Listed.Listing.Refresh();
+        var settingsPath = MovingStash.SettingsPath(walked.Listed.Stash);
+
+        var events = new List<string>();
+        var guard = new QuitGuard(
+            walked.Listed.Notices,
+            walked.Listed.Editing,
+            walked.Listed.Import,
+            walked.Listed.RecordClip,
+            () => { },
+            () => events.Add("shutdown"),
+            keeper: walked.Listed.Settings,
+            onFlushFailure: failure =>
+            {
+                App.SettingsWriteFailed(failure, walked.Listed.Notices, openPage: null);
+                events.Add("failure:" + failure.Action);
+            },
+            listing: walked.Listed.Listing);
+
+        using (new FileStream(settingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            walked.Listed.Settings.Change(s => s with { Theme = Theme.Dark });
+            Assert.IsTrue(walked.Listed.Settings.HasPendingWrite);
+
+            guard.Request();
+            // Re-entry while flushing must do nothing.
+            guard.Request();
+
+            Assert.IsTrue(guard.Quitting);
+            Assert.IsEmpty(events, "shutdown waits for dirty settings flush");
+
+            // New protected acts must be refused while flushing.
+            var refusedDelete = await walked.Listed.Deletion.Delete([cat]);
+            Assert.AreEqual(Failure.Refusal(Deletion.Action, Notices.Describe([cat]), QuitGuard.QuittingReason), refusedDelete.Failure);
+
+            await guard.Flushing.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        CollectionAssert.AreEqual(new[] { "failure:Save settings", "shutdown" }, events, "failure is delivered synchronously before shutdown");
+        Assert.IsTrue(walked.Listed.Notices.Shown.Any(notice => notice.Text.Contains("Save settings", StringComparison.OrdinalIgnoreCase)));
     }
 
     private sealed class GatedClipEncoder(IClipEncoder inner, TaskCompletionSource reached, TaskCompletionSource release) : IClipEncoder

@@ -101,7 +101,7 @@ public sealed class SettingsPageTests
         page.SetRecordingMaxSeconds(15);
         page.SetRecordPointer(false);
         page.SetTheme(Theme.Light);
-        page.SetStartWithWindows(false);
+        await page.SetStartWithWindows(false);
         page.SetThumbnailSize(ThumbnailSize.Huge);
 
         var expected = new Settings { AlsoCopyCapture = false, RecordingMaxSeconds = 15, RecordPointer = false, Theme = Theme.Light, StartWithWindows = false, ThumbnailSize = ThumbnailSize.Huge };
@@ -201,12 +201,12 @@ public sealed class SettingsPageTests
         var run = new RecordingStartWithWindows();
         var page = Page(keeper, run: run);
 
-        Assert.IsTrue(page.SetStartWithWindows(false).Succeeded);
+        Assert.IsTrue((await page.SetStartWithWindows(false)).Succeeded);
         CollectionAssert.AreEqual(new[] { "clear" }, run.Calls, "the Run entry removed now, not at the next start (F1)");
         await keeper.Flush();
         Assert.IsFalse(Saved(scratch).StartWithWindows);
 
-        Assert.IsTrue(page.SetStartWithWindows(true).Succeeded);
+        Assert.IsTrue((await page.SetStartWithWindows(true)).Succeeded);
         var started = new RecordingStartWithWindows();
         App.ApplyStartWithWindows(new SettingsLoad(new Settings(), null, AsSaved: true), started, Executable);
         CollectionAssert.AreEqual(new[] { "clear", $"set {Executable} {Launch.SignInArgument}" }, run.Calls,
@@ -228,7 +228,7 @@ public sealed class SettingsPageTests
         var changed = 0;
         page.Changed += () => changed++;
 
-        var outcome = page.SetStartWithWindows(false);
+        var outcome = await page.SetStartWithWindows(false);
 
         Assert.AreEqual(refused, outcome.Failure);
         Assert.AreEqual(refused.Sentence, page.WarningOf(SettingsPage.StartWithWindowsTitle), "named on its row as the seam named it (G35)");
@@ -240,7 +240,7 @@ public sealed class SettingsPageTests
         Assert.AreEqual(1, changed, "the window told to show it");
 
         run.Refusal = null;
-        Assert.IsTrue(page.SetStartWithWindows(true).Succeeded);
+        Assert.IsTrue((await page.SetStartWithWindows(true)).Succeeded);
         Assert.IsNull(page.WarningOf(SettingsPage.StartWithWindowsTitle), "cleared by the row's next success");
         Assert.AreEqual(2, changed);
         // The second choice's write lands before the scratch folder goes.
@@ -265,14 +265,14 @@ public sealed class SettingsPageTests
     }
 
     [TestMethod]
-    public void OpenFolderAsksForTheFolderInUseAndARefusalIsNamedOnItsRowAlone()
+    public async Task OpenFolderAsksForTheFolderInUseAndARefusalIsNamedOnItsRowAlone()
     {
         using var scratch = new ScratchFolder();
         var keeper = Keeper(scratch, TimeSpan.FromSeconds(30));
         var dialogs = new RecordingDialogs();
         var run = new RecordingStartWithWindows { Refusal = new Failure("Start with Windows", "Run entry ImageStash", "Windows refused the change") };
         var page = Page(keeper, run: run, dialogs: dialogs);
-        page.SetStartWithWindows(true);
+        await page.SetStartWithWindows(true);
 
         Assert.IsTrue(page.OpenFolder().Succeeded);
         keeper.Change(s => s with { StashFolder = @"D:\Reactions" });
@@ -359,7 +359,7 @@ public sealed class SettingsPageTests
     }
 
     [TestMethod]
-    public void EveryChangeTellsTheWindowToRedraw()
+    public async Task EveryChangeTellsTheWindowToRedraw()
     {
         using var scratch = new ScratchFolder();
         var page = Page(Keeper(scratch, TimeSpan.FromSeconds(30)));
@@ -370,7 +370,7 @@ public sealed class SettingsPageTests
         page.SetRecordingMaxSeconds(10);
         page.SetRecordPointer(false);
         page.SetTheme(Theme.Dark);
-        page.SetStartWithWindows(false);
+        await page.SetStartWithWindows(false);
         page.OpenFolder();
         page.SetThumbnailSize(ThumbnailSize.Large);
 

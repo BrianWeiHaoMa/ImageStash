@@ -121,7 +121,13 @@ public sealed class App : Application
             failure => Dispatcher.UIThread.Post(() => SettingsWriteFailed(failure, notices, settingsWindow is { HasClosed: false } open ? open.Page : null)));
         settingsLoad = settings;
         this.keeper = keeper;
-        desktop.Exit += (_, _) => keeper.Flush().Wait();
+        desktop.Exit += (_, _) =>
+        {
+            if (quitGuard is not { Quitting: true })
+            {
+                keeper.Flush().Wait();
+            }
+        };
         return keeper;
     }
 
@@ -178,7 +184,17 @@ public sealed class App : Application
         window.RecordRequested += RecordClip;
         window.SettingsRequested += OpenSettingsFromWindow;
         window.StashClipboardImageRequested += StashFromTray;
-        quitGuard = new QuitGuard(notices, editing, import, recordClip, ShowWindow, () => desktop.Shutdown(), () => window?.KeepForward());
+        quitGuard = new QuitGuard(
+            notices,
+            editing,
+            import,
+            recordClip,
+            ShowWindow,
+            () => desktop.Shutdown(),
+            () => window?.KeepForward(),
+            keeper,
+            failure => SettingsWriteFailed(failure, notices, settingsWindow is { HasClosed: false } open ? open.Page : null),
+            listing);
         moving.WaitForTray(screenshot, recordClip, stashClipboardImage, captured, openWith, stacks);
         return listing;
     }

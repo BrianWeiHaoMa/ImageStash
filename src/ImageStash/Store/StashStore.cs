@@ -539,6 +539,20 @@ public sealed class StashStore : IDisposable
     /// </summary>
     public async Task<Outcome<string>> Import(SettingsKeeper keeper, string archivePath, IProgress<TransferProgress>? progress = null)
     {
+        var outcome = await RunImport(keeper, archivePath, expected: null, progress);
+        return outcome.Succeeded
+            ? Outcome<string>.Of(outcome.Value!.ReplacedFolder!)
+            : outcome.Value?.ReplacedFolder is { } folder
+                ? Outcome<string>.FailAfterCommit(outcome.Failure, folder)
+                : outcome.Failure;
+    }
+
+    /// <summary>As <see cref="Import"/>, binding <paramref name="expected"/> to the single open archive stream and current stash count.</summary>
+    public Task<Outcome<ImportAttempt>> ImportConfirmed(SettingsKeeper keeper, string archivePath, ImportExpectation expected, IProgress<TransferProgress>? progress = null) =>
+        RunImport(keeper, archivePath, expected, progress);
+
+    private async Task<Outcome<ImportAttempt>> RunImport(SettingsKeeper keeper, string archivePath, ImportExpectation? expected, IProgress<TransferProgress>? progress)
+    {
         if (Begin(WholeStash.Import) is { } running)
         {
             return Failure.Refusal(StashImport.Action, StashArchive.Subject(archivePath), running);
@@ -548,7 +562,7 @@ public sealed class StashStore : IDisposable
         {
             return await OnceAdoptionsHaveRun(
                 null,
-                () => StashImport.Import(store, keeper, archivePath, progress),
+                () => StashImport.Import(store, keeper, archivePath, expected, progress),
                 () => Failure.Refusal(StashImport.Action, StashArchive.Subject(archivePath), StoreThread.ClosedReason));
         }
         finally

@@ -39,7 +39,7 @@ public static class StashExport
             return refused;
         }
 
-        var judged = Judge(store, archivePath, subject);
+        var judged = Judge(store, keeper, archivePath, subject);
         if (!judged.Succeeded)
         {
             return judged.Failure;
@@ -149,8 +149,8 @@ public static class StashExport
             r => (Files: StoredFiles.FromRow(r, 0), Name: r.GetString(StoredFiles.ColumnCount))));
 
     // The chosen path as its full path, or why an archive cannot be written there, judged before anything is written: a
-    // folder that is not there, or a place inside the stash folder under any spelling (a marker looked for under it).
-    private static Outcome<string> Judge(StoreContext store, string archivePath, string subject)
+    // folder that is not there, or a place inside the stash or a pending Move folder under any spelling.
+    private static Outcome<string> Judge(StoreContext store, SettingsKeeper keeper, string archivePath, string subject)
     {
         string archive;
         try
@@ -168,18 +168,12 @@ public static class StashExport
             return new Failure(Action, subject, HeldFileRetry.FolderMissingReason);
         }
 
-        if (Inside(archive, store.Folder.Root))
+        if (TransferArchiveGuard.CheckContainment(store, keeper, Action, archive, subject, requireWritableParent: true) is { } refused)
         {
-            return Failure.Refusal(Action, subject, MoveReasons.InsideTheStash);
+            return refused;
         }
 
-        var spelled = SpelledUnder(Action, folder, store.Folder.Root, (action, path, step) => store.RetryHeldFile(action, path, step));
-        if (!spelled.Succeeded)
-        {
-            return new Failure(Action, subject, spelled.Failure.Reason);
-        }
-
-        return spelled.Value is null ? Outcome<string>.Of(archive) : Failure.Refusal(Action, subject, MoveReasons.InsideTheStash);
+        return Outcome<string>.Of(archive);
     }
 
     // Every file the archive carries, by its path on disk and its entry's name: the store first, then the root's files

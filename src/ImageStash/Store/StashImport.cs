@@ -37,7 +37,7 @@ public static class StashImport
     /// </summary>
     public static Outcome<ExportSummary> Summary(string archivePath, TimeSpan heldFileRetry)
     {
-        var read = ReadWhileHeld(archivePath, StashArchive.Subject(archivePath), heldFileRetry, wait: null);
+        var read = ReadWhileHeld(archivePath, StashArchive.Subject(archivePath), heldFileRetry, wait: null, computeFingerprint: false);
         if (!read.Succeeded)
         {
             return read.Failure;
@@ -45,6 +45,19 @@ public static class StashImport
 
         using var archive = read.Value!;
         return Outcome<ExportSummary>.Of(archive.Summary);
+    }
+
+    /// <summary>As <see cref="Summary"/>, also returning the archive's SHA-256 fingerprint from the same open stream.</summary>
+    public static Outcome<OfferedArchive> Inspect(string archivePath, TimeSpan heldFileRetry)
+    {
+        var read = ReadWhileHeld(archivePath, StashArchive.Subject(archivePath), heldFileRetry, wait: null, computeFingerprint: true);
+        if (!read.Succeeded)
+        {
+            return read.Failure;
+        }
+
+        using var archive = read.Value!;
+        return Outcome<OfferedArchive>.Of(archive.Offered);
     }
 
     /// <summary>
@@ -78,11 +91,13 @@ public static class StashImport
         });
 
     /// <summary>
-    /// Runs the whole import on the store's thread (State: Import stash…): a failure before the record leaves the stash,
-    /// the settings and this store as they were, the extracted folder deleted; once the record has landed this store is
-    /// spent and the answer carries the stash folder, a failure then leaving the record for <see cref="FinishAtStart"/>.
+    /// Runs the whole import on the store's thread (State: Import stash…): checks archive containment first, opens and
+    /// fingerprints the archive on one stream, verifies <paramref name="expected"/> when given, validates and stages the
+    /// candidate sibling before touching Move cleanup or <c>settings.json</c>, and clears completed Move fields atomically
+    /// with <see cref="Settings.ImportPending"/>.
     /// </summary>
-    internal static Outcome<string> Import(StoreContext store, SettingsKeeper keeper, string archivePath, IProgress<TransferProgress>? progress)
+    internal static Outcome<ImportAttempt> Import(
+        StoreContext store, SettingsKeeper keeper, string archivePath, ImportExpectation? expected, IProgress<TransferProgress>? progress)
     {
         var subject = StashArchive.Subject(archivePath);
         if (store.MoveRefusal(Action, subject) is { } refused)
@@ -102,9 +117,9 @@ public static class StashImport
             return new Failure(Action, subject, HeldFileRetry.MissingReason);
         }
 
-        if (Same(archive, stash) || Inside(archive, stash))
+        if (TransferArchiveGuard.CheckContainment(store, keeper, Action, archive, subject, requireWritableParent: false) is { } contained)
         {
-            return Failure.Refusal(Action, subject, MoveReasons.InsideTheStash);
+            return contained;
         }
 
         if (Path.GetDirectoryName(stash) is null)
@@ -112,15 +127,7 @@ public static class StashImport
             return Failure.Refusal(Action, subject, AtADriveRoot);
         }
 
-        // An old folder a Move still has to remove may hold this stash, and so the folders made beside it: removed first,
-        // as a Move removes it before its own copy, or this import is refused with what keeps it.
-        var leftOver = StashMove.FinishLeftOver(keeper, stash, (action, path, step) => store.RetryHeldFile(action, path, step), written => StashMove.WaitAnsweringReads(store, written));
-        if (leftOver.FirstOrDefault() is { } unfinished)
-        {
-            return unfinished;
-        }
-
-        var read = ReadWhileHeld(archive, subject, store.RetryDuration, store.Thread.WaitAnsweringReads);
+        var read = ReadWhileHeld(archive, subject, store.RetryDuration, store.Thread.WaitAnsweringReads, computeFingerprint: expected is not null, store.Thread.AnswerQueuedReads);
         if (!read.Succeeded)
         {
             return read.Failure;
@@ -129,6 +136,20 @@ public static class StashImport
         ImportPending record;
         using (var archiveRead = read.Value!)
         {
+            if (expected is not null)
+            {
+                var current = store.Read(Action, () => (int)StashItem.CountListed(store));
+                if (!current.Succeeded)
+                {
+                    return current.Failure;
+                }
+
+                if (!string.Equals(archiveRead.Fingerprint, expected.Fingerprint, StringComparison.Ordinal) || current.Value != expected.CurrentItems)
+                {
+                    return Outcome<ImportAttempt>.Of(ImportAttempt.Changed(archiveRead.Offered, current.Value));
+                }
+            }
+
             var staged = StageCandidate(store, stash, archiveRead, subject, progress);
             if (!staged.Succeeded)
             {
@@ -138,8 +159,24 @@ public static class StashImport
             record = staged.Value!;
         }
 
+        // Clean leftover Move folders only after the archive is fully validated and staged, protecting both the live
+        // stash and the candidate sibling, and clear completed Move fields atomically in the ImportPending write (G36).
+        var (leftOverFailures, clearCopy, clearRemoval) = StashMove.CleanLeftOver(
+            keeper, stash, (action, path, step) => store.RetryHeldFile(action, path, step), extraKeep: record.ExtractedFolder);
+        if (leftOverFailures.FirstOrDefault() is { } unfinished)
+        {
+            Discard(store, record.ExtractedFolder);
+            if (clearCopy || clearRemoval)
+            {
+                StashMove.ClearLeftOverFields(keeper, clearCopy, clearRemoval, written => StashMove.WaitAnsweringReads(store, written));
+            }
+
+            return unfinished;
+        }
+
         // The point of no return, landed before the stash is touched: from here the next start finishes the import.
-        var recorded = StashMove.WaitAnsweringReads(store, keeper.ChangeNow(s => s with { ImportPending = record }));
+        var recorded = StashMove.WaitAnsweringReads(store, keeper.ChangeNow(s =>
+            StashMove.ApplyClearedFields(s, clearCopy, clearRemoval) with { ImportPending = record }));
         if (!recorded.Succeeded)
         {
             Discard(store, record.ExtractedFolder);
@@ -155,7 +192,8 @@ public static class StashImport
             written => StashMove.WaitAnsweringReads(store, written),
             (action, file, step) => store.RetryHeldFile(action, file, step));
         var finished = StashImportFolders.Finish(Action, keeper, record, stash, steps, progress);
-        return finished.Succeeded ? Outcome<string>.Of(store.Folder.Root) : Outcome<string>.FailAfterCommit(finished.Failure, store.Folder.Root);
+        var attempt = ImportAttempt.Replaced(store.Folder.Root);
+        return finished.Succeeded ? Outcome<ImportAttempt>.Of(attempt) : Outcome<ImportAttempt>.FailAfterCommit(finished.Failure, attempt);
     }
 
     /// <summary>
@@ -262,13 +300,13 @@ public static class StashImport
 
     // The archive opened and read, again from a fresh open while another program holds it (its open or any read of it
     // refused), for at most the held-file duration; then the refusal names it as held (G35, E3).
-    private static Outcome<ReadArchive> ReadWhileHeld(string path, string subject, TimeSpan duration, Action<TimeSpan>? wait) =>
+    private static Outcome<ReadArchive> ReadWhileHeld(string path, string subject, TimeSpan duration, Action<TimeSpan>? wait, bool computeFingerprint = true, Action? afterChunk = null) =>
         HeldFileRetry.RunWhileHeld(
             duration,
             () =>
             {
                 var opened = HeldFileRetry.Run(Action, path, TimeSpan.Zero, () => OpenArchive(path));
-                return opened.Succeeded ? StashArchive.Read(opened.Value!, Action, subject) : (Outcome<ReadArchive>)opened.Failure;
+                return opened.Succeeded ? StashArchive.Read(opened.Value!, Action, subject, computeFingerprint, afterChunk) : (Outcome<ReadArchive>)opened.Failure;
             },
             read => read.Failure?.Reason == HeldFileRetry.HeldReason,
             wait);

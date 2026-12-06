@@ -152,4 +152,61 @@ public sealed class SettingsKeeperTests
         Assert.IsNull(keeper.Current.MoveCopyInProgress);
         Assert.AreEqual(Broken, File.ReadAllText(scratch.File(Settings.FileName)));
     }
+
+    [TestMethod]
+    public async Task FlushRetriesUnsavedChangeAfterEarlierFailedWriteWithoutReplayingRefusedChangeNow()
+    {
+        using var scratch = new ScratchFolder();
+        var keeper = Keeper(scratch, TimeSpan.Zero);
+
+        using (new FileStream(scratch.File(Settings.FileName), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            keeper.Change(s => s with { PinnedSize = new WindowSize(1020, 720) });
+            var firstFlush = await keeper.Flush();
+            Assert.IsFalse(firstFlush.Succeeded);
+            var refusedNow = await keeper.ChangeNow(s => s with { StashFolder = @"D:\Refused" });
+            Assert.IsFalse(refusedNow.Succeeded);
+            Assert.IsTrue(keeper.HasPendingWrite);
+        }
+
+        var retried = await keeper.Flush();
+
+        Assert.IsTrue(retried.Succeeded, retried.Failure?.Sentence);
+        Assert.IsFalse(keeper.HasPendingWrite);
+        var saved = Saved(scratch);
+        Assert.AreEqual(new WindowSize(1020, 720), saved.PinnedSize, "earlier unsaved Change revision is retried by Flush");
+        Assert.IsNull(saved.StashFolder, "refused ChangeNow is not replayed");
+    }
+
+    [TestMethod]
+    public async Task NewerChangeMadeMidWriteIsPreservedAndPersisted()
+    {
+        using var scratch = new ScratchFolder();
+        var firstFailed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var keeper = new SettingsKeeper(
+            scratch.Path,
+            Settings.Load(scratch.Path, ShortRetry),
+            ShortRetry,
+            TimeSpan.Zero,
+            f =>
+            {
+                failures.Add(f);
+                firstFailed.TrySetResult();
+            });
+
+        using (new FileStream(scratch.File(Settings.FileName), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            keeper.Change(s => s with { PinnedSize = new WindowSize(980, 680) });
+            // Wait deterministically until the first write has taken its snapshot and failed, then apply a newer Change.
+            await firstFailed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            keeper.Change(s => s with { Theme = Theme.Dark });
+        }
+
+        var flushed = await keeper.Flush();
+
+        Assert.IsTrue(flushed.Succeeded, flushed.Failure?.Sentence);
+        var saved = Saved(scratch);
+        Assert.AreEqual(new WindowSize(980, 680), saved.PinnedSize);
+        Assert.AreEqual(Theme.Dark, saved.Theme);
+    }
 }

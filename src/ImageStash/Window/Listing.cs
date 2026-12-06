@@ -119,14 +119,17 @@ public sealed partial class Listing
     /// </summary>
     public string? WholeStashActAsked { get; internal set; }
 
+    /// <summary>True once <see cref="QuitGuard"/> has accepted Quit and is flushing dirty settings before shutdown.</summary>
+    public bool Quitting { get; internal set; }
+
     /// <summary>
     /// Why a change of the stash cannot begin now, in the words every refusal of one gives with its own action (G35):
-    /// <see cref="NotOpenReason"/>, else the whole-stash act's while one is asked, since from then nothing else starts
-    /// until it ends (State: Move, Export stash…, Import stash…); null when one can. Every beginning of a change checks
-    /// it; an Undo, a completion of what the act waits for, a handoff, <c>Ctrl+C</c> and a drag out do not (they are
-    /// refused once the act has begun, <see cref="WholeStashActBegun"/>).
+    /// <see cref="NotOpenReason"/>, else Quit while flushing dirty settings, else the whole-stash act's while one is
+    /// asked, since from then nothing else starts until it ends (State: Move, Export stash…, Import stash…); null when
+    /// one can. Every beginning of a change checks it; an Undo, a completion of what the act waits for, a handoff,
+    /// <c>Ctrl+C</c> and a drag out do not (they are refused once the act has begun, <see cref="WholeStashActBegun"/>).
     /// </summary>
-    public string? CannotStartReason => NotOpenReason ?? WholeStashActAsked;
+    public string? CannotStartReason => NotOpenReason ?? (Quitting ? QuitGuard.QuittingReason : null) ?? WholeStashActAsked;
 
     /// <summary>
     /// Set once a whole-stash act's wait has ended and its run is Store's, until it has ended: a handoff, a <c>Ctrl+C</c>

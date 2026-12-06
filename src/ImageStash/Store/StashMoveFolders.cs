@@ -18,6 +18,9 @@ internal static class MoveFolders
     /// <summary>The full path, its trailing separator trimmed (a drive's root keeps it).</summary>
     public static string Full(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
+    /// <summary>Whether <paramref name="folder"/> is a volume root (e.g. <c>E:\</c>), which Windows refuses to delete.</summary>
+    public static bool IsVolumeRoot(string folder) => Path.GetDirectoryName(Full(folder)) is null;
+
     public static bool Same(string a, string b) => string.Equals(Full(a), Full(b), StringComparison.OrdinalIgnoreCase);
 
     public static bool Inside(string path, string folder)
@@ -48,11 +51,18 @@ internal static class MoveFolders
     /// deleted again through <paramref name="step"/>. A folder the marker cannot be written into, or a marker that cannot
     /// be deleted, fails, naming <paramref name="action"/>; a marker left behind is the emptying's (<see cref="Empty"/>).
     /// </summary>
-    public static Outcome<string?> SpelledUnder(string action, string folder, string within, FileStep step)
+    public static Outcome<string?> SpelledUnder(string action, string folder, string within, FileStep step) =>
+        SpelledUnderWithMarker(action, folder, within, step).Outcome;
+
+    /// <summary>
+    /// As <see cref="SpelledUnder"/>, also reporting whether a marker file was left in <paramref name="folder"/> because
+    /// its deletion failed.
+    /// </summary>
+    public static (Outcome<string?> Outcome, bool MarkerLeft) SpelledUnderWithMarker(string action, string folder, string within, FileStep step)
     {
         if (!Directory.Exists(within))
         {
-            return Outcome<string?>.Of(null);
+            return (Outcome<string?>.Of(null), false);
         }
 
         var marker = Path.Combine(folder, MarkerPrefix + Guid.NewGuid().ToString("N"));
@@ -62,7 +72,7 @@ internal static class MoveFolders
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return new Failure(action, Subject(folder), HeldFileRetry.ReasonFor(e));
+            return (new Failure(action, Subject(folder), HeldFileRetry.ReasonFor(e)), false);
         }
 
         Outcome<string?> found;
@@ -79,7 +89,7 @@ internal static class MoveFolders
         // A scanner may hold the fresh marker for a moment (E3). One a kill leaves is in .work\, cleared at the next
         // start, or in a chosen folder the copy in progress names, which the next start empties.
         var deleted = step(action, marker, () => File.Delete(marker));
-        return deleted.Succeeded ? found : deleted.Failure;
+        return deleted.Succeeded ? (found, false) : (deleted.Failure, true);
     }
 
     /// <summary>Whether a file name has the exact shape of a Move marker (<c>.imagestash-move-&lt;32 hex&gt;</c>).</summary>
@@ -99,7 +109,15 @@ internal static class MoveFolders
     /// is nothing to remove; refused, with nothing touched, when the folder is the stash, holds it as a partial copy, lies
     /// inside it, or holds files but no store.
     /// </summary>
-    public static Outcome Empty(string action, string folder, string stash, bool partialCopy, FileStep step, IProgress<MoveProgress>? progress)
+    public static Outcome Empty(
+        string action,
+        string folder,
+        string stash,
+        bool partialCopy,
+        FileStep step,
+        IProgress<MoveProgress>? progress,
+        string? extraKeep = null,
+        Func<string, bool>? isVolumeRoot = null)
     {
         var subject = Subject(folder);
         if (!Directory.Exists(folder))
@@ -131,12 +149,36 @@ internal static class MoveFolders
             return new Failure(action, subject, MoveReasons.InsideTheStash);
         }
 
+        // When a staged import candidate sits beside a nested live stash, protect it under folder's spelling too.
+        string? keepExtra = null;
+        if (extraKeep is not null)
+        {
+            if (keep is not null && Path.GetDirectoryName(keep) is { } keepParent
+                && Path.GetDirectoryName(Full(extraKeep)) is { } extraParent
+                && Same(extraParent, Path.GetDirectoryName(Full(stash)) ?? ""))
+            {
+                keepExtra = Path.Combine(keepParent, Path.GetFileName(Full(extraKeep)));
+            }
+            else if (Inside(extraKeep, folder))
+            {
+                keepExtra = extraKeep;
+            }
+        }
+
+        bool IsProtected(string path) =>
+            (keep is not null && (Same(path, keep) || Inside(path, keep)))
+            || (keepExtra is not null && (Same(path, keepExtra) || Inside(path, keepExtra)));
+
+        bool HoldsProtected(string inner) =>
+            (keep is not null && Inside(keep, inner))
+            || (keepExtra is not null && Inside(keepExtra, inner));
+
         List<string> files;
         List<string> folders;
         try
         {
-            files = [.. FilesIn(folder, keep).OrderBy(file => IsStoreFile(folder, file) ? 1 : 0)];
-            folders = [.. FoldersIn(folder, keep).Where(inner => keep is null || !Inside(keep, inner)).OrderByDescending(inner => inner.Length)];
+            files = [.. Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Where(file => !IsProtected(file)).OrderBy(file => IsStoreFile(folder, file) ? 1 : 0)];
+            folders = [.. Directory.EnumerateDirectories(folder, "*", SearchOption.AllDirectories).Where(inner => !IsProtected(inner) && !HoldsProtected(inner)).OrderByDescending(inner => inner.Length)];
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -167,7 +209,8 @@ internal static class MoveFolders
             progress?.Report(new MoveProgress(MovePhase.Removing, i + 1, files.Count));
         }
 
-        foreach (var inner in partialCopy || keep is not null ? folders : folders.Append(folder))
+        var removeRoot = !partialCopy && keep is null && keepExtra is null && !(isVolumeRoot ?? IsVolumeRoot)(folder);
+        foreach (var inner in removeRoot ? folders.Append(folder) : folders)
         {
             var removed = step(action, inner, () => Directory.Delete(inner));
             if (!removed.Succeeded)

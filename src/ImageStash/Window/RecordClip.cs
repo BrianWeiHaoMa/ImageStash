@@ -84,6 +84,11 @@ public sealed class RecordClip
     {
         if (capture.RecordingWaiting)
         {
+            if (listing.Quitting)
+            {
+                return;
+            }
+
             // G15 "Record, or the shortcut again, starts recording", unconditional: the same as Record on the bar.
             capture.StartRecording();
             return;
