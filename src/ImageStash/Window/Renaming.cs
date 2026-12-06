@@ -11,7 +11,7 @@ namespace ImageStash.Window;
 /// Once its files have moved, the clipboard follows them as it follows a Save, through the handoff's guarded refresh
 /// (G17, G26). Rename has no Undo and records no use (G10); nothing here touches a file (G29, R2).
 /// </summary>
-public sealed class Renaming(Listing listing, Notices notices, Handoff handoff)
+public sealed class Renaming(Listing listing, Notices notices, Handoff handoff, Func<long, IDisposable>? trackItemChange = null)
 {
     private readonly SemaphoreSlim oneAtATime = new(1, 1);
 
@@ -36,6 +36,7 @@ public sealed class Renaming(Listing listing, Notices notices, Handoff handoff)
 
         var store = listing.Store!;
 
+        using var tracked = trackItemChange?.Invoke(item.Id);
         await oneAtATime.WaitAsync();
         try
         {

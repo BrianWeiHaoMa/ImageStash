@@ -64,6 +64,7 @@ internal static class ItemRename
 
         store.InHand.RecordItemChanged(item.Id, store.Commits);
         var (steps, finishedFile) = committed.Value;
+        var stepsBefore = store.FileSteps;
         // It keeps the stamp it was handed, older than this commit: its file may not carry the new name yet, so a handoff
         // made while the store cannot be read refuses it rather than trust its path.
         var asCommitted = item with { Name = name, FileName = finishedFile, FilePath = store.Folder.InRoot(finishedFile) };
@@ -73,14 +74,19 @@ internal static class ItemRename
             var renamed = Move(store, step.FromPath(store.Folder), step.ToPath(store.Folder), Action);
             if (!renamed.Succeeded)
             {
+                if (store.FileSteps > stepsBefore)
+                {
+                    store.InHand.RecordItemChanged(item.Id, store.Commits, store.FileSteps);
+                }
+
                 return ItemQueries.AfterCommit(store, asCommitted, renamed.Failure);
             }
         }
 
         var cleared = steps.Count == 0 ? Outcome.Done : store.Change(Action, () => store.Execute("UPDATE items SET pending_steps = NULL WHERE id = $id", ("$id", item.Id)));
-        if (steps.Count > 0 && cleared.Succeeded)
+        if (steps.Count > 0 && (cleared.Succeeded || store.FileSteps > stepsBefore))
         {
-            store.InHand.RecordItemChanged(item.Id, store.Commits);
+            store.InHand.RecordItemChanged(item.Id, store.Commits, store.FileSteps);
         }
 
         return ItemQueries.AfterCommit(store, asCommitted, cleared.Failure);

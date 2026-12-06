@@ -89,7 +89,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         dialogs = seams.DialogsAndExplorer;
         drops = seams.ClipboardAndDrops;
         deletion = new Deletion(listing, notices);
-        renaming = new Renaming(listing, notices, handoff);
+        renaming = new Renaming(listing, notices, handoff, editing.TrackItemChange);
         organising = new Organising(listing, notices);
         paste = new ClipboardPaste(listing, notices, import, drops, notices.Clock, HeldClipboard.Retry);
         pasteKey = new PasteKey(paste, editing);

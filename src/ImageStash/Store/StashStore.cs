@@ -387,9 +387,19 @@ public sealed class StashStore : IDisposable
     /// refusal before the commit leaves the render the caller's to <see cref="Discard"/>; a step refused after it fails
     /// after the commit, the item listed on the picture on disk and the next start finishing or undoing the Save.
     /// </summary>
-    public Task<Outcome<StashItem>> Save(StashItem item, LayerList layers, RenderedPicture? render, ReadOnlyMemory<byte>? expectedOriginalSha256 = null, bool allowRevert = true) =>
-        OnceUnlistedAdoptionsHaveRun([item.Id], () => ItemSave.Save(store, item, layers, render, expectedOriginalSha256, allowRevert),
+    public Task<Outcome<StashItem>> Save(
+        StashItem item, LayerList layers, RenderedPicture? render,
+        ReadOnlyMemory<byte>? expectedOriginalSha256 = null, bool allowRevert = true, long? expectedRenderedRevision = null) =>
+        OnceUnlistedAdoptionsHaveRun([item.Id], () => ItemSave.Save(store, item, layers, render, expectedOriginalSha256, allowRevert, expectedRenderedRevision),
             () => Failure.Refusal(layers.IsEmpty ? ItemSave.RevertAction : ItemSave.Action, ItemQueries.Named(item.Name, item.FileName), StoreThread.ClosedReason));
+
+    /// <summary>
+    /// Menu Revert to original (G26, State: A live failure): finishes any pending change on the store thread before
+    /// reverting and returns the post-recovery layers removed and the resulting item for Undo.
+    /// </summary>
+    public Task<Outcome<RevertedItem>> Revert(StashItem item) =>
+        OnceUnlistedAdoptionsHaveRun([item.Id], () => ItemSave.RevertFromMenu(store, item),
+            () => Failure.Refusal(ItemSave.RevertAction, ItemQueries.Named(item.Name, item.FileName), StoreThread.ClosedReason));
 
     /// <summary>
     /// Makes a second item of <paramref name="item"/> (G26): a copy of its original that Store makes, carrying

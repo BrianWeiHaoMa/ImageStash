@@ -13,6 +13,13 @@ namespace ImageStash.Store;
 public sealed record RenderedPicture(string WorkPath, MediaFacts Facts, byte[] OriginalSha256);
 
 /// <summary>
+/// The outcome of a menu Revert to original (<see cref="StashStore.Revert"/>): the item as listed afterwards, whether
+/// anything was reverted (false when the item was already unedited with no pending Save, Revert or adoption), the
+/// post-recovery layers removed, the original's SHA-256, and whether Undo can restore those layers.
+/// </summary>
+public sealed record RevertedItem(StashItem Item, LayerList RemovedLayers, byte[] OriginalSha256, bool Changed, bool Undoable);
+
+/// <summary>
 /// Save and Revert to original (State: Save, Every change; F6, F7, G26, G28, G29). A Save's first transaction commits
 /// the layers, keeping the list the picture on disk was rendered from, raises the layer revision and records the steps:
 /// the original moved into <c>originals\</c> when it is still in the root, then the render placed in the root under the
@@ -39,7 +46,9 @@ internal static class ItemSave
     /// refusal changes nothing and leaves the render the caller's; a pending change of the item is finished first, or the
     /// Save refused. From the commit on, a refused step fails after it, the steps kept for the next start.
     /// </summary>
-    public static Outcome<StashItem> Save(StoreContext store, StashItem item, LayerList layers, RenderedPicture? render, ReadOnlyMemory<byte>? expectedOriginalSha256 = null, bool allowRevert = true)
+    public static Outcome<StashItem> Save(
+        StoreContext store, StashItem item, LayerList layers, RenderedPicture? render,
+        ReadOnlyMemory<byte>? expectedOriginalSha256 = null, bool allowRevert = true, long? expectedRenderedRevision = null)
     {
         var action = layers.IsEmpty ? RevertAction : Action;
         var listed = ListedRow(store, item, action);
@@ -49,7 +58,7 @@ internal static class ItemSave
         }
 
         var row = listed.Value!;
-        if (Mismatch(store, row, layers, render, RevertTakesNoRender, expectedOriginalSha256, allowRevert) is { } mismatch)
+        if (Mismatch(store, row, layers, render, RevertTakesNoRender, expectedOriginalSha256, allowRevert, expectedRenderedRevision) is { } mismatch)
         {
             return new Failure(action, row.Subject, mismatch);
         }
@@ -70,9 +79,9 @@ internal static class ItemSave
             }
 
             row = listed.Value!;
-            // A pending adoption finished just now has made another file the original, so a render of the one before
-            // it is refused here, never placed over the adopted item (Approach).
-            if (Mismatch(store, row, layers, render, RevertTakesNoRender, expectedOriginalSha256, allowRevert) is { } changed)
+            // A pending adoption or Save finished just now may have replaced the original or advanced RenderedRevision,
+            // so a render of the earlier state is refused here (Approach, G26, G28).
+            if (Mismatch(store, row, layers, render, RevertTakesNoRender, expectedOriginalSha256, allowRevert, expectedRenderedRevision) is { } changed)
             {
                 return new Failure(action, row.Subject, changed);
             }
@@ -84,6 +93,82 @@ internal static class ItemSave
         }
 
         return row.Files.OriginalInOriginals ? Revert(store, item, row) : AsListed(store, item, action);
+    }
+
+    /// <summary>
+    /// Menu Revert to original (G26, State: A live failure): finishes any pending Save, Revert or adoption on
+    /// <see cref="StoreThread"/> before deciding whether layers exist to revert and capturing the actual layers removed,
+    /// so a pending first Save is finished and reverted and a pending later Save's Undo restores its layers rather than
+    /// the older pre-Save list.
+    /// </summary>
+    public static Outcome<RevertedItem> RevertFromMenu(StoreContext store, StashItem item)
+    {
+        var listed = ListedRow(store, item, RevertAction);
+        if (!listed.Succeeded)
+        {
+            return listed.Failure;
+        }
+
+        var row = listed.Value!;
+        var pendingKind = PendingStepRecovery.ClassifySteps(row.Files.Steps);
+        var beforeSha = row.OriginalSha256;
+        var showsChanged = StoredFiles.ShowsChangedPicture(store.Folder, row.Files.Steps) == true;
+        var beforeRenderedJson = !showsChanged && row.PreviousLayers is not null && row.RenderedRevision < row.LayerRevision ? row.PreviousLayers : row.Layers;
+
+        if (row.Files.Steps.Count > 0)
+        {
+            if (PendingStepRecovery.FinishBeforeChange(store, row.Files, row.Name, RevertAction) is { } unfinished)
+            {
+                return unfinished;
+            }
+
+            listed = ListedRow(store, item, RevertAction);
+            if (!listed.Succeeded)
+            {
+                return listed.Failure;
+            }
+
+            row = listed.Value!;
+        }
+
+        if (row.Files.OriginalInOriginals)
+        {
+            var removed = LayerList.FromJson(row.Layers, row.Subject);
+            if (!removed.Succeeded)
+            {
+                return removed.Failure;
+            }
+
+            var reverted = Revert(store, item, row);
+            if (!reverted.Succeeded)
+            {
+                return reverted.Failure;
+            }
+
+            return Outcome<RevertedItem>.Of(new RevertedItem(reverted.Value!, removed.Value!, row.OriginalSha256, Changed: true, Undoable: !removed.Value!.IsEmpty));
+        }
+
+        var current = AsListed(store, item, RevertAction);
+        if (!current.Succeeded)
+        {
+            return current.Failure;
+        }
+
+        if (pendingKind == PendingStepKind.Revert)
+        {
+            var removed = LayerList.FromJson(beforeRenderedJson, row.Subject);
+            var layers = removed.Succeeded ? removed.Value! : LayerList.Empty;
+            var undoable = !layers.IsEmpty && row.OriginalSha256.AsSpan().SequenceEqual(beforeSha);
+            return Outcome<RevertedItem>.Of(new RevertedItem(current.Value!, layers, row.OriginalSha256, Changed: true, Undoable: undoable));
+        }
+
+        if (pendingKind == PendingStepKind.Adoption)
+        {
+            var hadLayers = LayerList.FromJson(beforeRenderedJson, row.Subject) is { Succeeded: true, Value.IsEmpty: false };
+            return Outcome<RevertedItem>.Of(new RevertedItem(current.Value!, LayerList.Empty, row.OriginalSha256, Changed: hadLayers, Undoable: false));
+        }
+
+        return Outcome<RevertedItem>.Of(new RevertedItem(current.Value!, LayerList.Empty, row.OriginalSha256, Changed: false, Undoable: false));
     }
 
     /// <summary>
@@ -233,19 +318,25 @@ internal static class ItemSave
     // The item it answers keeps the stamp it was handed, older than the commit, as a Rename's does.
     private static Outcome<StashItem> RunThenComplete(StoreContext store, StashItem asCommitted, IReadOnlyList<PendingStep> steps, string action, string subject, Action complete)
     {
+        var stepsBefore = store.FileSteps;
         foreach (var step in steps)
         {
             var done = RunStep(store, step, steps, action, subject);
             if (!done.Succeeded)
             {
+                if (store.FileSteps > stepsBefore)
+                {
+                    store.InHand.RecordItemChanged(asCommitted.Id, store.Commits, store.FileSteps);
+                }
+
                 return ItemQueries.AfterCommit(store, asCommitted, done.Failure);
             }
         }
 
         var completed = store.Change(action, complete);
-        if (completed.Succeeded)
+        if (completed.Succeeded || store.FileSteps > stepsBefore)
         {
-            store.InHand.RecordItemChanged(asCommitted.Id, store.Commits);
+            store.InHand.RecordItemChanged(asCommitted.Id, store.Commits, store.FileSteps);
         }
 
         return ItemQueries.AfterCommit(store, asCommitted, completed.Failure);
@@ -255,10 +346,12 @@ internal static class ItemSave
     /// Why the render does not go with the list, or null: a list needs the picture rendered from it, an empty list none,
     /// refused as <paramref name="emptyListTakesNone"/>; and a render decoded from bytes other than <paramref name="row"/>'s
     /// original, whatever renames, Saves or Reverts put another file at the path the render opened. A render of the
-    /// original's own bytes goes, whatever committed or moved meanwhile.
+    /// original's own bytes goes, whatever committed or moved meanwhile, unless <paramref name="expectedRenderedRevision"/>
+    /// requires that no newer Save or Revert has committed since.
     /// </summary>
     public static string? Mismatch(
-        StoreContext store, SaveRow row, LayerList layers, RenderedPicture? render, string emptyListTakesNone, ReadOnlyMemory<byte>? expectedOriginalSha256 = null, bool allowRevert = true) => (layers.IsEmpty, render) switch
+        StoreContext store, SaveRow row, LayerList layers, RenderedPicture? render, string emptyListTakesNone,
+        ReadOnlyMemory<byte>? expectedOriginalSha256 = null, bool allowRevert = true, long? expectedRenderedRevision = null) => (layers.IsEmpty, render) switch
     {
         (true, not null) => emptyListTakesNone,
         (true, null) when expectedOriginalSha256 is { } expected && !expected.Span.SequenceEqual(row.OriginalSha256) => ChangedWhileRendered,
@@ -270,6 +363,7 @@ internal static class ItemSave
         // through its own handle, since neither the layer revision nor the folder tells which file a path held then.
         (false, { } given) when !given.OriginalSha256.AsSpan().SequenceEqual(row.OriginalSha256) => ChangedWhileRendered,
         (false, _) when expectedOriginalSha256 is { } expected && !expected.Span.SequenceEqual(row.OriginalSha256) => ChangedWhileRendered,
+        _ when expectedRenderedRevision is { } expectedRev && row.RenderedRevision != expectedRev => ChangedWhileRendered,
         _ => null,
     };
 

@@ -13,8 +13,11 @@ namespace ImageStash.Editor;
 public static class SavedEdit
 {
     /// <summary>Saves <paramref name="layers"/> over <paramref name="item"/>, answered as Store answers its Save.</summary>
-    public static Task<Outcome<StashItem>> Save(StashStore store, StashItem item, ItemForEdit edit, LayerList layers, FinishedPictureRenderer renderer, TimeSpan heldFileRetry) =>
-        Saved(store, item, edit, layers, renderer, heldFileRetry, (i, l, r, sha) => store.Save(i, l, r, sha, allowRevert: edit.Item.Edited));
+    public static Task<Outcome<StashItem>> Save(
+        StashStore store, StashItem item, ItemForEdit edit, LayerList layers, FinishedPictureRenderer renderer, TimeSpan heldFileRetry,
+        long? expectedRenderedRevision = null) =>
+        Saved(store, item, edit, layers, renderer, heldFileRetry,
+            (i, l, r, sha) => store.Save(i, l, r, sha, allowRevert: edit.Item.Edited, expectedRenderedRevision: expectedRenderedRevision));
 
     /// <summary>Makes a second item of <paramref name="item"/> carrying <paramref name="layers"/>, answered as Store answers its Save as new item.</summary>
     public static Task<Outcome<StashItem>> SaveAsNew(StashStore store, StashItem item, ItemForEdit edit, LayerList layers, FinishedPictureRenderer renderer, TimeSpan heldFileRetry) =>

@@ -51,8 +51,8 @@ public sealed class ListedStash : IDisposable
         Stacks = new NotificationStacks(Notifications);
         Handoff = new Handoff(Listing, Notices, Stacks, Clipboard, Target, stash.Clock, TestStash.ShortRetry, TestStash.ShortRetry);
         FooterHints = new FooterHints(Listing, PasteTarget, Handoff, stash.Clock);
-        Renaming = new Renaming(Listing, Notices, Handoff);
         Editing = new Editing(Listing, Notices, Handoff, (original, name, layers, format, work, retry) => Renderer(original, name, layers, format, work, retry), new ColorChoices(), editRetry ?? TestStash.ShortRetry);
+        Renaming = new Renaming(Listing, Notices, Handoff, Editing.TrackItemChange);
         SelectionKeys = new PendingQueryKeys(Listing,
             () => (JustifiedRows.Of(Listing, GridViewport.Width, 96).Rows, GridViewport.Height), Editing,
             fieldOwnsSelection: () => TagFieldItems.Count > 0, importRunning: () => Import.Busy is not null);
@@ -90,7 +90,7 @@ public sealed class ListedStash : IDisposable
         TagKey = new TagKey(Listing, () => PreviewOpen, () => PreviewTagsFocused++, () => TagFieldItems.Count > 0, items => TagFieldItems = items);
         PreviewStepping = new PreviewStepping(Listing, () => PreviewOpen ? PreviewItem : null, item => PreviewItem = item);
         PreviewStepClicks = new PreviewStepClicks(PreviewStepping, () => PreviewOpen ? PreviewItem : null, () => PreviewClosing, Editing);
-        CaptureNotification = new CaptureNotification(Stacks, Listing, Handoff, new NoWindowShown(), TestStash.ShortRetry);
+        CaptureNotification = new CaptureNotification(Stacks, Listing, Handoff, new NoWindowShown(), TestStash.ShortRetry, Editing.CloseRemovedItem, Editing.TrackItemChange);
         // The summon as the window's activation treats the target: its own showing keeps it, the tray's reads the window it gained focus from.
         _ = new NotificationOpening(CaptureNotification, PasteTarget, Target, (keepsTarget, stoodOn) =>
         {

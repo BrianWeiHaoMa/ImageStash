@@ -49,11 +49,13 @@ public sealed record CaptureOpening(StashItem Item, CaptureEdit? Edit, bool Noti
 /// a recording, asks the window that follows it for the editor on its item, a click elsewhere on it for the window on
 /// that item, and the card goes at either click.
 /// </summary>
-public sealed class CaptureNotification(NotificationStacks stacks, Listing listing, Handoff handoff, IQuietWindows quietWindows, TimeSpan heldFileRetry)
+public sealed class CaptureNotification(
+    NotificationStacks stacks, Listing listing, Handoff handoff, IQuietWindows quietWindows, TimeSpan heldFileRetry,
+    Action<long>? itemRemoved = null, Func<long, IDisposable>? trackItemChange = null)
 {
     // The clipboard follows a card's rename as it follows the window's, through the one handoff (G17, G26); its refusals
     // stand above the tray, as every failure does.
-    private readonly Renaming renaming = new(listing, stacks.Tray, handoff);
+    private readonly Renaming renaming = new(listing, stacks.Tray, handoff, trackItemChange);
 
     private readonly ConditionalWeakTable<Notice, CaptureCardWords> shownWords = [];
     private int undoing;
@@ -214,6 +216,11 @@ public sealed class CaptureNotification(NotificationStacks stacks, Listing listi
                 before = await store.Item(id);
                 removed = await store.Remove([id]);
             });
+            if (removed[0].Succeeded)
+            {
+                itemRemoved?.Invoke(id);
+            }
+
             if (removed[0].Succeeded || before is { Succeeded: true, Value: { } picture } && !File.Exists(picture.FilePath))
             {
                 var emptied = await handoff.EmptyClipboardOf(id);

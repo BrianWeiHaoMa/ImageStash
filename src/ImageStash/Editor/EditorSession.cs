@@ -232,6 +232,9 @@ public sealed partial class EditorSession : IDisposable
 
     internal PixelSize OriginalSize => new(first.Width, first.Height);
 
+    /// <summary>The SHA-256 of the original picture this session actually decoded and drew its live layers over.</summary>
+    internal byte[] ShownOriginalSha256 => shownOriginal;
+
     internal float DragThreshold => hitTolerance * DragThresholdOfTolerance;
 
     internal Snapshot Now => new(Layers, Selected);

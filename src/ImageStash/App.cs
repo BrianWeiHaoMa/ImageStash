@@ -156,10 +156,10 @@ public sealed class App : Application
         // The one home of which stack a notification stands in, the paste fallback's and the captures' (G16).
         var stacks = new NotificationStacks(notifications);
         var handoff = new Handoff(listing, notices, stacks, seams.ClipboardAndDrops, seams.Target, LocalClock.Instance, HeldFileRetry.Duration, HeldClipboard.Retry);
-        var captured = new CaptureNotification(stacks, listing, handoff, seams.QuietWindows, HeldFileRetry.Duration);
-        stashClipboardImage = new StashClipboardImage(listing, notifications, captured, seams.ClipboardAndDrops, LocalClock.Instance, HeldClipboard.Retry, HeldFileRetry.Duration);
         // The one set of recent colours, kept for the run, so every edit sees the same (G21).
         var editing = new Editing(listing, notices, handoff, FinishedPicture.Render, new ColorChoices(), HeldFileRetry.Duration);
+        var captured = new CaptureNotification(stacks, listing, handoff, seams.QuietWindows, HeldFileRetry.Duration, editing.CloseRemovedItem, editing.TrackItemChange);
+        stashClipboardImage = new StashClipboardImage(listing, notifications, captured, seams.ClipboardAndDrops, LocalClock.Instance, HeldClipboard.Retry, HeldFileRetry.Duration);
         var openWith = new OpenWith(listing, notifications, editing, seams.DialogsAndExplorer, LocalClock.Instance, action => Dispatcher.UIThread.Post(action));
         var moving = this.moving = new Moving(listing, notices, keeper, seams.DialogsAndExplorer, handoff, OpenStore, NextTurn);
         moving.Moved += opened => store = opened;

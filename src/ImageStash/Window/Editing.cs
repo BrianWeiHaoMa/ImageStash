@@ -69,6 +69,9 @@ public sealed class Editing
 
     /// <summary>The item the latest open is reading, from its read of the item until its session opens or it ends; null otherwise.</summary>
     private long? openingOn;
+
+    /// <summary>Items whose <see cref="OpenWhenReady"/> is waiting on <see cref="ChangesOf"/> before setting <see cref="openingOn"/>.</summary>
+    private readonly List<long> waitingToOpen = [];
     private int reads;
     private readonly List<string> acting = [];
 
@@ -121,7 +124,7 @@ public sealed class Editing
     /// Whether the item of <paramref name="id"/> has an edit open, or one still opening, reading what it opens on: Store
     /// cannot see that read, so a change that replaces the item's original waits for both (G20).
     /// </summary>
-    public bool Occupies(long id) => Session?.Item.Id == id || openingOn == id;
+    public bool Occupies(long id) => Session?.Item.Id == id || openingOn == id || waitingToOpen.Contains(id);
 
     /// <summary>
     /// An edit is open, or still opening, reading what it opens on, or a menu's Revert to original, its Undo or Save as
@@ -167,14 +170,14 @@ public sealed class Editing
     /// edit, unlike that Undo (<paramref name="startOn"/>) or the edit Save as new item goes on to
     /// (<paramref name="begins"/> false), is refused while a Move, an export or an import is asked (State: Move, G36).
     /// </summary>
-    private async Task<Outcome> Opening(StashItem item, EditOrigin from, LayerList? startOn, bool trim = false, bool begins = true)
+    private async Task<Outcome> Opening(StashItem item, EditOrigin from, LayerList? startOn, bool trim = false, bool begins = true, byte[]? discardedFromOriginalSha256 = null)
     {
         if (begins && startOn is null && listing.WholeStashActAsked is { } asked && !Occupies(item.Id))
         {
             return Failure.Refusal(Action, Name(item), asked);
         }
 
-        return await StartOpening(() => OpenWhenReady(item, from, startOn, trim));
+        return await StartOpening(() => OpenWhenReady(item, from, startOn, trim, discardedFromOriginalSha256));
     }
 
     // Preview Edit can still be waiting for a field's commit before it has the item to open.
@@ -195,52 +198,65 @@ public sealed class Editing
         }
     }
 
-    private async Task<Outcome> OpenWhenReady(StashItem item, EditOrigin from, LayerList? startOn, bool trim)
+    private async Task<Outcome> OpenWhenReady(StashItem item, EditOrigin from, LayerList? startOn, bool trim, byte[]? discardedFromOriginalSha256)
     {
-        // The store cannot see a menu's change while it renders, so Edit waits for it here.
+        // The store cannot see a menu's change or rename while it runs, so Edit waits for it here while still
+        // occupying item.Id so a waiting preview step or adoption sees the open in flight (G19, G20).
         var replacements = listing.Replacements;
-        await ChangesOf(item.Id);
-        if (replacements != listing.Replacements)
-        {
-            return Failure.Refusal(Action, Name(item), Listing.ReplacedSinceReason);
-        }
-
-        if (Session is { } open)
-        {
-            if (open.Item.Id == item.Id && startOn is null)
-            {
-                // Already open on it: the edit stays as it is, on Trim when Trim asks for it.
-                SelectTrim(open, trim);
-                Changed?.Invoke();
-                return Outcome.Done;
-            }
-
-            if (!Cancel())
-            {
-                return Failure.Refusal(Action, Name(item), $"“{Name(open.Item)}” is still being saved");
-            }
-        }
-
-        if (listing.Store is not { } store)
-        {
-            return Failure.Refusal(Action, Name(item), listing.NotOpenReason!);
-        }
-
-        var opening = ++openings;
-        openingOn = item.Id;
+        waitingToOpen.Add(item.Id);
         try
         {
-            return await OpenSession(store, item, from, startOn, trim, opening);
+            await ChangesOf(item.Id);
+            if (replacements != listing.Replacements)
+            {
+                return Failure.Refusal(Action, Name(item), Listing.ReplacedSinceReason);
+            }
+
+            if (Session is { } open)
+            {
+                if (open.Item.Id == item.Id && startOn is null)
+                {
+                    // Already open on it: the edit stays as it is, on Trim when Trim asks for it.
+                    SelectTrim(open, trim);
+                    Changed?.Invoke();
+                    return Outcome.Done;
+                }
+
+                if (!Cancel())
+                {
+                    return Failure.Refusal(Action, Name(item), $"“{Name(open.Item)}” is still being saved");
+                }
+            }
+
+            if (listing.Store is not { } store)
+            {
+                return Failure.Refusal(Action, Name(item), listing.NotOpenReason!);
+            }
+
+            var opening = ++openings;
+            openingOn = item.Id;
+            waitingToOpen.Remove(item.Id);
+            try
+            {
+                return await OpenSession(store, item, from, startOn, trim, opening, discardedFromOriginalSha256);
+            }
+            finally
+            {
+                if (opening == openings)
+                {
+                    openingOn = null;
+                }
+
+                // An open that ended without an edit of its item frees that item for a change waiting on it.
+                if (Session?.Item.Id != item.Id)
+                {
+                    Changed?.Invoke();
+                }
+            }
         }
         finally
         {
-            if (opening == openings)
-            {
-                openingOn = null;
-            }
-
-            // An open that ended without an edit of its item frees that item for a change waiting on it.
-            if (Session?.Item.Id != item.Id)
+            if (waitingToOpen.Remove(item.Id) && !Occupies(item.Id))
             {
                 Changed?.Invoke();
             }
@@ -248,7 +264,7 @@ public sealed class Editing
     }
 
     /// <summary><see cref="Opening"/>'s read and the session's opening, for the open numbered <paramref name="opening"/>.</summary>
-    private async Task<Outcome> OpenSession(StashStore store, StashItem item, EditOrigin from, LayerList? startOn, bool trim, int opening)
+    private async Task<Outcome> OpenSession(StashStore store, StashItem item, EditOrigin from, LayerList? startOn, bool trim, int opening, byte[]? discardedFromOriginalSha256)
     {
         var begun = changesBegun;
         var read = await Read(store, item, Action);
@@ -263,7 +279,10 @@ public sealed class Editing
         }
 
         var edit = read.Value!;
-        var opened = await EditorSession.Open(store, edit, renderer, colors, heldFileRetry, startOn);
+        var layersToOpen = startOn is not null && discardedFromOriginalSha256 is { } fromSha && !fromSha.AsSpan().SequenceEqual(edit.OriginalSha256)
+            ? LayerFit.ForOriginal(startOn, edit.OriginalFacts.Width, edit.OriginalFacts.Height, edit.OriginalFacts.Animated ? edit.OriginalFacts.FrameCount : 1)
+            : startOn;
+        var opened = await EditorSession.Open(store, edit, renderer, colors, heldFileRetry, layersToOpen);
         if (opening != openings || IsOpen)
         {
             // Another opening went ahead meanwhile.
@@ -276,12 +295,46 @@ public sealed class Editing
             return opened.Failure;
         }
 
-        // A menu's change of the item begun while this open read it: opened again once that change has run (G20).
+        // A menu's change or rename of the item begun while this open read it: opened again once that change has run (G20).
         if (lastBegun.TryGetValue(item.Id, out var at) && at > begun)
         {
             opened.Value!.Dispose();
             await ChangesOf(item.Id);
-            return opening == openings ? await OpenSession(store, item, from, startOn, trim, opening) : Outcome.Done;
+            return opening == openings ? await OpenSession(store, item, from, startOn, trim, opening, discardedFromOriginalSha256) : Outcome.Done;
+        }
+
+        // Revalidate in the store after decoding on the pool: the item may have been removed or replaced while
+        // MediaDecoder read an already-opened FileShare.Delete handle (G16, G20, G27).
+        var current = await store.ForEdit(item.Id);
+        if (opening != openings || IsOpen)
+        {
+            opened.Value!.Dispose();
+            return Outcome.Done;
+        }
+
+        if (!current.Succeeded)
+        {
+            opened.Value!.Dispose();
+            return current.Failure;
+        }
+
+        if (current.Value is not { } now)
+        {
+            opened.Value!.Dispose();
+            return Outcome.Done;
+        }
+
+        if (lastBegun.TryGetValue(item.Id, out var atAfter) && atAfter > begun)
+        {
+            opened.Value!.Dispose();
+            await ChangesOf(item.Id);
+            return opening == openings ? await OpenSession(store, now.Item, from, startOn, trim, opening, discardedFromOriginalSha256) : Outcome.Done;
+        }
+
+        if (!now.OriginalSha256.AsSpan().SequenceEqual(edit.OriginalSha256))
+        {
+            opened.Value!.Dispose();
+            return await OpenSession(store, now.Item, from, startOn, trim, opening, discardedFromOriginalSha256);
         }
 
         Session = opened.Value!;
@@ -324,12 +377,12 @@ public sealed class Editing
 
         // Taken once the session has closed its field and put back its drag, as it does on the way out.
         var differed = session.Differs;
-        var (item, origin) = (session.Item, Origin);
+        var (item, origin, originalSha256) = (session.Item, Origin, session.ShownOriginalSha256);
         Close(session);
         ReturnTo(origin, item);
         if (differed)
         {
-            notices.Raise($"Discarded the edit of “{Name(item)}”.", "Undo", () => Opening(item, origin, discarded));
+            notices.Raise($"Discarded the edit of “{Name(item)}”.", "Undo", () => Opening(item, origin, discarded, discardedFromOriginalSha256: originalSha256));
         }
 
         return true;
@@ -337,11 +390,18 @@ public sealed class Editing
 
     /// <summary>
     /// Leaves the open edit of item <paramref name="id"/> as Cancel would, before a change replaces the original that edit
-    /// shows (an Open with… adoption's Undo, G27, G20); while its Save or Save as new item runs, once that has ended: then
-    /// the edit is closed, on the new item, or, refused, still on this one and left.
+    /// shows (an Open with… adoption's Undo, G27, G20), and supersedes any in-flight open on it without raising a Discard
+    /// notice; while its Save or Save as new item runs, waits until that has ended.
     /// </summary>
     public async Task LeaveEditOf(long id)
     {
+        if (openingOn == id)
+        {
+            openings++;
+            openingOn = null;
+            Changed?.Invoke();
+        }
+
         while (Session?.Item.Id == id && !Cancel())
         {
             if (ending is not { IsCompleted: false } running)
@@ -352,6 +412,29 @@ public sealed class Editing
             await running;
         }
     }
+
+    /// <summary>
+    /// Closes an idle open edit of <paramref name="id"/> without saving or raising a Discard notice, and supersedes any
+    /// in-flight open of it, once the item has left the stash (G16).
+    /// </summary>
+    internal void CloseRemovedItem(long id)
+    {
+        if (openingOn == id)
+        {
+            openings++;
+            openingOn = null;
+            Changed?.Invoke();
+        }
+
+        if (Session is { IsOpen: true, Busy: null } session && session.Item.Id == id)
+        {
+            Close(session);
+            Returned?.Invoke(new EditReturn(EditOrigin.Grid, null));
+        }
+    }
+
+    /// <summary>Registers a same-item change (such as a rename) so Edit on <paramref name="id"/> opens once it has run (G20).</summary>
+    internal IDisposable TrackItemChange(long id) => new TrackedChange(this, id, ChangeBegun(id));
 
     private Task<Outcome> Ending(bool asNewItem)
     {
@@ -433,33 +516,23 @@ public sealed class Editing
 
         var store = listing.Store!;
 
-        StashItem reverted;
-        LayerList removed;
-        byte[] under;
-        bool undoable;
+        RevertedItem reverted;
         var words = Acting($"Reverting “{Name(item)}” to its original…");
         var change = ChangeBegun(item.Id);
         try
         {
-            var read = await Read(store, item, RevertAction);
-            // Reverted meanwhile, by another click: nothing to remove, nothing to undo.
-            if (read is { Succeeded: true, Value.RenderedLayers.IsEmpty: true })
+            var outcome = await store.Revert(item);
+            await listing.Refresh();
+            if (!outcome.Succeeded)
+            {
+                return Named(outcome.Failure);
+            }
+
+            reverted = outcome.Value!;
+            if (!reverted.Changed)
             {
                 return Outcome.Done;
             }
-
-            var saved = read.Succeeded ? await store.Save(read.Value!.Item, LayerList.Empty, null) : Outcome<StashItem>.Fail(read.Failure);
-            await listing.Refresh();
-            if (!saved.Succeeded)
-            {
-                return Named(saved.Failure);
-            }
-
-            (reverted, removed, under) = (saved.Value!, read.Value!.RenderedLayers, read.Value.OriginalSha256);
-            // A change left waiting that the Revert finished first may have made another file the original (an Open with…
-            // adoption, G27): the layers went with the picture they were made over, and an Undo could only be refused.
-            var after = await Read(store, reverted, RevertAction);
-            undoable = after.Succeeded && after.Value!.OriginalSha256.AsSpan().SequenceEqual(under);
         }
         finally
         {
@@ -467,16 +540,17 @@ public sealed class Editing
             ChangeEnded(item.Id, change);
         }
 
-        var text = $"Reverted “{Name(reverted)}” to its original.";
-        if (undoable)
+        var text = $"Reverted “{Name(reverted.Item)}” to its original.";
+        if (reverted.Undoable)
         {
-            notices.Raise(text, "Undo", () => UndoRevert(reverted, removed, under));
+            notices.Raise(text, "Undo", () => UndoRevert(reverted.Item, reverted.RemovedLayers, reverted.OriginalSha256, reverted.Item.RenderedRevision));
         }
         else
         {
             notices.Raise(text);
         }
-        await handoff.RefreshAfterSave(reverted);
+
+        await handoff.RefreshAfterSave(reverted.Item);
         return Outcome.Done;
     }
 
@@ -536,7 +610,7 @@ public sealed class Editing
     /// original is no longer <paramref name="under"/>, the picture those layers were made over (an Open with… adoption
     /// since, G27), refused by name, which the notices name (G21, G35).
     /// </summary>
-    private async Task<Outcome> UndoRevert(StashItem item, LayerList removed, byte[] under)
+    private async Task<Outcome> UndoRevert(StashItem item, LayerList removed, byte[] under, long expectedRenderedRevision)
     {
         if (listing.Store is not { } store)
         {
@@ -551,7 +625,7 @@ public sealed class Editing
             var read = await Read(store, item, UndoRevertAction);
             saved = !read.Succeeded ? read.Failure
                 : !read.Value!.OriginalSha256.AsSpan().SequenceEqual(under) ? Failure.Refusal(UndoRevertAction, Name(item), OriginalReplacedSinceRevert)
-                : await SavedEdit.Save(store, read.Value.Item, read.Value, removed, renderer, heldFileRetry);
+                : await SavedEdit.Save(store, read.Value.Item, read.Value, removed, renderer, heldFileRetry, expectedRenderedRevision: expectedRenderedRevision);
             await listing.Refresh();
         }
         finally
@@ -692,4 +766,18 @@ public sealed class Editing
     }
 
     private static string Name(StashItem item) => ItemQueries.Named(item.Name, item.FileName);
+
+    private sealed class TrackedChange(Editing editing, long id, TaskCompletionSource change) : IDisposable
+    {
+        private bool ended;
+
+        public void Dispose()
+        {
+            if (!ended)
+            {
+                ended = true;
+                editing.ChangeEnded(id, change);
+            }
+        }
+    }
 }
