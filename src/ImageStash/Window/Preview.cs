@@ -131,9 +131,27 @@ public sealed class Preview : Border
         ToolTipRule.Set(more, "More options");
         more.Click += (_, _) =>
         {
-            if (Item is { } shown)
+            if (Item is { } shown && listing.Store is not null)
             {
-                ItemMenu.ShowBelow(more, ItemMenu.PreviewEntries(shown), action => _ = FromMenu(action));
+                var openedId = shown.Id;
+                var openedReplacements = listing.Replacements;
+                CloseMoreMenu();
+                var menu = ItemMenu.BuildBelow(ItemMenu.PreviewEntries(shown), action =>
+                {
+                    if (IsOpen && Item?.Id == openedId && TagLists.IsSameStash(listing, openedReplacements))
+                    {
+                        _ = FromMenu(action);
+                    }
+                }, heldKeys);
+                moreMenu = menu;
+                menu.Closed += (_, _) =>
+                {
+                    if (ReferenceEquals(moreMenu, menu))
+                    {
+                        moreMenu = null;
+                    }
+                };
+                menu.Open(more);
             }
         };
         star = new PreviewStar(() => _ = ToggleFavorite());
@@ -155,9 +173,18 @@ public sealed class Preview : Border
         name.Committed += text =>
         {
             picture.Focus(NavigationMethod.Tab);
-            _ = Rename(text);
+            if (name.LastCommitEdited)
+            {
+                _ = Rename(text);
+            }
         };
-        name.Left += text => _ = Rename(text);
+        name.Left += text =>
+        {
+            if (name.LastCommitEdited)
+            {
+                _ = Rename(text);
+            }
+        };
         name.Cancelled += () => picture.Focus(NavigationMethod.Tab);
         pictureFacts = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Opacity = 0.85 };
         useFacts = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Opacity = 0.6 };
@@ -248,6 +275,16 @@ public sealed class Preview : Border
     /// <summary>Raised by a click on Copy: the window copies the item as <c>Ctrl+C</c> does (G19, G9).</summary>
     public event Action? CopyRequested;
 
+    private ContextMenu? moreMenu;
+
+    internal ContextMenu? MoreMenu => moreMenu;
+
+    private void CloseMoreMenu()
+    {
+        moreMenu?.Close();
+        moreMenu = null;
+    }
+
     public bool IsOpen { get; private set; }
 
     /// <summary>Set while an open edit covers the preview: its animation is held, as while the window is hidden (G6).</summary>
@@ -288,9 +325,11 @@ public sealed class Preview : Border
         using var acting = UserAct.Begin(OpenAct);
         if (item.Id != Item?.Id)
         {
+            CloseMoreMenu();
             copied.Withdraw();
         }
 
+        CloseMoreMenu();
         reads++;
         openings++;
         if (!steppingMove)
@@ -351,7 +390,7 @@ public sealed class Preview : Border
     /// Whether its name field holds a name typed and not yet committed, or its tag field words not yet added, which a hide
     /// keeps rather than throws away (G1, G19).
     /// </summary>
-    public bool HoldsTypedText => (name.IsEditing && name.Text != name.Shown) || !string.IsNullOrWhiteSpace(tags.Field.Text);
+    public bool HoldsTypedText => name.HasEditedText || !string.IsNullOrWhiteSpace(tags.Field.Text);
 
     /// <summary>Which editable field of the preview holds focus now, if any (G19).</summary>
     public PreviewField ActiveField =>
@@ -383,7 +422,7 @@ public sealed class Preview : Border
     {
         if (name.IsEditing)
         {
-            if (name.Text == name.Shown)
+            if (!name.HasEditedText)
             {
                 name.StopEditing();
                 return null;
@@ -478,6 +517,7 @@ public sealed class Preview : Border
             return;
         }
 
+        CloseMoreMenu();
         reads++;
         stepSession++;
         IsOpen = false;

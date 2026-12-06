@@ -29,6 +29,9 @@ public sealed class NameField : Panel
     private readonly Control nameShown;
     private readonly TextBlock nameText;
     private readonly TextBox box;
+    private string openedText = "";
+    private bool userEdited;
+    private bool settingBox;
 
     /// <param name="boxed">
     /// Drawn as the field it is, at the words' size in a hairline box across its column with the rename glyph at its end,
@@ -68,6 +71,13 @@ public sealed class NameField : Panel
         // would then offer a Paste that does nothing (G35). Cut and Copy of its text stay on their keys.
         box.PastingFromClipboard += (_, e) => e.Handled = true;
         box.ContextFlyout = null;
+        box.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == TextBox.TextProperty && IsEditing && !settingBox)
+            {
+                userEdited = true;
+            }
+        };
         nameShown = boxed ? Boxed(name, box.Height) : name;
         Children.Add(nameShown);
         Children.Add(box);
@@ -104,6 +114,15 @@ public sealed class NameField : Panel
     /// <summary>The text typed in the box.</summary>
     public string Text => box.Text ?? "";
 
+    /// <summary>
+    /// Whether the user has edited the box during this edit session to text that differs from both the edit-start
+    /// baseline and the latest stored name shown (G16, G17, G19).
+    /// </summary>
+    public bool HasEditedText => IsEditing && userEdited && Text != openedText && Text != Shown;
+
+    /// <summary>Whether the edit that just ended via <see cref="Committed"/> or <see cref="Left"/> carried a user edit (<see cref="HasEditedText"/>).</summary>
+    public bool LastCommitEdited { get; private set; }
+
     /// <summary>Shows <paramref name="item"/>'s name; while it is being edited, the box keeps what was typed.</summary>
     public void Show(StashItem item)
     {
@@ -115,7 +134,19 @@ public sealed class NameField : Panel
     /// <summary>Turns the name into the text box holding it selected, with focus in the box.</summary>
     public void Edit()
     {
-        box.Text = Shown;
+        openedText = Shown;
+        userEdited = false;
+        LastCommitEdited = false;
+        settingBox = true;
+        try
+        {
+            box.Text = Shown;
+        }
+        finally
+        {
+            settingBox = false;
+        }
+
         IsEditing = true;
         nameShown.IsVisible = false;
         box.IsVisible = true;
@@ -136,7 +167,9 @@ public sealed class NameField : Panel
     public void CommitAsEnter()
     {
         var typed = Text;
+        var edited = HasEditedText;
         StopEditing();
+        LastCommitEdited = edited;
         Committed?.Invoke(typed);
     }
 
@@ -150,6 +183,7 @@ public sealed class NameField : Panel
 
         // Back to the name first, so focus given back is not taken for focus moving away from an edit.
         IsEditing = false;
+        userEdited = false;
         box.IsVisible = false;
         nameShown.IsVisible = true;
         Stopped?.Invoke();
@@ -184,7 +218,9 @@ public sealed class NameField : Panel
         if (FieldLeaving.Commits(IsEditing, intoBox))
         {
             var typed = Text;
+            var edited = HasEditedText;
             StopEditing();
+            LastCommitEdited = edited;
             Left?.Invoke(typed);
         }
     }

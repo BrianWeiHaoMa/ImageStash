@@ -216,7 +216,14 @@ public sealed partial class StashWindow
     private void OpenAfterMenu(Action open)
     {
         // The menu choice wins at the click, before the popup releases focus and the overlay can open.
+        var replacements = listing.Replacements;
         listing.SupersedeSelectionKeys();
-        Dispatcher.UIThread.Post(open, DispatcherPriority.Background);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (TagLists.IsSameStash(listing, replacements))
+            {
+                open();
+            }
+        }, DispatcherPriority.Background);
     }
 }

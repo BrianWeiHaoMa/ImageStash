@@ -7,7 +7,7 @@ namespace ImageStash.Window;
 internal static class MenuKeys
 {
     // A key pressed in a popup can repeat in the window after the popup closes.
-    public static void TrackWindowKeys(ContextMenu menu, PressOnce held, Action? firstEnter = null)
+    public static void TrackWindowKeys(InputElement menu, PressOnce held, Action? firstEnter = null)
     {
         menu.AddHandler(InputElement.KeyDownEvent, (_, e) =>
         {

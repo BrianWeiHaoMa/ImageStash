@@ -15,7 +15,7 @@ public enum CaptureKind
 }
 
 /// <summary>A card's Edit, or its Trim, clicked: the editor asked for on the card's own item, with the Trim tool for Trim (G16).</summary>
-public sealed record CaptureEdit(StashItem Item, bool Trim);
+public sealed record CaptureEdit(StashItem Item, bool Trim, int? Replacements = null);
 
 /// <summary>
 /// A card's click that opens the stash window on its item (G16): its Edit or Trim, the editor asked for, or a click
@@ -29,6 +29,9 @@ public sealed record CaptureOpening(StashItem Item, CaptureEdit? Edit, bool Noti
     /// opening asked once the card has gone still names it; null for a card above the tray (G16).
     /// </summary>
     public Display? StoodOn { get; init; }
+
+    /// <summary>The stash replacement generation when the card was raised, so a stale card never opens into a replaced stash (G36).</summary>
+    public int? Replacements { get; init; }
 }
 
 /// <summary>
@@ -84,8 +87,19 @@ public sealed class CaptureNotification(
     /// <summary>A card's Edit or Trim was clicked, or the card outside its field and buttons (G16).</summary>
     public event Action<CaptureOpening>? OpenRequested;
 
+    /// <summary>Whether <paramref name="replacements"/> still matches the live stash (G36).</summary>
+    internal bool IsCurrent(int? replacements) => replacements is null || TagLists.IsSameStash(listing, replacements.Value);
+
     /// <summary>A card's click that opens the stash window, as the card asks it (G16).</summary>
-    public void Open(CaptureOpening asked) => OpenRequested?.Invoke(asked);
+    public void Open(CaptureOpening asked)
+    {
+        if (!IsCurrent(asked.Replacements))
+        {
+            return;
+        }
+
+        OpenRequested?.Invoke(asked);
+    }
 
     /// <summary>
     /// The card's button for the editor (G16): Trim for a recording, a recording of one image included, since the card
@@ -161,14 +175,16 @@ public sealed class CaptureNotification(
     {
         var words = new CaptureCardWords(kind, onClipboard, lengthMs, raisedAsStill: !item.Facts.Animated);
         var trim = kind == CaptureKind.Recording;
+        var replacements = listing.Replacements;
         var stack = stacks.On(on);
         var stoodOn = ReferenceEquals(stack, stacks.Tray) ? null : on;
         // The notice's words name the item; its card shows the name in its field instead, so a rename shows there.
-        var raised = stack.Raise(NoticeText(item, kind, onClipboard, lengthMs), "Undo", () => Undo(item.Id, stack),
+        var raised = stack.Raise(NoticeText(item, kind, onClipboard, lengthMs), "Undo", () => Undo(item.Id, stack, replacements),
             card: (notice, notices) => new CaptureCard(notice, notices, item, words, listing, renaming, quietWindows, heldFileRetry,
                 () => FieldTookFocus?.Invoke(),
-                (shown, inFront) => Open(new CaptureOpening(shown, new CaptureEdit(shown, trim), inFront) { StoodOn = stoodOn }),
-                (shown, inFront) => Open(new CaptureOpening(shown, null, inFront) { StoodOn = stoodOn })));
+                (shown, inFront) => Open(new CaptureOpening(shown, new CaptureEdit(shown, trim, replacements), inFront) { StoodOn = stoodOn, Replacements = replacements }),
+                (shown, inFront) => Open(new CaptureOpening(shown, null, inFront) { StoodOn = stoodOn, Replacements = replacements }),
+                replacements));
         shownWords.AddOrUpdate(raised, words);
         _ = words.Measure(item.FilePath);
     }
@@ -181,9 +197,16 @@ public sealed class CaptureNotification(
     /// notification's Edit and an import's end show it, <paramref name="closePreview"/> run first so the grid shows it (G12).
     /// An item gone from the stash meanwhile leaves the window as it was left, as the tray opens it.
     /// </summary>
-    public async Task ShowOnAll(StashItem item, Action closePreview)
+    public async Task ShowOnAll(StashItem item, Action closePreview, int? replacements = null)
     {
-        if (listing.Store is not { } store || await store.Item(item.Id) is { Succeeded: true, Value: null })
+        var issued = replacements ?? listing.Replacements;
+        if (listing.Replacements != issued || listing.Store is not { } store)
+        {
+            return;
+        }
+
+        var read = await store.Item(item.Id);
+        if (listing.Replacements != issued || !ReferenceEquals(listing.Store, store) || read is { Succeeded: true, Value: null })
         {
             return;
         }
@@ -201,21 +224,34 @@ public sealed class CaptureNotification(
     /// holder stops is named in the card's stack as its own act, the removal standing (G29, G35). <see cref="Undoing"/>
     /// covers it all, from the click.
     /// </summary>
-    private async Task<Outcome> Undo(long id, Notices stack)
+    private async Task<Outcome> Undo(long id, Notices stack, int replacements)
     {
+        if (listing.Replacements != replacements || listing.Store is not { } store)
+        {
+            return Outcome.Done;
+        }
+
         Interlocked.Increment(ref undoing);
         Changed?.Invoke();
         try
         {
-            var store = listing.Store!;
             Outcome<StashItem?> before = default!;
             IReadOnlyList<Outcome> removed = default!;
             await handoff.DuringItemMutation(id, async () =>
             {
+                if (listing.Replacements != replacements || !ReferenceEquals(listing.Store, store))
+                {
+                    return;
+                }
+
                 // Its picture's path as the store has it now, a rename since the card was raised included.
                 before = await store.Item(id);
                 removed = await store.Remove([id]);
             });
+            if (removed is null || listing.Replacements != replacements || !ReferenceEquals(listing.Store, store))
+            {
+                return Outcome.Done;
+            }
             if (removed[0].Succeeded)
             {
                 itemRemoved?.Invoke(id);

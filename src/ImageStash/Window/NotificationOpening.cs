@@ -39,6 +39,11 @@ public sealed class NotificationOpening
 
     private Task Open(CaptureOpening asked)
     {
+        if (!captured.IsCurrent(asked.Replacements))
+        {
+            return Task.CompletedTask;
+        }
+
         if (asked.NotificationInFront)
         {
             // Read now, while the notification is in front and the window it came from is the one before it (G8).
@@ -49,6 +54,6 @@ public sealed class NotificationOpening
         summon(asked.NotificationInFront, asked.StoodOn);
         return asked.Edit is { } edit ? editing.OpenFromNotification(edit)
             : editing.IsOpen ? Task.CompletedTask
-            : captured.ShowOnAll(asked.Item, closePreview);
+            : captured.ShowOnAll(asked.Item, closePreview, asked.Replacements);
     }
 }

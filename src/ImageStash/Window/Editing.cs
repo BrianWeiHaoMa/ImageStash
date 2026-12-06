@@ -162,8 +162,33 @@ public sealed class Editing
     public async Task<Outcome> OpenFromNotification(CaptureEdit asked)
     {
         using var acting = UserAct.Begin(Action);
-        await listing.ShowNewItems([asked.Item.Id], byPerson: true);
-        return Named(await Opening(asked.Item, EditOrigin.Notification, startOn: null, trim: asked.Trim));
+        if (asked.Replacements is { } issued && listing.Replacements != issued)
+        {
+            return Outcome.Done;
+        }
+
+        var replacements = asked.Replacements ?? listing.Replacements;
+        if (listing.WholeStashActAsked is null && listing.Store is { } store && (Session is null || Session.Item.Id != asked.Item.Id))
+        {
+            var exists = await store.Item(asked.Item.Id);
+            if (listing.Replacements != replacements || !ReferenceEquals(listing.Store, store))
+            {
+                return Outcome.Done;
+            }
+
+            if (exists is { Succeeded: true, Value: null })
+            {
+                return Named(Failure.Refusal(Action, Name(asked.Item), "it is no longer in the stash"));
+            }
+        }
+
+        var outcome = Named(await Opening(asked.Item, EditOrigin.Notification, startOn: null, trim: asked.Trim));
+        if (outcome.Succeeded && listing.Replacements == replacements && Session is { Busy: null } current && current.Item.Id == asked.Item.Id)
+        {
+            await listing.ShowNewItems([asked.Item.Id], byPerson: true);
+        }
+
+        return outcome;
     }
 
     /// <summary>

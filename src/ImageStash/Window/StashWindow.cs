@@ -105,7 +105,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         pin.MoveTo(headPinSlot);
         chrome = new WindowChrome(this, settings, pin, quietWindows);
         seams.BorderDrag.StopAtMinimum(this);
-        head = WindowLayout.Head(search, WindowLayout.SettingsButton(() => SettingsRequested?.Invoke()), AddMenu.Button(settings, act => unavailable(act), paste, ImportFiles, () => ScreenshotRequested?.Invoke(), () => RecordRequested?.Invoke()), headPinSlot);
+        head = WindowLayout.Head(search, WindowLayout.SettingsButton(() => SettingsRequested?.Invoke()), AddMenu.Button(settings, act => unavailable(act), paste, ImportFiles, () => ScreenshotRequested?.Invoke(), () => RecordRequested?.Invoke(), heldKeys), headPinSlot);
 
         scopes = new ChipRow(listing, organising, () => ownDrag, heldKeys, paste)
         { Margin = new Thickness(10, 4, 10, 8) };
@@ -389,7 +389,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         // Add tags… gives focus back to the grid, which the right-click focused; it, Preview and Rename
         // open once the menu has closed, whose own focus would otherwise end the field's and leave the preview's on the grid beneath it.
         grid.ItemMenuRequested += anchor => itemMenu.Show(grid, anchor, this, activation.TargetNow(), activation.ForPaste, DialogShown,
-            items => Dispatcher.UIThread.Post(() => tagField.Open(items, grid), DispatcherPriority.Background),
+            items => OpenAfterMenu(() => tagField.Open(items, grid)),
             item => OpenAfterMenu(() => preview.Open(item)),
             item => OpenAfterMenu(() => preview.Open(item, editingName: true)),
             item => OpenAfterMenu(() => _ = editing.Open(item, EditOrigin.Grid)));
@@ -692,12 +692,12 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     /// a paste does (G2). Dropped on the window's own tag chip or Favorites, it landed nowhere outside, whatever the drag
     /// reports, so it records no use and hides nothing (G10).
     /// </summary>
-    private void DragOut(PointerPressedEventArgs press)
+    private void DragOut(GridDrag started)
     {
-        var drag = new OwnDrag(listing.SelectedItems);
+        var drag = new OwnDrag(started.Items);
         _ = handoff.DragOut(drag.Items, async paths =>
             {
-                var ended = await drops.StartDrag(this, press, paths);
+                var ended = await drops.StartDrag(this, started.Press, paths);
                 return ended.Succeeded && drag.TakenByChip ? Outcome<bool>.Of(false) : ended;
             },
             dragging => ownDrag = dragging ? drag : null,

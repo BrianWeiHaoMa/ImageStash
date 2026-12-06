@@ -35,6 +35,10 @@ public static class TagLists
     public static Task<Outcome> Click(Organising organising, ItemMenuAction list, IReadOnlyList<StashItem> items, string tag, OpenTagList? held = null) =>
         organising.PickTag(items, tag, whileAnyCarries: list == ItemMenuAction.RemoveTag, held);
 
+    /// <summary>Whether <paramref name="listing"/> still holds an open store at <paramref name="replacements"/> (G36).</summary>
+    internal static bool IsSameStash(Listing listing, int replacements) =>
+        listing.Store is not null && listing.Replacements == replacements;
+
     private static ItemMenuEntry TagEntry(ItemMenuAction list, TagCount row, IReadOnlyList<StashItem> items) =>
         new(list, row.Tag, null, "", Tag: row.Tag, Marked: ItemTags.AllCarry(items, row.Tag), Count: row.Items);
 }
@@ -52,6 +56,7 @@ public static class TagLists
 public sealed class ItemMenuTagLists(Listing listing, Notices notices, Organising organising, IReadOnlyList<StashItem> items, bool trackSubmenus = false)
 {
     private readonly IReadOnlyList<StashItem> opened = items;
+    private readonly int replacements = listing.Replacements;
     private OpenTagList add = new();
     private OpenTagList remove = new();
     private IReadOnlyList<StashItem> present = items;
@@ -67,9 +72,16 @@ public sealed class ItemMenuTagLists(Listing listing, Notices notices, Organisin
     /// <summary>Remove tag ▸'s entries as they show now; until the first read, the tags the items carry, as the window last counted them.</summary>
     public IReadOnlyList<ItemMenuEntry> RemoveTag { get; private set; } = TagLists.RemoveTagEntries(CarriedAsListed(listing, items), items);
 
+    private bool SameStash => TagLists.IsSameStash(listing, replacements);
+
     /// <summary>Snapshots <paramref name="list"/> from the latest counts when that submenu opens (G17).</summary>
     public void OpenSubmenu(ItemMenuAction list)
     {
+        if (!SameStash)
+        {
+            return;
+        }
+
         if (list == ItemMenuAction.AddTag)
         {
             addOpen = true;
@@ -117,7 +129,7 @@ public sealed class ItemMenuTagLists(Listing listing, Notices notices, Organisin
     /// </summary>
     public async Task<bool> Read()
     {
-        if (listing.Store is not { } store)
+        if (!SameStash || listing.Store is not { } store)
         {
             return false;
         }
@@ -125,7 +137,7 @@ public sealed class ItemMenuTagLists(Listing listing, Notices notices, Organisin
         var read = ++reads;
         // The items and the counts in one read, so a mark and a number never come from different changes.
         var loaded = await store.AllWithTagCounts();
-        if (read != reads || !ReferenceEquals(listing.Store, store))
+        if (read != reads || !ReferenceEquals(listing.Store, store) || listing.Replacements != replacements)
         {
             return false;
         }
@@ -159,6 +171,11 @@ public sealed class ItemMenuTagLists(Listing listing, Notices notices, Organisin
     /// <summary>A click on <paramref name="list"/>'s entry for <paramref name="tag"/>, then a read, as one act (G16).</summary>
     public async Task<Outcome> Click(ItemMenuAction list, string tag)
     {
+        if (!SameStash)
+        {
+            return Outcome.Done;
+        }
+
         // The click and the reading after it are one act, so what either names is the tag's (G16).
         using var acting = UserAct.Begin(Organising.TagAct);
         var outcome = await TagLists.Click(organising, list, lastPresent, tag, list == ItemMenuAction.RemoveTag ? remove : add);

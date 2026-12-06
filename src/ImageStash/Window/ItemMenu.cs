@@ -67,8 +67,43 @@ public sealed record ItemMenuEntry(ItemMenuAction Action, string Label, KeyGestu
 /// tag entries are the window's one organising entry, Delete its one Delete, Preview and Rename open its preview,
 /// Rename with the name in edit, and Edit, Revert to original and Save as new item are its one editing entry's.
 /// </summary>
-public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, Organising organising, Deletion deletion, Editing editing, OpenWith openWith, IDialogsAndExplorer dialogs, TimeSpan heldFileRetry)
+public sealed class ItemMenu
 {
+    private readonly Listing listing;
+    private readonly Notices notices;
+    private readonly Handoff handoff;
+    private readonly Organising organising;
+    private readonly Deletion deletion;
+    private readonly Editing editing;
+    private readonly OpenWith openWith;
+    private readonly IDialogsAndExplorer dialogs;
+    private readonly TimeSpan heldFileRetry;
+    private ContextMenu? openMenu;
+
+    public ItemMenu(Listing listing, Notices notices, Handoff handoff, Organising organising, Deletion deletion, Editing editing, OpenWith openWith, IDialogsAndExplorer dialogs, TimeSpan heldFileRetry)
+    {
+        this.listing = listing;
+        this.notices = notices;
+        this.handoff = handoff;
+        this.organising = organising;
+        this.deletion = deletion;
+        this.editing = editing;
+        this.openWith = openWith;
+        this.dialogs = dialogs;
+        this.heldFileRetry = heldFileRetry;
+        // An import reuses item IDs: close any open item menu when the stash is withdrawn (G36).
+        listing.LetGoWhenWithdrawn(LetGo);
+    }
+
+    internal ContextMenu? OpenMenu => openMenu;
+
+    /// <summary>Closes any open item menu when the stash is withdrawn for replacement (G36).</summary>
+    public Task LetGo()
+    {
+        openMenu?.Close();
+        openMenu = null;
+        return Task.CompletedTask;
+    }
     public const string SaveACopyAction = "Save a copy";
 
     /// <summary>The acts of Open with…, Reveal in File Explorer and the menu's opening, for the notices they raise (G16).</summary>
@@ -144,15 +179,23 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
     /// at the button's, each entry's click handing its action to <paramref name="chosen"/>: the preview's ⋯ menu, whose
     /// entries act on the item the preview shows. A menu inside the window, as the item menu is, not a window (F4).
     /// </summary>
-    public static void ShowBelow(Control button, IReadOnlyList<ItemMenuEntry> entries, Action<ItemMenuAction> chosen)
+    public static void ShowBelow(Control button, IReadOnlyList<ItemMenuEntry> entries, Action<ItemMenuAction> chosen, PressOnce? heldKeys = null) =>
+        BuildBelow(entries, chosen, heldKeys).Open(button);
+
+    internal static ContextMenu BuildBelow(IReadOnlyList<ItemMenuEntry> entries, Action<ItemMenuAction> chosen, PressOnce? heldKeys = null)
     {
         var menu = new ContextMenu { Placement = PlacementMode.BottomEdgeAlignedRight };
+        if (heldKeys is not null)
+        {
+            MenuKeys.TrackWindowKeys(menu, heldKeys);
+        }
+
         foreach (var entry in entries)
         {
             Add(menu, entry).Click += (_, _) => chosen(entry.Action);
         }
 
-        menu.Open(button);
+        return menu;
     }
 
     /// <summary>
@@ -168,12 +211,16 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
     {
         using var acting = UserAct.Begin(MenuAct);
         var items = listing.SelectedItems;
-        if (items.Count == 0)
+        if (items.Count == 0 || listing.Store is null)
         {
             return;
         }
 
+        var replacements = listing.Replacements;
+        bool SameStash() => TagLists.IsSameStash(listing, replacements);
+
         var menu = new ContextMenu(new TagListDrag()) { Placement = PlacementMode.BottomEdgeAlignedLeft, PlacementRect = anchor, Styles = { TagListHeight.ItemMenuLists(TagListHeight.For(target)) } };
+        openMenu = menu;
         var pasteHide = hide;
         if (hide.HeldKeys is { } held)
         {
@@ -195,24 +242,24 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
             }
             else if (entry.Action == ItemMenuAction.Preview)
             {
-                item.Click += (_, _) => preview(items[0]);
+                item.Click += (_, _) => { if (SameStash()) preview(items[0]); };
             }
             else if (entry.Action == ItemMenuAction.Rename)
             {
-                item.Click += (_, _) => rename(items[0]);
+                item.Click += (_, _) => { if (SameStash()) rename(items[0]); };
             }
             else if (entry.Action == ItemMenuAction.Edit)
             {
-                item.Click += (_, _) => edit(items[0]);
+                item.Click += (_, _) => { if (SameStash()) edit(items[0]); };
             }
             else if (entry.Action == ItemMenuAction.AddTags)
             {
                 addTagsEntry = item;
-                item.Click += (_, _) => typeATag(items);
+                item.Click += (_, _) => { if (SameStash()) typeATag(items); };
             }
             else
             {
-                item.Click += (_, _) => _ = Act(entry.Action, owner, items, pasteTarget, pasteHide, dialogUp);
+                item.Click += (_, _) => { if (SameStash()) _ = Act(entry.Action, owner, items, pasteTarget, pasteHide, dialogUp); };
             }
         }
 
@@ -239,6 +286,12 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
         var lastTags = listing.Tags;
         void RefreshTagLists()
         {
+            if (!SameStash())
+            {
+                menu.Close();
+                return;
+            }
+
             if (!lastTags.SequenceEqual(listing.Tags))
             {
                 lastTags = listing.Tags;
@@ -247,7 +300,15 @@ public sealed class ItemMenu(Listing listing, Notices notices, Handoff handoff, 
         }
 
         listing.Changed += RefreshTagLists;
-        menu.Closed += (_, _) => listing.Changed -= RefreshTagLists;
+        menu.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(openMenu, menu))
+            {
+                openMenu = null;
+            }
+
+            listing.Changed -= RefreshTagLists;
+        };
         _ = lists.Read();
         menu.Open(target);
     }

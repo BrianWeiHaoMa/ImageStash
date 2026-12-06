@@ -16,6 +16,9 @@ using ImageStash.Look;
 
 namespace ImageStash.Window;
 
+/// <summary>A drag started from the grid: the pointer press and the selection bound at press time (G9).</summary>
+public sealed record GridDrag(PointerPressedEventArgs Press, IReadOnlyList<StashItem> Items);
+
 /// <summary>The badge a tile carries (G6): the file an animated item is handed over as; a still carries none.</summary>
 public static class TileBadge
 {
@@ -73,11 +76,14 @@ public sealed partial class ThumbnailGrid : Control
 
     private bool playQueued;
 
-    /// <summary>The press on a tile a drag may start from, and where it was, until the button is released or the drag starts.</summary>
-    private (PointerPressedEventArgs Press, Point At)? dragFrom;
+    /// <summary>The press on a tile a drag may start from, and its press-time selection snapshot, until the button is released or the drag starts.</summary>
+    private (PointerPressedEventArgs Press, Point At, long PressedId, IReadOnlyList<StashItem> SelectedItems, int Replacements)? dragFrom;
 
-    /// <summary>The selected tile a press landed on, which becomes the whole selection once the button is released without a drag.</summary>
-    private long? collapseTo;
+    /// <summary>The selected tile a press landed on, with its press-time selection snapshot, which becomes the whole selection once the button is released without a drag.</summary>
+    private (long PressedId, IReadOnlyList<StashItem> SelectedItems, int Replacements)? collapseTo;
+
+    /// <summary>The last single-click tile, stash generation and Ctrl state, so rapid clicks across different tiles or stashes never double-click (G8, G19, N3).</summary>
+    private (long TileId, int Replacements, bool Control)? lastClick;
 
     private bool covered;
 
@@ -121,10 +127,10 @@ public sealed partial class ThumbnailGrid : Control
     public event Action? TilePreviewRequested;
 
     /// <summary>
-    /// Raised, with the press, once the pointer has moved a few pixels with the left button still down after a press on
+    /// Raised, with the press and the selection bound at press time, once the pointer has moved a few pixels with the left button still down after a press on
     /// a tile without <c>Ctrl</c> or <c>Shift</c>: the drag-out of the selection as the press left it (G9).
     /// </summary>
-    public event Action<PointerPressedEventArgs>? DragStarted;
+    public event Action<GridDrag>? DragStarted;
 
     /// <summary>Raised, with where to open it in the grid's coordinates, once the selection is the one the item menu acts on (G8).</summary>
     public event Action<Rect>? ItemMenuRequested;
@@ -144,6 +150,7 @@ public sealed partial class ThumbnailGrid : Control
             covered = value;
             if (value)
             {
+                ClearPressState();
                 ForgetPointer();
             }
 
@@ -190,6 +197,7 @@ public sealed partial class ThumbnailGrid : Control
             windowBase.PositionChanged -= OnHoverWindowMoved;
         }
 
+        ClearPressState();
         ForgetPointer();
         scroller = null;
         viewport = null;
@@ -204,11 +212,25 @@ public sealed partial class ThumbnailGrid : Control
     /// </summary>
     public Task LetGo()
     {
+        ClearPressState();
         EndHover();
         playback.Play(null);
         thumbnails.LetGo();
         return Task.WhenAll(playback.Idle(), thumbnails.Idle());
     }
+
+    private void ClearPressState()
+    {
+        dragFrom = null;
+        collapseTo = null;
+        lastClick = null;
+    }
+
+    private bool PressSelectionStillHolds(long pressedId, IReadOnlyList<StashItem> selectedAtPress, int replacements) =>
+        listing.Replacements == replacements
+        && listing.Selection.Contains(pressedId)
+        && listing.Selection.Count == selectedAtPress.Count
+        && selectedAtPress.All(item => listing.Selection.Contains(item.Id));
 
     protected override Size MeasureOverride(Size availableSize)
     {
@@ -329,6 +351,9 @@ public sealed partial class ThumbnailGrid : Control
         return true;
     }
 
+    private Point PositionInGrid(PointerEventArgs e) =>
+        e.GetPosition(this.IsAttachedToVisualTree() ? this : null);
+
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
@@ -337,45 +362,64 @@ public sealed partial class ThumbnailGrid : Control
         collapseTo = null;
         if (!TakeFocusFrom(e))
         {
+            lastClick = null;
             return;
         }
 
-        if (TileAt(e.GetPosition(this)) is { } tile)
+        var at = PositionInGrid(e);
+        if (!LaidOutStale && TileAt(at) is { } tile)
         {
-            if (e.ClickCount == 2 && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+            var replacements = listing.Replacements;
+            var control = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+            var shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+            var sameTileDoubleClick = e.ClickCount == 2 && !shift && lastClick == (tile.Id, replacements, control);
+            if (sameTileDoubleClick && control)
             {
+                lastClick = null;
                 // Its first click toggled the tile; the preview shows that tile alone, whichever way the toggle went.
                 listing.Focus(tile.Id);
                 TilePreviewRequested?.Invoke();
             }
-            else if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
+            else if (control)
             {
+                lastClick = shift ? null : (tile.Id, replacements, true);
                 listing.Toggle(tile.Id);
             }
-            else if (e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+            else if (shift)
             {
+                lastClick = null;
                 listing.ExtendTo(tile.Id);
             }
-            else if (e.ClickCount == 2)
+            else if (sameTileDoubleClick)
             {
+                lastClick = null;
                 listing.Focus(tile.Id);
                 TileDoubleClicked?.Invoke();
             }
             else
             {
+                lastClick = (tile.Id, replacements, false);
                 // A press on a selected tile keeps the selection, so several selected tiles drag out together; released
                 // without a drag, it makes that tile the whole selection, as a press on any other tile does at once (G9, G17).
                 if (listing.Selection.Contains(tile.Id))
                 {
-                    collapseTo = tile.Id;
+                    collapseTo = (tile.Id, listing.SelectedItems, replacements);
                 }
                 else
                 {
                     listing.Focus(tile.Id);
                 }
 
-                dragFrom = (e, e.GetPosition(this));
+                var selectedAtPress = listing.SelectedItems;
+                if (selectedAtPress.Any(item => item.Id == tile.Id))
+                {
+                    dragFrom = (e, at, tile.Id, selectedAtPress, replacements);
+                }
             }
+        }
+        else
+        {
+            lastClick = null;
         }
 
         e.Handled = true;
@@ -387,13 +431,19 @@ public sealed partial class ThumbnailGrid : Control
         TrackPointer(e);
         if (dragFrom is { } from && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
         {
-            var moved = e.GetPosition(this) - from.At;
+            var moved = PositionInGrid(e) - from.At;
             if (Math.Abs(moved.X) >= DragDistance || Math.Abs(moved.Y) >= DragDistance)
             {
                 dragFrom = null;
                 collapseTo = null;
+                lastClick = null;
+                if (!PressSelectionStillHolds(from.PressedId, from.SelectedItems, from.Replacements))
+                {
+                    return;
+                }
+
                 ForgetPointer();
-                DragStarted?.Invoke(from.Press);
+                DragStarted?.Invoke(new GridDrag(from.Press, from.SelectedItems));
             }
         }
     }
@@ -407,9 +457,9 @@ public sealed partial class ThumbnailGrid : Control
             return;
         }
 
-        if (collapseTo is { } id)
+        if (collapseTo is { } collapse && PressSelectionStillHolds(collapse.PressedId, collapse.SelectedItems, collapse.Replacements))
         {
-            listing.Focus(id);
+            listing.Focus(collapse.PressedId);
         }
 
         dragFrom = null;

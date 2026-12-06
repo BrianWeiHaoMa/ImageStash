@@ -50,6 +50,7 @@ public sealed class CaptureCard : Border
     private readonly Action<StashItem, bool> edit;
     private readonly Action<StashItem, bool> show;
     private readonly TimeSpan heldFileRetry;
+    private readonly int replacements;
     private readonly Image picture = new() { Width = 112, Height = 84, Stretch = Stretch.Uniform };
     // One line whatever it holds: should a part not fit, the line ends in an ellipsis rather than wrap into a taller card.
     private readonly TextBlock line = new() { FontSize = 12, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis };
@@ -68,7 +69,7 @@ public sealed class CaptureCard : Border
     /// <param name="show">Run with the item as the card has it now when the card is clicked outside its field and buttons, and whether the click brought the notification in front.</param>
     /// <param name="words">What the card says besides the name, kept by the notification while the card shows.</param>
     public CaptureCard(Notice notice, Notices notices, StashItem item, CaptureCardWords words, Listing listing, Renaming renaming, IQuietWindows quietWindows, TimeSpan heldFileRetry,
-        Action tookFocus, Action<StashItem, bool> edit, Action<StashItem, bool> show)
+        Action tookFocus, Action<StashItem, bool> edit, Action<StashItem, bool> show, int? replacements = null)
     {
         this.notice = notice;
         this.notices = notices;
@@ -81,6 +82,7 @@ public sealed class CaptureCard : Border
         this.edit = edit;
         this.show = show;
         this.heldFileRetry = heldFileRetry;
+        this.replacements = replacements ?? listing.Replacements;
         Field.Show(item);
         // Tunnelling, so the click on the name takes the activation before the name's own click would edit it.
         Field.AddHandler(PointerPressedEvent, NamePressed, RoutingStrategies.Tunnel);
@@ -179,6 +181,8 @@ public sealed class CaptureCard : Border
     /// </summary>
     private void ShowLine() => line.Text = Words.Line is { Length: > 0 } said ? said : "\u200B";
 
+    private bool StashReplaced => listing.Replacements != replacements;
+
     /// <summary>
     /// The name's click, the one click on the card that takes the activation (G16): the notification comes in front with
     /// the keystrokes and the name goes into edit, the notice held while it has focus; while a rename runs it does
@@ -194,7 +198,7 @@ public sealed class CaptureCard : Border
         // Handled, so the name's own click never edits without the activation, and the text box's caret placement for
         // this press cannot undo the selection.
         e.Handled = true;
-        if (renamingNow || shownIn is null || left)
+        if (renamingNow || shownIn is null || left || StashReplaced || listing.Store is null)
         {
             return;
         }
@@ -239,6 +243,12 @@ public sealed class CaptureCard : Border
             return;
         }
 
+        if (StashReplaced || listing.Store is null)
+        {
+            notices.Close(notice);
+            return;
+        }
+
         asking = true;
         _ = AskOnceKept(ask, shownIn is null ? null : quietWindows.TakeActivation(shownIn));
     }
@@ -250,7 +260,10 @@ public sealed class CaptureCard : Border
         {
             // Asked even when the card's time ended meanwhile: the click was made while it showed.
             await KeepTyped();
-            ask(item, taken is { Succeeded: true });
+            if (!StashReplaced && listing.Store is not null)
+            {
+                ask(item, taken is { Succeeded: true });
+            }
         }
 
         // Only now: were it the last card, the notifications' window closing before the stash window was in front would
@@ -295,13 +308,15 @@ public sealed class CaptureCard : Border
         return renamed;
     }
 
-    /// <summary>A name typed, kept: renamed through the store unless it is the name as recorded, which changes nothing and says nothing.</summary>
+    /// <summary>A name typed, kept: renamed through the store only when the user actually edited it to a different name (G16, G17).</summary>
     private void Keep(string typed)
     {
-        if (typed != Field.Shown)
+        if (StashReplaced || !Field.LastCommitEdited)
         {
-            renamed = Rename(typed);
+            return;
         }
+
+        renamed = Rename(typed);
     }
 
     /// <summary>The edit ended, by Enter, Esc, focus moving on or the card leaving: the notice's time runs on and the activation goes back.</summary>
@@ -319,6 +334,11 @@ public sealed class CaptureCard : Border
     /// </summary>
     private async Task Rename(string typed)
     {
+        if (StashReplaced || listing.Store is null)
+        {
+            return;
+        }
+
         renamingNow = true;
         try
         {
@@ -332,7 +352,16 @@ public sealed class CaptureCard : Border
     }
 
     /// <summary>A change to the stash, made anywhere, a rename in the window's preview included: the item read again.</summary>
-    private void StashChanged() => _ = ShowAsStored(nameReadFailure: false);
+    private void StashChanged()
+    {
+        if (StashReplaced)
+        {
+            notices.Close(notice);
+            return;
+        }
+
+        _ = ShowAsStored(nameReadFailure: false);
+    }
 
     /// <summary>
     /// The item read again by identity and shown as the store answers it, so the field holds its recorded name whoever
@@ -342,13 +371,13 @@ public sealed class CaptureCard : Border
     /// </summary>
     private async Task ShowAsStored(bool nameReadFailure)
     {
-        if (listing.Store is not { } store)
+        if (StashReplaced || listing.Store is not { } store)
         {
             return;
         }
 
         var read = await store.Item(item.Id);
-        if (left)
+        if (left || StashReplaced || !ReferenceEquals(listing.Store, store))
         {
             return;
         }
@@ -465,7 +494,7 @@ public sealed class CaptureCard : Border
 
                 // A rename may have moved the file before its answer reached the card: Store's one thread answers this
                 // read after that rename's commit, so a path that moved is known here.
-                if (item.FilePath == path && listing.Store is { } store && await store.Item(item.Id) is { Succeeded: true, Value: { } now } && !left)
+                if (item.FilePath == path && !StashReplaced && listing.Store is { } store && await store.Item(item.Id) is { Succeeded: true, Value: { } now } && !left && !StashReplaced && ReferenceEquals(listing.Store, store))
                 {
                     Take(now);
                 }

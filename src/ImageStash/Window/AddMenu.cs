@@ -20,7 +20,7 @@ public static class AddMenu
     /// <paramref name="recordRequested"/>, the shortcuts' acts, once the menu has closed (G14, G15); a capture's entry is
     /// marked at each opening while <paramref name="unavailable"/> says its shortcut is.
     /// </summary>
-    public static Button Button(SettingsKeeper settings, Func<ShortcutAct, bool> unavailable, ClipboardPaste paste, Action pickFiles, Action screenshotRequested, Action recordRequested)
+    public static Button Button(SettingsKeeper settings, Func<ShortcutAct, bool> unavailable, ClipboardPaste paste, Action pickFiles, Action screenshotRequested, Action recordRequested, PressOnce? heldKeys = null)
     {
         var importFiles = new MenuItem { Header = "Import files…", InputGesture = StashKeys.ImportFilesKey };
         importFiles.Click += (_, _) => pickFiles();
@@ -32,7 +32,7 @@ public static class AddMenu
         takeScreenshot.Click += (_, _) => Dispatcher.UIThread.Post(() => screenshotRequested(), DispatcherPriority.Background);
         var recordClip = new MenuItem { Header = RecordClip.Action };
         recordClip.Click += (_, _) => Dispatcher.UIThread.Post(() => recordRequested(), DispatcherPriority.Background);
-        var menu = new MenuFlyout { Items = { importFiles, pasteImage, takeScreenshot, recordClip } };
+        var menu = new TrackedMenuFlyout(heldKeys) { Items = { importFiles, pasteImage, takeScreenshot, recordClip } };
         ShowCaptureShortcuts(takeScreenshot, recordClip, settings, unavailable);
         // Again at each opening, so a shortcut remapped in Settings, or one unavailable or working again, meanwhile shows (G34).
         menu.Opening += (_, _) => ShowCaptureShortcuts(takeScreenshot, recordClip, settings, unavailable);
@@ -41,6 +41,22 @@ public static class AddMenu
         ToolTipRule.Set(add, "Add to your stash");
         AutomationProperties.SetName(add, "Add to your stash");
         return add;
+    }
+
+    internal sealed class TrackedMenuFlyout(PressOnce? heldKeys) : MenuFlyout
+    {
+        internal Control CreateTrackedPresenter() => CreatePresenter();
+
+        protected override Control CreatePresenter()
+        {
+            var presenter = base.CreatePresenter();
+            if (heldKeys is not null)
+            {
+                MenuKeys.TrackWindowKeys(presenter, heldKeys);
+            }
+
+            return presenter;
+        }
     }
 
     /// <summary>
