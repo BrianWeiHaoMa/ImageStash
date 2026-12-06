@@ -108,7 +108,7 @@ public sealed class ListedStash : IDisposable
             () => PreviewPendingCommit is { IsCompleted: false } pending ? pending : null,
             () => previewSession,
             () => (WindowShowing.IsShowing, WindowShowing.HideEpoch));
-        CaptureNotification = new CaptureNotification(Stacks, Listing, Handoff, new NoWindowShown(), TestStash.ShortRetry, Editing.CloseRemovedItem, Editing.TrackItemChange);
+        CaptureNotification = new CaptureNotification(Stacks, Listing, Handoff, new NoWindowShown(), TestStash.ShortRetry, Editing.CloseRemovedItem, Editing.TrackItemChange, Target);
         // The summon as the window's activation treats the target: its own showing keeps it, the tray's reads the window it gained focus from.
         _ = new NotificationOpening(CaptureNotification, PasteTarget, Target, (keepsTarget, stoodOn) =>
         {

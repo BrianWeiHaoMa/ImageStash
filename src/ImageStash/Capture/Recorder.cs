@@ -139,7 +139,16 @@ public sealed class Recorder(IScreen screen, ClipOpener openClip, TimeProvider c
         }
 
         (this.region, this.withPointer, capMs, this.name) = (region, withPointer, (long)cap.TotalMilliseconds, name);
-        var opened = openClip(workPath, region.Width, region.Height, name);
+        Outcome<IClipEncoder> opened;
+        try
+        {
+            opened = openClip(workPath, region.Width, region.Height, name);
+        }
+        catch (Exception e)
+        {
+            return Refused(Unexpected(e));
+        }
+
         if (!opened.Succeeded)
         {
             return Refused(new Failure(Action, name, opened.Failure.Reason));

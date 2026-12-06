@@ -199,6 +199,141 @@ public sealed class CaptureCardTests
         });
     }
 
+    [TestMethod]
+    [DataRow("a click elsewhere", "stays", DisplayName = "Plain click keeps target, holds card across Sweep, passes renamed item")]
+    [DataRow("Edit", "stays", DisplayName = "Edit click keeps target, holds card across Sweep, passes renamed item")]
+    [DataRow("Trim", "stays", DisplayName = "Trim click keeps target, holds card across Sweep, passes renamed item")]
+    [DataRow("a click elsewhere", "foreground-left", DisplayName = "Plain click drops NotificationInFront when Foreground().IsMine turns false")]
+    [DataRow("Edit", "deactivated", DisplayName = "Edit click drops NotificationInFront when card deactivated during KeepTyped")]
+    [DataRow("a click elsewhere", "dismissed", DisplayName = "Plain click drops NotificationInFront when card dismissed during KeepTyped")]
+    public async Task SlowRenameCapturesTargetAtClickHoldsCardAcrossSweepAndVerifiesForegroundAfterKeepTyped(string click, string focusOutcome)
+    {
+        using var listed = await ListedStash.Open();
+        var shot = await listed.Stash.ImportFixture("Screenshot 1", "still.png");
+        var discord = RecordingTarget.App("Discord");
+        listed.Target.InFront = new ImageStash.Seams.ForegroundReading(IsMine: true, Target: null);
+        listed.Target.BeforeHeld = discord;
+        var opened = new List<CaptureOpening>();
+        listed.CaptureNotification.OpenRequested += opened.Add;
+        var issuedReplacements = listed.Listing.Replacements;
+
+        OnControls(async () =>
+        {
+            var card = Raise(listed, shot, click == "Trim" ? CaptureKind.Recording : CaptureKind.Screenshot);
+            card.TakeActivationForCheck = () => Outcome<IDisposable>.Of(new EmptyHold());
+            var notice = Notice(listed);
+            Type(card, "renamed slow");
+
+            using (listed.Stash.HoldStore())
+            {
+                if (click == "a click elsewhere")
+                {
+                    card.RaiseEvent(CaptureCardPresses.Body(card));
+                }
+                else
+                {
+                    Click(card, click);
+                }
+
+                CollectionAssert.Contains(listed.Target.Steps, "hold before mine", "target must be captured at click time, before Rename finishes (G8)");
+                Assert.IsEmpty(opened, "ask waits for the in-flight Rename to complete");
+
+                // Sweep past max notice lifetime while Rename is still awaiting: card must stay open.
+                listed.Stash.Clock.Now += Notices.LastingAtMost + TimeSpan.FromSeconds(5);
+                listed.Notifications.Sweep();
+                CollectionAssert.Contains(listed.Notifications.Shown.ToList(), notice, "FieldFocus must stay held while asking so Sweep cannot expire the card mid-rename (G3, G16)");
+
+                if (focusOutcome == "foreground-left")
+                {
+                    // Foreground moved to another app without WindowDeactivated firing yet: Foreground().IsMine alone must catch it.
+                    listed.Target.InFront = new ImageStash.Seams.ForegroundReading(IsMine: false, Target: RecordingTarget.App("OtherApp"));
+                }
+                else if (focusOutcome == "deactivated")
+                {
+                    // Deactivated even while another ImageStash window (e.g. Settings) has IsMine == true.
+                    card.WindowDeactivated();
+                }
+                else if (focusOutcome == "dismissed")
+                {
+                    // Card dismissed while Rename awaited, even while another ImageStash window has IsMine == true.
+                    listed.Notifications.Close(notice);
+                }
+            }
+
+            await Handing.Eventually(() => opened.Count == 1);
+            var keptInFront = focusOutcome == "stays";
+            Assert.AreEqual("renamed slow", opened[0].Item.Name, "AskOnceKept passes the renamed StashItem");
+            Assert.AreEqual(issuedReplacements, opened[0].Replacements, "issuing Replacements is preserved");
+            Assert.AreEqual(keptInFront, opened[0].NotificationInFront, "foreground is verified after KeepTyped()");
+            if (!keptInFront)
+            {
+                Assert.IsNull(listed.PasteTarget.Current, "losing focus or dismissing the card during KeepTyped must not set the stale pre-click target");
+            }
+            else
+            {
+                Assert.AreEqual(discord, listed.PasteTarget.Current, "pre-click target is preserved when ImageStash kept foreground");
+            }
+
+            Assert.DoesNotContain(notice, listed.Notifications.Shown.ToList(), "card closes once AskOnceKept finishes");
+            listed.Editing.Cancel();
+        });
+    }
+
+    [TestMethod]
+    [DataRow("a click elsewhere", DisplayName = "Plain click aborts if stash replaced during KeepTyped")]
+    [DataRow("Edit", DisplayName = "Edit click aborts if stash replaced during KeepTyped")]
+    public async Task StashReplacedDuringSlowKeepTypedAbortsBeforeTargetSummonOrOpen(string click)
+    {
+        using var listed = await ListedStash.Open();
+        using var replacement = new TestStash();
+        await replacement.Open();
+        var shot = await listed.Stash.ImportFixture("Screenshot 1", "still.png");
+        var imported = await replacement.ImportFixture("imported one", "transparent.png");
+        Assert.AreEqual(shot.Id, imported.Id, "replacement stash reuses ID 1");
+
+        listed.Target.InFront = new ImageStash.Seams.ForegroundReading(IsMine: true, Target: null);
+        listed.Target.BeforeHeld = RecordingTarget.App("Discord");
+        var opened = new List<CaptureOpening>();
+        listed.CaptureNotification.OpenRequested += opened.Add;
+
+        OnControls(async () =>
+        {
+            var card = Raise(listed, shot);
+            card.TakeActivationForCheck = () => Outcome<IDisposable>.Of(new EmptyHold());
+            var notice = Notice(listed);
+            Type(card, "mid replace");
+
+            using (listed.Stash.HoldStore())
+            {
+                if (click == "a click elsewhere")
+                {
+                    card.RaiseEvent(CaptureCardPresses.Body(card));
+                }
+                else
+                {
+                    Click(card, click);
+                }
+
+                await listed.Listing.Withdraw();
+                listed.Listing.StashReplaced();
+                await listed.Listing.StashOpened(replacement.Store!);
+            }
+
+            await Handing.Eventually(() => !listed.Notifications.Shown.Contains(notice));
+            Assert.IsEmpty(opened, "stash replacement during KeepTyped must abort before firing OpenRequested");
+            Assert.IsNull(listed.PasteTarget.Current, "no paste target set on aborted opening");
+            Assert.IsFalse(listed.Editing.IsOpen, "editor must not open on replacement stash's reused ID");
+            Assert.AreEqual("imported one", (await replacement.All()).Single().Name, "replacement item untouched");
+        });
+    }
+
+    private sealed class EmptyHold : IDisposable
+    {
+        public void Dispose()
+        {
+        }
+    }
+
     private static CaptureCard Raise(ListedStash listed, StashItem item, CaptureKind kind = CaptureKind.Screenshot)
     {
         listed.CaptureNotification.Raise(item, kind, onClipboard: false, lengthMs: kind == CaptureKind.Recording ? 1000 : null);

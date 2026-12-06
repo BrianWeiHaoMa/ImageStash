@@ -218,4 +218,62 @@ public sealed class RecordClipEndTests
         Assert.IsEmpty(await recording.Stash.All());
         Assert.IsEmpty(recording.Stash.WorkFiles());
     }
+
+    [TestMethod]
+    [DataRow(false, DisplayName = "Transfer-wait refusal visible")]
+    [DataRow(true, DisplayName = "Transfer-wait refusal dismissed before recording save fails")]
+    public async Task ATransferWaitRefusalDuringRecordingSaveNeverSuppressesTheRecordingsSaveFailure(bool dismissRefusal)
+    {
+        using var recording = await ClipRecording.Open();
+        var first = recording.RecordClip.StartOrStop();
+        await recording.RecordFromTheWait();
+        recording.StepRecording(70);
+        recording.Stepped!.Pass(TimeSpan.FromMilliseconds(70));
+        using (recording.Stash.HoldStore())
+        {
+            recording.Frame.PressStop();
+            await Handing.Eventually(() => recording.Capture.RecordingInProgress && !recording.Capture.RecordingSampling);
+            recording.Listing.WholeStashActAsked = "the stash is being moved";
+
+            await recording.RecordClip.StartOrStop();
+            var refusal = recording.Notifications.Shown.Single();
+            StringAssert.Contains(refusal.Text, "the stash is being moved");
+            if (dismissRefusal)
+            {
+                recording.Notifications.Close(refusal);
+            }
+
+            await first.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.IsTrue(
+            recording.Notifications.Shown.Any(notice => notice.Text.StartsWith("Couldn't add to the stash:", StringComparison.Ordinal)),
+            $"Recording's save failure must still show after a rejected second press during transfer wait (G16, G35). Shown: {string.Join(" | ", recording.Notifications.Shown.Select(n => n.Text))}");
+    }
+
+    [TestMethod]
+    public async Task ARecordRefusalWhileAScreenshotIsSavingIsReplacedByTheNextRecording()
+    {
+        using var recording = await ClipRecording.Open();
+        Task shot;
+        using (recording.Stash.HoldStore())
+        {
+            shot = recording.Screenshot.Take();
+            await Handing.Eventually(() => recording.Capture.InProgress && !recording.Capture.Selecting);
+            await recording.RecordClip.StartOrStop();
+        }
+
+        await shot;
+        var refusal = recording.Notifications.Shown.Single(notice => notice.Text.Contains("the last screenshot is still being saved", StringComparison.Ordinal));
+        Assert.IsNotNull(refusal.Act, "RecordClip refusal while no recording is running carries its own Record act so a later recording replaces it (G16)");
+
+        var next = recording.RecordClip.StartOrStop();
+        await recording.RecordFromTheWait();
+        recording.StepRecording(70);
+        recording.Stepped!.Pass(TimeSpan.FromMilliseconds(70));
+        recording.Frame.PressStop();
+        await next.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.DoesNotContain(refusal, recording.Notifications.Shown.ToList(), "the next recording replaces the earlier screenshot-busy refusal (G16)");
+    }
 }

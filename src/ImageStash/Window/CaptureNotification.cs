@@ -32,6 +32,9 @@ public sealed record CaptureOpening(StashItem Item, CaptureEdit? Edit, bool Noti
 
     /// <summary>The stash replacement generation when the card was raised, so a stale card never opens into a replaced stash (G36).</summary>
     public int? Replacements { get; init; }
+
+    /// <summary>The window before the notification, captured at the click before any rename await (G8, G16).</summary>
+    public HeldBefore? TargetBefore { get; init; }
 }
 
 /// <summary>
@@ -54,7 +57,7 @@ public sealed record CaptureOpening(StashItem Item, CaptureEdit? Edit, bool Noti
 /// </summary>
 public sealed class CaptureNotification(
     NotificationStacks stacks, Listing listing, Handoff handoff, IQuietWindows quietWindows, TimeSpan heldFileRetry,
-    Action<long>? itemRemoved = null, Func<long, IDisposable>? trackItemChange = null)
+    Action<long>? itemRemoved = null, Func<long, IDisposable>? trackItemChange = null, ITarget? targets = null)
 {
     // The clipboard follows a card's rename as it follows the window's, through the one handoff (G17, G26); its refusals
     // stand above the tray, as every failure does.
@@ -182,9 +185,9 @@ public sealed class CaptureNotification(
         var raised = stack.Raise(NoticeText(item, kind, onClipboard, lengthMs), "Undo", () => Undo(item.Id, stack, replacements),
             card: (notice, notices) => new CaptureCard(notice, notices, item, words, listing, renaming, quietWindows, heldFileRetry,
                 () => FieldTookFocus?.Invoke(),
-                (shown, inFront) => Open(new CaptureOpening(shown, new CaptureEdit(shown, trim, replacements), inFront) { StoodOn = stoodOn, Replacements = replacements }),
-                (shown, inFront) => Open(new CaptureOpening(shown, null, inFront) { StoodOn = stoodOn, Replacements = replacements }),
-                replacements));
+                (shown, inFront, targetBefore) => Open(new CaptureOpening(shown, new CaptureEdit(shown, trim, replacements), inFront) { StoodOn = stoodOn, Replacements = replacements, TargetBefore = targetBefore }),
+                (shown, inFront, targetBefore) => Open(new CaptureOpening(shown, null, inFront) { StoodOn = stoodOn, Replacements = replacements, TargetBefore = targetBefore }),
+                replacements, targets));
         shownWords.AddOrUpdate(raised, words);
         _ = words.Measure(item.FilePath);
     }

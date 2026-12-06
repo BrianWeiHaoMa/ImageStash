@@ -26,6 +26,7 @@ public sealed class Screenshot(Listing listing, Notices notifications, CaptureNo
     private const string StillSaving = "the last screenshot is still being saved";
 
     private readonly CaptureEnd end = new(listing, notifications, captured, handoff, settings, owner, heldFileRetry);
+    private UserAct? activeAct;
 
     /// <summary>
     /// True from the screenshot's start until its capture notification, or its failure, has been raised: a Move waits
@@ -36,20 +37,20 @@ public sealed class Screenshot(Listing listing, Notices notifications, CaptureNo
     /// <summary>One act: the user's, from the shortcut, the tray menu or the window's own menu. UI thread.</summary>
     public async Task Take()
     {
-        // Its own act wherever it is asked from, so the next screenshot's notification takes this one's failure's place (G16).
-        using var acting = UserAct.BeginNew(Action);
-        if (listing.CannotStartReason is { } notOpen)
+        if (InProgress || capture.InProgress)
         {
-            notifications.Raise(Failure.Refusal(Action, Subject, notOpen));
-            return;
-        }
+            // A press rejected while a screenshot is already running reports on activeAct so it never advances
+            // SameActionStacks and suppresses the running capture's real failure (G16, G35).
+            using var rejected = activeAct is not null ? UserAct.Within(activeAct) : UserAct.BeginNew(Action);
+            if (listing.CannotStartReason is { } blocked)
+            {
+                notifications.Raise(Failure.Refusal(Action, Subject, blocked));
+                return;
+            }
 
-        if (capture.InProgress)
-        {
             // The slot is the running capture's: this press neither hides the window again nor brings it back. While the
             // overlay is up it shows the act is busy; once released, nothing on screen does, so the press is refused by
-            // name (G35). Nothing is awaited between this check and the capture's start, so the session never refuses
-            // that start below.
+            // name (G35).
             if (!capture.Selecting)
             {
                 notifications.Raise(Failure.Refusal(Action, Subject, StillSaving));
@@ -58,6 +59,15 @@ public sealed class Screenshot(Listing listing, Notices notifications, CaptureNo
             return;
         }
 
+        // Its own act wherever it is asked from, so the next screenshot's notification takes this one's failure's place (G16).
+        using var acting = UserAct.BeginNew(Action);
+        if (listing.CannotStartReason is { } notOpen)
+        {
+            notifications.Raise(Failure.Refusal(Action, Subject, notOpen));
+            return;
+        }
+
+        activeAct = UserAct.Current;
         InProgress = true;
         try
         {
@@ -66,6 +76,7 @@ public sealed class Screenshot(Listing listing, Notices notifications, CaptureNo
         finally
         {
             InProgress = false;
+            activeAct = null;
         }
     }
 

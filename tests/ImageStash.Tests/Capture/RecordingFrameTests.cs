@@ -125,6 +125,21 @@ public sealed class RecordingFrameTests
         Assert.AreEqual(scaling == 1.75 ? 229 : 230, OnScreen(RecordingFrame.WindowSize(new PixelSize(230, 230), scaling).Width, scaling), "the one kind of size that lands short, as the probe found it");
     }
 
+    [TestMethod]
+    public void ExcludeFromCaptureRefusalAbortsShowingAndClosesBothWindows()
+    {
+        var shown = false;
+        var closed = false;
+        var refused = new Failure("Exclude from capture", RecordingFrame.Title, "access is denied");
+
+        var outcome = RecordingFrame.ShowExcluding(() => refused, () => shown = true, () => closed = true);
+
+        Assert.IsFalse(outcome.Succeeded, "ExcludeFromCapture refusal must fail the showing (G15, G35)");
+        Assert.AreEqual(new Failure(Recorder.Action, RecordingFrame.Title, "access is denied"), outcome.Failure);
+        Assert.IsFalse(shown, "an un-excluded frame or bar must never be shown");
+        Assert.IsTrue(closed, "any window already made must be closed");
+    }
+
     /// <summary>
     /// The physical pixels Avalonia gives a window <paramref name="length"/> units long at <paramref name="scaling"/>: the
     /// length snapped up to whole pixels, then that over the scaling, times the scaling, truncated (probed on this PC's

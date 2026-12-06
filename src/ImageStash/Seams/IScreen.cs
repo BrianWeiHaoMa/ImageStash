@@ -26,7 +26,7 @@ public interface IScreen
     /// Leaves <paramref name="window"/>, one of ImageStash's windows or a popup of one, out of every grab and of other
     /// programs' captures for as long as it exists. Called on the UI thread before the window is first shown, so not
     /// even its first frame is captured; a refusal is a failure naming the window's title, or for a popup the title of
-    /// the window it belongs to, and the caller shows the window anyway (G35).
+    /// the window it belongs to (G15, G35).
     /// </summary>
     Outcome ExcludeFromCapture(Avalonia.Controls.TopLevel window);
 }

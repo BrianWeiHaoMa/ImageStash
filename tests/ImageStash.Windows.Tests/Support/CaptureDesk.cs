@@ -39,7 +39,7 @@ public sealed class CaptureDesk : IDisposable
         Notification = notification;
         Capture = capture;
         Chat = chat;
-        Frame = TrayDesktop.Get(() => new RecordingFrame(new WindowsQuietWindows(tray), new WindowsScreen(), failure => notifications.Raise(failure), TimeProvider.System));
+        Frame = TrayDesktop.Get(() => new RecordingFrame(new WindowsQuietWindows(tray), new WindowsScreen(), TimeProvider.System));
         Timed = new TimedFrame(Frame);
         Session = TrayDesktop.Get(() => new CaptureSession(new WindowsScreen(), Overlay, Timed, GifEncoder.Opener(HeldFileRetry.Duration), clock, failure => notifications.Raise(failure)));
         Screenshot = TrayDesktop.Get(() => new Screenshot(shown.Listing, notifications, capture, shown.Handoff, Session, shown.Settings, shown.Window.CaptureHiding, shown.Window, HeldFileRetry.Duration));
@@ -109,7 +109,7 @@ public sealed class CaptureDesk : IDisposable
             // As the app places every notifications window clear of the stash window.
             var places = new NotificationPlaces();
             var notification = new Notification(notifications, quiet, new WindowsScreen(), _ => { }, places: places);
-            var capture = new CaptureNotification(stacks, shown.Listing, shown.Handoff, activations ?? quiet, heldFileRetry ?? HeldFileRetry.Duration);
+            var capture = new CaptureNotification(stacks, shown.Listing, shown.Handoff, activations ?? quiet, heldFileRetry ?? HeldFileRetry.Duration, targets: platformTarget ?? shown.Target);
             shown.Window.Follow(notification, capture);
             places.Follow(shown.Window);
             // As the app draws and follows each other display's stack.

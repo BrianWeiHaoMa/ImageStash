@@ -20,6 +20,9 @@ public sealed class WindowsWindowOrder : IWindowOrder
     private const uint SwpNoSize = 0x0001;
     private const uint SwpNoMove = 0x0002;
     private const uint SwpNoActivate = 0x0010;
+    private const int WhCbt = 5;
+    private const int HcbtActivate = 5;
+    private const int HcbtSetFocus = 9;
 
     public nint? InFrontOf(Avalonia.Controls.Window window)
     {
@@ -59,6 +62,43 @@ public sealed class WindowsWindowOrder : IWindowOrder
         }
     }
 
+    public void WithoutActivating(Avalonia.Controls.Window window, Action show)
+    {
+        if (window.TryGetPlatformHandle() is not { Handle: var target } || target == 0)
+        {
+            show();
+            return;
+        }
+
+        // Avalonia's Win32 WindowImpl.ShowWindow calls ShowWindow(SW_MAXIMIZE) even when ShowActivated is false,
+        // which activates the window; a thread-local CBT hook refuses HCBT_ACTIVATE/HCBT_SETFOCUS for this handle
+        // while still letting Windows maximise and show it (G3).
+        var front = GetForegroundWindow();
+        nint hook = 0;
+        CbtProcedure refuse = (code, wParam, lParam) =>
+            code is HcbtActivate or HcbtSetFocus && wParam == target
+                ? 1
+                : CallNextHookEx(hook, code, wParam, lParam);
+        hook = SetWindowsHookExW(WhCbt, refuse, 0, GetCurrentThreadId());
+        try
+        {
+            show();
+            if (hook == 0 && front != 0 && front != target && GetForegroundWindow() == target)
+            {
+                SetForegroundWindow(front);
+            }
+        }
+        finally
+        {
+            if (hook != 0)
+            {
+                UnhookWindowsHookEx(hook);
+            }
+
+            GC.KeepAlive(refuse);
+        }
+    }
+
     /// <summary>Whether <paramref name="window"/> can go directly behind <paramref name="other"/>: it stands, is neither topmost nor the desktop or a taskbar, and is neither the window nor one it owns.</summary>
     private static bool CanGoBehind(nint window, nint other) =>
         other != 0 && other != window && IsWindow(other) && Stands(other) && !Topmost(other) && !Owns(window, other) && !WindowsTarget.DesktopOrTaskbar(other);
@@ -88,6 +128,10 @@ public sealed class WindowsWindowOrder : IWindowOrder
     private static extern nint GetForegroundWindow();
 
     [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(nint window);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
     private static extern nint GetWindowLongPtrW(nint window, int index);
 
     [DllImport("user32.dll", ExactSpelling = true)]
@@ -108,4 +152,19 @@ public sealed class WindowsWindowOrder : IWindowOrder
     [DllImport("user32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
+
+    private delegate nint CbtProcedure(int code, nint wParam, nint lParam);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint SetWindowsHookExW(int hook, CbtProcedure procedure, nint module, uint thread);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnhookWindowsHookEx(nint hook);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint CallNextHookEx(nint hook, int code, nint wParam, nint lParam);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern uint GetCurrentThreadId();
 }

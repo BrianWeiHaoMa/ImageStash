@@ -109,7 +109,6 @@ public sealed class RecordingFrameTests
         CollectionAssert.AreEqual(new[] { RecordingBar.SavingWords }, TrayDesktop.Get(() => desk.Frame.Bar!.Words).ToList());
         TrayDesktop.Run(desk.Frame.Close);
         await desk.NoneLeft(frame, bar);
-        Assert.IsEmpty(desk.Named);
     }
 
     [TestMethod]
@@ -230,14 +229,14 @@ public sealed class RecordingFrameTests
         using var desk = await FrameDesk.Open();
         var primary = desk.Screen.Displays().Single(display => display.IsPrimary);
 
-        var shown = TrayDesktop.Get(() => new RecordingFrame(new ShapeRefused(new WindowsQuietWindows(desk.Tray), from: 1), desk.Screen, desk.Named.Add, new PacedClock())
+        var shown = TrayDesktop.Get(() => new RecordingFrame(new ShapeRefused(new WindowsQuietWindows(desk.Tray), from: 1), desk.Screen, new PacedClock())
             .Show(new SelectedRegion(primary, DisplayPlaces.Rect(primary, 150, 160, 300, 150)), TimeSpan.FromSeconds(30), null, () => { }, () => { }, () => { }));
 
         Assert.AreEqual(new Failure("Record a clip", RecordingFrame.Title, "Windows would not show the frame around the region"), shown.Failure, "a frame shown whole would cover the region (G15)");
         await Eventually(() => FindWindowW(null, RecordingFrame.Title) == 0 && FindWindowW(null, RecordingBar.Title) == 0);
         desk.Chat.KeepsTheKeystrokes("after the refusal");
 
-        var refusedLater = TrayDesktop.Get(() => new RecordingFrame(new ShapeRefused(new WindowsQuietWindows(desk.Tray), from: 2), desk.Screen, desk.Named.Add, new PacedClock()));
+        var refusedLater = TrayDesktop.Get(() => new RecordingFrame(new ShapeRefused(new WindowsQuietWindows(desk.Tray), from: 2), desk.Screen, new PacedClock()));
         var waited = TrayDesktop.Get(() => refusedLater.Show(new SelectedRegion(primary, DisplayPlaces.Rect(primary, 150, 160, 300, 150)), TimeSpan.FromSeconds(30), null, () => { }, () => { }, () => { }));
         Assert.IsTrue(waited.Succeeded, waited.Failure?.Sentence);
         await Eventually(() => FindWindowW(null, RecordingFrame.Title) != 0 && FindWindowW(null, RecordingBar.Title) != 0);
@@ -247,7 +246,6 @@ public sealed class RecordingFrameTests
         Assert.IsNull(TrayDesktop.Get(() => refusedLater.FrameWindow ?? (object?)refusedLater.BarWindow), "both windows let go");
         await Eventually(() => FindWindowW(null, RecordingFrame.Title) == 0 && FindWindowW(null, RecordingBar.Title) == 0);
         desk.Chat.KeepsTheKeystrokes("after the recording look's refusal");
-        Assert.IsEmpty(desk.Named);
     }
 
     [TestMethod]
@@ -422,7 +420,7 @@ public sealed class RecordingFrameTests
             Chat = chat;
             Pattern = pattern;
             // Each click read a second after the last, so Stop clicked soon after Record still acts.
-            Frame = TrayDesktop.Get(() => new RecordingFrame(new WindowsQuietWindows(tray), Screen, Named.Add, new PacedClock()));
+            Frame = TrayDesktop.Get(() => new RecordingFrame(new WindowsQuietWindows(tray), Screen, new PacedClock()));
         }
 
         public TargetApp Chat { get; }
@@ -432,8 +430,6 @@ public sealed class RecordingFrameTests
         public PatternWindow? Pattern { get; }
 
         public WindowsScreen Screen { get; } = new();
-
-        public List<Failure> Named { get; } = [];
 
         public RecordingFrame Frame { get; }
 

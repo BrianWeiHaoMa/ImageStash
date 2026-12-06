@@ -98,7 +98,7 @@ public sealed class RecordingBarLayoutTests
         {
             TrayDesktop.UseProductTheme();
             tray = new WindowsTray();
-            Frame = TrayDesktop.Get(() => new RecordingFrame(new WindowsQuietWindows(tray), new WindowsScreen(), Named.Add, new PacedClock()));
+            Frame = TrayDesktop.Get(() => new RecordingFrame(new WindowsQuietWindows(tray), new WindowsScreen(), new PacedClock()));
         }
 
         public RecordingFrame Frame { get; }

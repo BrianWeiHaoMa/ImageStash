@@ -96,9 +96,9 @@ public sealed class PasteTargetHolder
     /// of a change before this read, whatever ImageStash has put in front since; the stash window's coming in front from
     /// the notification is its own doing, which <see cref="Keep"/> leaves to this read.
     /// </summary>
-    public void FromNotificationClick(ITarget target)
+    public void FromNotificationClick(ITarget target, HeldBefore? before = null)
     {
-        var before = target.HoldBeforeMine();
+        before ??= target.HoldBeforeMine();
         Follow(target, before);
         Set(before.Read());
     }

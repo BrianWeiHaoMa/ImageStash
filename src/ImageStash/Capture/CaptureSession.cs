@@ -80,6 +80,9 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
     // UI thread. True from Record (RecordLive) until the clip is saved or the recording ends.
     private bool recordingLive;
 
+    // UI thread. True from WaitForRecord's frame.Show until CloseFrame has closed the frame and bar once.
+    private bool frameOpen;
+
     /// <summary>True while the recording samples: from Record until Stop, the cap, Cancel or a failure ended the sampling.</summary>
     public bool RecordingSampling { get; private set; }
 
@@ -207,7 +210,7 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
         finally
         {
             // Whatever ended this, nothing of the recording shows past it (F4).
-            frame.Close();
+            CloseFrame();
             (recorder, waiting) = (null, null);
             SetStage(waiting: false, sampling: false);
             RecordingInProgress = false;
@@ -274,6 +277,7 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
             cancelled = true;
             RecordingSampling = false;
             running.Cancel();
+            CloseFrame();
             RecordingChanged?.Invoke();
         }
     }
@@ -286,7 +290,7 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
     private async Task<Outcome<bool>> WaitForRecord(SelectedRegion region, TimeSpan cap)
     {
         // The press that answers returns before the recording starts, so its own handler is never reentered by the start.
-        (waiting, cancelled) = (new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously), false);
+        (waiting, cancelled, frameOpen) = (new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously), false, true);
         if (Shown(() => frame.Show(region, cap, shortcut, StartRecording, StopRecording, CancelRecording), "the screen").Failure is { } unseen)
         {
             return unseen;
@@ -305,6 +309,8 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
         var path = store.AllocateWorkPath(".gif");
         if (!path.Succeeded)
         {
+            SetStage(waiting: false, sampling: false);
+            CloseFrame();
             return new Failure(Recorder.Action, name, path.Failure.Reason);
         }
 
@@ -313,6 +319,8 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
         var started = running.Start(region.Rectangle, options.Pointer, options.Cap, workPath, name);
         if (!started.Succeeded)
         {
+            SetStage(waiting: false, sampling: false);
+            CloseFrame();
             // An encoder that opened before a thread failed to start leaves its file closed for the discard.
             await running.Ended;
             await DiscardClip(store, workPath);
@@ -326,6 +334,9 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
             if (Shown(() => frame.Recording(running), name).Failure is { } unseen)
             {
                 // A recording the frame cannot mark ends at its start, so nothing is recorded unmarked (G15, G35).
+                recordingLive = false;
+                SetStage(waiting: false, sampling: false);
+                CloseFrame();
                 running.Cancel();
                 await running.Ended;
                 await DiscardClip(store, workPath);
@@ -334,10 +345,17 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
 
             SetStage(waiting: false, sampling: true);
             // The cap, a refused grab and an encoder failure end the sampling too, always before the clip has ended:
-            // the bar names the saving of a clip being finished, and offers no Stop or Cancel that would do nothing.
-            if (await running.SamplingEnded && RecordingSampling)
+            // the bar names the saving of a clip being finished, and offers no Stop or Cancel that would do nothing;
+            // on cancel or failure, close the frame and bar before teardown so no dead buttons remain clickable.
+            var saving = await running.SamplingEnded;
+            if (saving && RecordingSampling)
             {
                 frame.Saving();
+            }
+            else if (!saving)
+            {
+                recordingLive = false;
+                CloseFrame();
             }
 
             SetStage(waiting: false, sampling: false);
@@ -349,6 +367,8 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
                 return Outcome<RecordedClip?>.Of(recorded);
             }
 
+            recordingLive = false;
+            CloseFrame();
             await DiscardClip(store, workPath);
             return ended.Succeeded ? Outcome<RecordedClip?>.Of(null) : ended.Failure;
         }
@@ -385,6 +405,15 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
         if (File.Exists(workPath) && (await store.Discard(workPath)).Failure is { } refused)
         {
             named(refused);
+        }
+    }
+
+    private void CloseFrame()
+    {
+        if (frameOpen)
+        {
+            frameOpen = false;
+            frame.Close();
         }
     }
 

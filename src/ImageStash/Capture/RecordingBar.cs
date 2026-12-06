@@ -138,9 +138,10 @@ public sealed class RecordingBar : Border
         var left = Math.Max(workingArea.X, Math.Min(region.X + (region.Width - width) / 2, workingArea.Right - width));
         var below = region.Bottom + gap;
         var above = region.Y - gap - bar.Height;
-        var top = below + bar.Height <= workingArea.Bottom ? below
-            : above >= workingArea.Y ? above
-            : Math.Max(workingArea.Y, Math.Min(region.Bottom, workingArea.Bottom) - gap - bar.Height);
+        var maxTop = Math.Max(workingArea.Y, workingArea.Bottom - bar.Height);
+        var top = below >= workingArea.Y && below + bar.Height <= workingArea.Bottom ? below
+            : above >= workingArea.Y && above + bar.Height <= workingArea.Bottom ? above
+            : Math.Clamp(Math.Min(region.Bottom, workingArea.Bottom) - gap - bar.Height, workingArea.Y, maxTop);
         return new PixelRect(left, top, width, bar.Height);
     }
 

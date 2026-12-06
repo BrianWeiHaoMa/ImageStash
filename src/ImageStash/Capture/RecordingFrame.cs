@@ -51,13 +51,14 @@ public sealed record FrameLayout(PixelRect Window, IReadOnlyList<PixelRect> Part
 /// cannot be the band); the bar is a second window placed by <see cref="RecordingBar.Place"/> once, at the wait, the
 /// same window, place and size for both of its looks, so Stop is where Record was clicked (G15). Both are left out of
 /// every capture before they are first shown, which
-/// holds for the window's life, a refusal named through <paramref name="named"/> and the window shown anyway, and both
-/// are shown without activation, so Esc and every key reach the app being recorded (G15, S4, G35); neither opens a
+/// holds for the window's life; a refusal closes both windows and fails the showing so nothing of the frame or bar can
+/// be recorded (G15, S4, G35), and both
+/// are shown without activation, so Esc and every key reach the app being recorded; neither opens a
 /// popup. A frame Windows refuses its shape is that showing's failure, both windows closed, since a frame shown whole
 /// would cover the region and none would leave it unmarked.
 /// </summary>
 /// <param name="clock">What the bar reads a double-click's time on, from the click on Record to a click on Stop.</param>
-public sealed class RecordingFrame(IQuietWindows quietWindows, IScreen screen, Action<Failure> named, TimeProvider clock) : IRecordingFrame
+public sealed class RecordingFrame(IQuietWindows quietWindows, IScreen screen, TimeProvider clock) : IRecordingFrame
 {
     public const string Title = "ImageStash recording";
 
@@ -147,12 +148,20 @@ public sealed class RecordingFrame(IQuietWindows quietWindows, IScreen screen, A
         BarWindow.Bind(TemplatedControl.BackgroundProperty, bar.GetObservable(Border.BackgroundProperty));
         var barPlace = PlaceBar(region, bar);
         Bar = bar;
-        ShowQuiet(BarWindow, barPlace);
+        if (ShowQuiet(BarWindow, barPlace).Failure is { } barRefused)
+        {
+            return barRefused;
+        }
+
         var view = new FrameView();
         shown = (region, view);
         var layout = Mark(region, view, WaitingLabel(region.Rectangle));
         FrameWindow = QuietWindow(Title, view, new SolidColorBrush(Red));
-        ShowQuiet(FrameWindow, layout.Window);
+        if (ShowQuiet(FrameWindow, layout.Window).Failure is { } frameRefused)
+        {
+            return frameRefused;
+        }
+
         return Shaped(layout);
     }
 
@@ -253,18 +262,32 @@ public sealed class RecordingFrame(IQuietWindows quietWindows, IScreen screen, A
 
     /// <summary>
     /// <paramref name="window"/> at <paramref name="place"/>, marked out of every capture before its first frame, then shown
-    /// without activation and fitted to its place once its scaling is its display's.
+    /// without activation and fitted to its place once its scaling is its display's; a refusal to exclude it from capture
+    /// closes both windows and fails the showing so neither the frame nor the bar can ever be recorded (G15, G35).
     /// </summary>
-    private void ShowQuiet(Avalonia.Controls.Window window, PixelRect place)
+    private Outcome ShowQuiet(Avalonia.Controls.Window window, PixelRect place)
     {
         Fit(window, place, window.DesktopScaling);
-        if (screen.ExcludeFromCapture(window).Failure is { } refused)
+        return ShowExcluding(
+            () => screen.ExcludeFromCapture(window),
+            () =>
+            {
+                quietWindows.ShowWithoutActivating(window);
+                Fit(window, place, window.RenderScaling);
+            },
+            Close);
+    }
+
+    internal static Outcome ShowExcluding(Func<Outcome> excludeFromCapture, Action show, Action close)
+    {
+        if (excludeFromCapture().Failure is { } refused)
         {
-            named(refused);
+            close();
+            return new Failure(Recorder.Action, Title, refused.Reason);
         }
 
-        quietWindows.ShowWithoutActivating(window);
-        Fit(window, place, window.RenderScaling);
+        show();
+        return Outcome.Done;
     }
 
     /// <summary>The window at <paramref name="place"/> in physical pixels, covering it exactly (<see cref="WindowSize"/>).</summary>

@@ -46,9 +46,10 @@ public sealed class CaptureCard : Border
     private readonly Listing listing;
     private readonly Renaming renaming;
     private readonly IQuietWindows quietWindows;
+    private readonly ITarget? targets;
     private readonly Action tookFocus;
-    private readonly Action<StashItem, bool> edit;
-    private readonly Action<StashItem, bool> show;
+    private readonly Action<StashItem, bool, HeldBefore?> edit;
+    private readonly Action<StashItem, bool, HeldBefore?> show;
     private readonly TimeSpan heldFileRetry;
     private readonly int replacements;
     private readonly Image picture = new() { Width = 112, Height = 84, Stretch = Stretch.Uniform };
@@ -60,16 +61,17 @@ public sealed class CaptureCard : Border
     private bool renamingNow;
     private Task renamed = Task.CompletedTask;
     private bool asking;
+    private bool askLostFocus;
     private bool readingPicture;
     private bool pictureChanged;
     private bool left;
 
     /// <param name="tookFocus">Run once the name's click has brought the notification in front: ImageStash gained focus.</param>
-    /// <param name="edit">Run with the item as the card has it now when its Edit or Trim is clicked, and whether the click brought the notification in front.</param>
-    /// <param name="show">Run with the item as the card has it now when the card is clicked outside its field and buttons, and whether the click brought the notification in front.</param>
+    /// <param name="edit">Run with the item as the card has it now when its Edit or Trim is clicked, whether the notification is still in front, and the pre-click target reading.</param>
+    /// <param name="show">Run with the item as the card has it now when the card is clicked outside its field and buttons, whether the notification is still in front, and the pre-click target reading.</param>
     /// <param name="words">What the card says besides the name, kept by the notification while the card shows.</param>
     public CaptureCard(Notice notice, Notices notices, StashItem item, CaptureCardWords words, Listing listing, Renaming renaming, IQuietWindows quietWindows, TimeSpan heldFileRetry,
-        Action tookFocus, Action<StashItem, bool> edit, Action<StashItem, bool> show, int? replacements = null)
+        Action tookFocus, Action<StashItem, bool, HeldBefore?> edit, Action<StashItem, bool, HeldBefore?> show, int? replacements = null, ITarget? targets = null)
     {
         this.notice = notice;
         this.notices = notices;
@@ -78,6 +80,7 @@ public sealed class CaptureCard : Border
         this.listing = listing;
         this.renaming = renaming;
         this.quietWindows = quietWindows;
+        this.targets = targets;
         this.tookFocus = tookFocus;
         this.edit = edit;
         this.show = show;
@@ -236,7 +239,7 @@ public sealed class CaptureCard : Border
     /// stored first, so the ask is made on the item under its new name (G16, G17). Then the card goes, whether the editor
     /// opened, the Edit was refused by name, or the window came forward with another edit as it was left (G16, G1).
     /// </summary>
-    private void AskInFront(Action<StashItem, bool> ask)
+    private void AskInFront(Action<StashItem, bool, HeldBefore?> ask)
     {
         if (left || asking)
         {
@@ -250,25 +253,41 @@ public sealed class CaptureCard : Border
         }
 
         asking = true;
-        _ = AskOnceKept(ask, shownIn is null ? null : quietWindows.TakeActivation(shownIn));
+        askLostFocus = false;
+        // Hold the notice's timer while any in-flight rename finishes so Sweep cannot expire the card mid-await (G3, G16).
+        notices.FieldFocus(notice, focused: true);
+        var taken = TakeActivationForCheck is { } take ? take() : shownIn is null ? null : quietWindows.TakeActivation(shownIn);
+        // Capture the window before the notification at click time, before any rename await lets focus move elsewhere (G8).
+        var targetBefore = taken is { Succeeded: true } ? targets?.HoldBeforeMine() : null;
+        _ = AskOnceKept(ask, taken, targetBefore);
     }
 
+    internal Func<Outcome<IDisposable>>? TakeActivationForCheck { get; set; }
+
     /// <summary><see cref="AskInFront"/>'s ask, made once what was typed is stored, the activation held until it has been handled.</summary>
-    private async Task AskOnceKept(Action<StashItem, bool> ask, Outcome<IDisposable>? taken)
+    private async Task AskOnceKept(Action<StashItem, bool, HeldBefore?> ask, Outcome<IDisposable>? taken, HeldBefore? targetBefore)
     {
-        using (taken is { Succeeded: true } ? taken.Value : null)
+        try
         {
-            // Asked even when the card's time ended meanwhile: the click was made while it showed.
-            await KeepTyped();
-            if (!StashReplaced && listing.Store is not null)
+            using (taken is { Succeeded: true } ? taken.Value : null)
             {
-                ask(item, taken is { Succeeded: true });
+                // Asked even when the card's time ended meanwhile: the click was made while it showed.
+                await KeepTyped();
+                if (!StashReplaced && listing.Store is not null)
+                {
+                    var stillInFront = taken is { Succeeded: true } && !left && !askLostFocus && (targets is null || targets.Foreground().IsMine);
+                    ask(item, stillInFront, stillInFront ? targetBefore : null);
+                }
             }
         }
-
-        // Only now: were it the last card, the notifications' window closing before the stash window was in front would
-        // hand the foreground to the app beneath, which would then become the paste target, or the flyout would hide (G8, G2).
-        notices.Close(notice);
+        finally
+        {
+            asking = false;
+            notices.FieldFocus(notice, focused: false);
+            // Only now: were it the last card, the notifications' window closing before the stash window was in front would
+            // hand the foreground to the app beneath, which would then become the paste target, or the flyout would hide (G8, G2).
+            notices.Close(notice);
+        }
     }
 
     /// <summary>Its notice has left, by its time, its ×, its Undo or a click that opened the window: the card leaves at once, though it still fades out.</summary>
@@ -292,7 +311,15 @@ public sealed class CaptureCard : Border
     private void Deactivated(object? sender, EventArgs e) => WindowDeactivated();
 
     /// <summary>Focus went to another window, a click back into the chat or the open shortcut: what was typed is kept.</summary>
-    internal void WindowDeactivated() => _ = KeepTyped();
+    internal void WindowDeactivated()
+    {
+        if (asking)
+        {
+            askLostFocus = true;
+        }
+
+        _ = KeepTyped();
+    }
 
     /// <summary>
     /// The field left any way but Esc: what was typed kept as Enter keeps it; then, as for an ask, once the store has
@@ -322,7 +349,11 @@ public sealed class CaptureCard : Border
     /// <summary>The edit ended, by Enter, Esc, focus moving on or the card leaving: the notice's time runs on and the activation goes back.</summary>
     private void EditEnded()
     {
-        notices.FieldFocus(notice, focused: false);
+        if (!asking || left)
+        {
+            notices.FieldFocus(notice, focused: false);
+        }
+
         activation?.Dispose();
         activation = null;
     }
@@ -377,13 +408,20 @@ public sealed class CaptureCard : Border
         }
 
         var read = await store.Item(item.Id);
-        if (left || StashReplaced || !ReferenceEquals(listing.Store, store))
+        if ((left && !asking) || StashReplaced || !ReferenceEquals(listing.Store, store))
         {
             return;
         }
 
         if (read is { Succeeded: true, Value: { } now })
         {
+            if (left)
+            {
+                // Card closed externally while an ask was awaiting Rename: still hand AskOnceKept the renamed item.
+                item = now;
+                return;
+            }
+
             var moved = now.FilePath != item.FilePath;
             Take(now);
             if (!readingPicture && (pictureChanged || moved && (picture.Source is null || Words.Size is null)))

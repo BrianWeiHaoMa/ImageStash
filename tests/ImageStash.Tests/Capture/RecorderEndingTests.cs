@@ -368,6 +368,24 @@ public sealed class RecorderEndingTests
         Assert.IsEmpty(recording.Screen.Grabs, "nothing sampled after the Cancel");
     }
 
+    [TestMethod]
+    public async Task AThrowingClipOpenerReturnsAFailureAndCompletesEndedCleanly()
+    {
+        var recording = new SteppedRecorder((_, _, _, _) => throw new OutOfMemoryException("out of memory"));
+
+        var started = recording.Start();
+        var sampling = await recording.Recorder.SamplingEnded.WaitAsync(TimeSpan.FromSeconds(5));
+        var ended = await recording.Ended();
+
+        Assert.IsFalse(started.Succeeded, "throwing openClip must return a Failure rather than throw (G35)");
+        Assert.AreEqual(Recorder.Action, started.Failure.Action);
+        Assert.AreEqual(SteppedRecorder.Clip, started.Failure.Subject);
+        Assert.IsFalse(sampling, "SamplingEnded completes false on start failure");
+        Assert.AreEqual(started.Failure, ended.Failure, "Ended completes with the same failure");
+        Assert.IsFalse(recording.Recorder.Sampling);
+        Assert.IsEmpty(recording.Screen.Grabs);
+    }
+
     private static void AssertClosed(string path)
     {
         Assert.IsTrue(File.Exists(path), "the file left for the caller to discard through Store");

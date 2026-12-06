@@ -85,7 +85,8 @@ public sealed class CaptureReturn
         // until the UI thread handles it, so a screenshot asked at once after a click into the chat would read it active
         // and give the chat's keystrokes to the window at the end (G3).
         var active = window.IsActive && targets.Foreground().IsMine;
-        beforeCapture = new BeforeCapture(place, active, hide == CaptureHide.Pinned && !active ? order.InFrontOf(window) : null);
+        var restoredState = RestoredStateOf(window.WindowState);
+        beforeCapture = new BeforeCapture(place, active, hide == CaptureHide.Pinned && !active ? order.InFrontOf(window) : null, restoredState);
         // A tooltip is a window of its own, which the hide leaves up until Avalonia has handled the pointer leaving, after
         // the grab that follows at once would take it in; closed now, as Avalonia's tooltip service closes one.
         foreach (var tipped in window.GetVisualDescendants().OfType<Control>().Where(ToolTip.GetIsOpen).ToList())
@@ -127,7 +128,7 @@ public sealed class CaptureReturn
         var before = beforeCapture!;
         if (hidden == CaptureHide.Pinned && before.Active)
         {
-            window.WindowState = WindowState.Normal;
+            window.WindowState = before.RestoredState;
         }
         else if (hidden == CaptureHide.Flyout)
         {
@@ -135,10 +136,19 @@ public sealed class CaptureReturn
         }
         else
         {
-            // Avalonia restores a minimised window activated; shown afresh from hidden, it is shown as asked.
+            // Avalonia restores a minimised window activated, and ShowWindow(SW_MAXIMIZE) activates even with
+            // ShowActivated=false; shown afresh from hidden without activation, it returns as it was (G3).
             window.Hide();
-            window.WindowState = WindowState.Normal;
-            ShowActivatedOrNot(false, window.Show);
+            window.WindowState = before.RestoredState;
+            if (before.RestoredState == WindowState.Maximized)
+            {
+                order.WithoutActivating(window, () => ShowActivatedOrNot(false, window.Show));
+            }
+            else
+            {
+                ShowActivatedOrNot(false, window.Show);
+            }
+
             // Shown afresh, it stands in front of every other window, unfocused, where a click on the app in front does not
             // bring that app back in front of it; put back behind the window that stood in front of it, as it was (G3). With
             // none, it stood in front of them all and stays so, even when the overlay's closing hands another app the focus.
@@ -174,9 +184,13 @@ public sealed class CaptureReturn
         }
     }
 
+    /// <summary>The window state a pinned window minimised for capture returns to (G3): Maximized stays Maximized, anything else Normal.</summary>
+    internal static WindowState RestoredStateOf(WindowState state) => state == WindowState.Maximized ? WindowState.Maximized : WindowState.Normal;
+
     /// <summary>
-    /// The stash window as a capture's start found it: its whole rectangle in physical pixels, whether it was active, and,
-    /// for the pinned window not active, the window that stood in front of it, as <see cref="IWindowOrder.InFrontOf"/> says.
+    /// The stash window as a capture's start found it: its whole rectangle in physical pixels, whether it was active,
+    /// for the pinned window not active, the window that stood in front of it, as <see cref="IWindowOrder.InFrontOf"/> says,
+    /// and the state a minimised pinned window returns to.
     /// </summary>
-    private sealed record BeforeCapture(PixelRect Place, bool Active, nint? InFront);
+    private sealed record BeforeCapture(PixelRect Place, bool Active, nint? InFront, WindowState RestoredState);
 }

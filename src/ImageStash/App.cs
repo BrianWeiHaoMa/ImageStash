@@ -158,7 +158,7 @@ public sealed class App : Application
         var handoff = new Handoff(listing, notices, stacks, seams.ClipboardAndDrops, seams.Target, LocalClock.Instance, HeldFileRetry.Duration, HeldClipboard.Retry);
         // The one set of recent colours, kept for the run, so every edit sees the same (G21).
         var editing = new Editing(listing, notices, handoff, FinishedPicture.Render, new ColorChoices(), HeldFileRetry.Duration);
-        var captured = new CaptureNotification(stacks, listing, handoff, seams.QuietWindows, HeldFileRetry.Duration, editing.CloseRemovedItem, editing.TrackItemChange);
+        var captured = new CaptureNotification(stacks, listing, handoff, seams.QuietWindows, HeldFileRetry.Duration, editing.CloseRemovedItem, editing.TrackItemChange, seams.Target);
         stashClipboardImage = new StashClipboardImage(listing, notifications, captured, seams.ClipboardAndDrops, LocalClock.Instance, HeldClipboard.Retry, HeldFileRetry.Duration);
         var openWith = new OpenWith(listing, notifications, editing, seams.DialogsAndExplorer, LocalClock.Instance, action => Dispatcher.UIThread.Post(action));
         var moving = this.moving = new Moving(listing, notices, keeper, seams.DialogsAndExplorer, handoff, OpenStore, NextTurn);
@@ -173,7 +173,7 @@ public sealed class App : Application
         // card service and its opening were followed once above, for every stack.
         stacks.Opened += (standing, display) =>
             window.FollowNotification(new Notification(standing, seams.QuietWindows, seams.Screen, trayMenu.Name, () => display, places));
-        var capture = new CaptureSession(seams.Screen, new RegionOverlay(), new RecordingFrame(seams.QuietWindows, seams.Screen, trayMenu.Name, LocalClock.Instance),
+        var capture = new CaptureSession(seams.Screen, new RegionOverlay(), new RecordingFrame(seams.QuietWindows, seams.Screen, LocalClock.Instance),
             GifEncoder.Opener(HeldFileRetry.Duration), LocalClock.Instance, failure => notifications.Raise(failure));
         screenshot = new Screenshot(listing, notifications, captured, handoff, capture, keeper, window.CaptureHiding, window, HeldFileRetry.Duration);
         window.ScreenshotRequested += TakeScreenshot;

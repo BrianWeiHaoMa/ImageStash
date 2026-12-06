@@ -99,7 +99,10 @@ public sealed class GifEncoder : IClipEncoder
     /// Opens a clip of <paramref name="width"/> × <paramref name="height"/> physical pixels, creating the file new at
     /// <paramref name="workPath"/>, a <c>.work\</c> path Store allocated. Failures name <paramref name="name"/>, the clip's name.
     /// </summary>
-    public static Outcome<GifEncoder> Open(string workPath, int width, int height, string name, TimeSpan heldFileRetry)
+    public static Outcome<GifEncoder> Open(string workPath, int width, int height, string name, TimeSpan heldFileRetry) =>
+        Open(workPath, width, height, name, heldFileRetry, (stream, retry) => new ClipFileWrites(stream, Action, retry));
+
+    internal static Outcome<GifEncoder> Open(string workPath, int width, int height, string name, TimeSpan heldFileRetry, Func<FileStream, TimeSpan, ClipFileWrites> createWrites)
     {
         if (!Holds(width, height))
         {
@@ -114,10 +117,21 @@ public sealed class GifEncoder : IClipEncoder
             return created.Failure with { Subject = name };
         }
 
-        // The library writes nothing before the first image, so an open clip is an empty file.
-        var gathered = new ClipFileWrites(created.Value!, Action, heldFileRetry);
-        var library = new Library(gathered, new Size(width, height)) { RepeatCount = 0 };
-        return Outcome<GifEncoder>.Of(new GifEncoder(workPath, name, heldFileRetry, width, height, created.Value!, library, gathered));
+        var stream = created.Value!;
+        ClipFileWrites? gathered = null;
+        try
+        {
+            // The library writes nothing before the first image, so an open clip is an empty file.
+            gathered = createWrites(stream, heldFileRetry);
+            var library = new Library(gathered, new Size(width, height)) { RepeatCount = 0 };
+            return Outcome<GifEncoder>.Of(new GifEncoder(workPath, name, heldFileRetry, width, height, stream, library, gathered));
+        }
+        catch (Exception e)
+        {
+            gathered?.Dispose();
+            stream.Dispose();
+            return FailureFor(name, e);
+        }
     }
 
     /// <summary>
@@ -373,13 +387,15 @@ public sealed class GifEncoder : IClipEncoder
     {
         finished = true;
         Close();
-        return e switch
-        {
-            RefusedClipWrite refused => refused.Failure with { Subject = name },
-            OutOfMemoryException => new Failure(Action, name, "there is not enough memory to write it"),
-            _ => new Failure(Action, name, HeldFileRetry.ReasonFor(e)),
-        };
+        return FailureFor(name, e);
     }
+
+    private static Failure FailureFor(string name, Exception e) => e switch
+    {
+        RefusedClipWrite refused => refused.Failure with { Subject = name },
+        OutOfMemoryException => new Failure(Action, name, "there is not enough memory to write it"),
+        _ => new Failure(Action, name, HeldFileRetry.ReasonFor(e)),
+    };
 
     private void Close()
     {

@@ -42,6 +42,7 @@ public sealed class RecordClip
     private readonly CaptureHiding hiding;
     private readonly CaptureEnd end;
     private GlobalShortcuts? shortcuts;
+    private UserAct? activeAct;
 
     /// <param name="recording">Told the recording's stage at every change: the tray's Start recording, and its red dot and Stop recording.</param>
     public RecordClip(Listing listing, Notices notifications, CaptureNotification captured, Handoff handoff, CaptureSession capture, SettingsKeeper settings, CaptureHiding hiding, TopLevel owner, Action<RecordingStage> recording, TimeSpan heldFileRetry)
@@ -101,6 +102,35 @@ public sealed class RecordClip
             return;
         }
 
+        if (InProgress || capture.AnyInProgress)
+        {
+            // A press rejected while THIS recording is already running reports on activeAct so it never advances
+            // SameActionStacks and suppresses the running recording's real failure; when only a screenshot is saving,
+            // open a normal Record act so a later recording still replaces the refusal (G16, G35).
+            using var rejected = activeAct is not null ? UserAct.Within(activeAct) : UserAct.BeginNew(Action);
+            if (listing.CannotStartReason is { } blocked)
+            {
+                notifications.Raise(Failure.Refusal(Action, Subject, blocked));
+                return;
+            }
+
+            if (settings.Current.RecordingMaxSeconds < 1)
+            {
+                notifications.Raise(new Failure(Action, Settings.FileName, NoCap));
+                return;
+            }
+
+            // The slot is the running capture's: this press neither hides the window again nor brings it back. An
+            // overlay, or the bar naming the clip's saving, shows the act is busy; a screenshot saved after its release
+            // shows nothing, so the press is refused by name (G35).
+            if (!capture.Selecting && !capture.RecordingInProgress)
+            {
+                notifications.Raise(Failure.Refusal(Action, Subject, StillSaving));
+            }
+
+            return;
+        }
+
         // A new recording only: Record and Stop of the one in progress went ahead above (State: Move). Its own act wherever
         // it is asked from, so the next recording's notification takes this one's failure's place (G16).
         using var acting = UserAct.BeginNew(Action);
@@ -117,20 +147,7 @@ public sealed class RecordClip
             return;
         }
 
-        if (capture.AnyInProgress)
-        {
-            // The slot is the running capture's: this press neither hides the window again nor brings it back. An
-            // overlay, or the bar naming the clip's saving, shows the act is busy; a screenshot saved after its release
-            // shows nothing, so the press is refused by name (G35). Nothing is awaited between this check and the
-            // recording's start, so the session never refuses that start below.
-            if (!capture.Selecting && !capture.RecordingInProgress)
-            {
-                notifications.Raise(Failure.Refusal(Action, Subject, StillSaving));
-            }
-
-            return;
-        }
-
+        activeAct = UserAct.Current;
         InProgress = true;
         // Read afresh as it starts: a shortcut can be left unregistered without a change being raised, as at start.
         NameShortcut();
@@ -141,6 +158,7 @@ public sealed class RecordClip
         finally
         {
             InProgress = false;
+            activeAct = null;
         }
     }
 

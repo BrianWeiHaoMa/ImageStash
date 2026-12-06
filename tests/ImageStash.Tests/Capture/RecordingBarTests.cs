@@ -108,6 +108,29 @@ public sealed class RecordingBarTests
         Assert.AreEqual(new PixelRect(0, 214, 1280, 44), RecordingBar.Place(new PixelRect(0, 100, 200, 100), WorkingArea, new PixelSize(1400, 44), Gap), "the bar's place cut to the working area's width; the words give way inside it");
     }
 
+    [TestMethod]
+    public void ThinSelectionsInsideTopOrBottomTaskbarBandsStayWhollyInsideTheWorkingArea()
+    {
+        var bar = new PixelSize(360, 44);
+        var topTaskbar = new PixelRect(0, 48, 1920, 1032);
+        var insideTopTaskbar = new PixelRect(100, 0, 400, 20);
+        var placedTop = RecordingBar.Place(insideTopTaskbar, topTaskbar, bar, Gap);
+        Assert.IsTrue(topTaskbar.Contains(placedTop), $"top taskbar: placed {placedTop} must lie wholly inside {topTaskbar} (G15, E1)");
+        Assert.AreEqual(topTaskbar.Y, placedTop.Y);
+
+        var bottomTaskbar = new PixelRect(0, 0, 1920, 1032);
+        var insideBottomTaskbar = new PixelRect(100, 1060, 400, 20);
+        var placedBottom = RecordingBar.Place(insideBottomTaskbar, bottomTaskbar, bar, Gap);
+        Assert.IsTrue(bottomTaskbar.Contains(placedBottom), $"bottom taskbar: placed {placedBottom} must lie wholly inside {bottomTaskbar} (G15, E1)");
+        Assert.IsLessThanOrEqualTo(bottomTaskbar.Bottom, placedBottom.Bottom);
+
+        // A thin region just below the bottom working-area edge where `above` still fits wholly inside workingArea.
+        var justBelowWorkingArea = new PixelRect(100, 1040, 400, 20);
+        var placedAbove = RecordingBar.Place(justBelowWorkingArea, bottomTaskbar, bar, Gap);
+        Assert.IsTrue(bottomTaskbar.Contains(placedAbove), $"above bottom taskbar: placed {placedAbove} must lie wholly inside {bottomTaskbar}");
+        Assert.AreEqual(justBelowWorkingArea.Y - Gap - bar.Height, placedAbove.Y);
+    }
+
     /// <summary>
     /// Record becomes Stop in the same place: the one button offering Record while the region waits offers Stop once it
     /// records, at the bar's right end, and every part of the bar holds the same looks in both states (the readings at

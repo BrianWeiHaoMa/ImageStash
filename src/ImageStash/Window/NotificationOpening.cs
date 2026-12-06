@@ -46,8 +46,8 @@ public sealed class NotificationOpening
 
         if (asked.NotificationInFront)
         {
-            // Read now, while the notification is in front and the window it came from is the one before it (G8).
-            pasteTarget.FromNotificationClick(targets);
+            // Read at click time (or now for direct callers), while the notification was in front (G8).
+            pasteTarget.FromNotificationClick(targets, asked.TargetBefore);
         }
 
         // On both paths: the card's display is kept with the card, never read from what still shows (G16).

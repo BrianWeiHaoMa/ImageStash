@@ -400,6 +400,40 @@ public sealed class ScreenshotTests
         Assert.AreEqual(0L, taking.Uses(), "a capture's copy is no use (G10)");
     }
 
+    [TestMethod]
+    [DataRow(false, false, DisplayName = "Still-saving refusal stays visible")]
+    [DataRow(false, true, DisplayName = "Still-saving refusal dismissed before first save fails")]
+    [DataRow(true, false, DisplayName = "Transfer-wait refusal during save stays visible")]
+    [DataRow(true, true, DisplayName = "Transfer-wait refusal during save dismissed before first save fails")]
+    public async Task ARejectedSecondScreenshotPressDuringSaveNeverSuppressesTheFirstSavesFailure(bool transferWait, bool dismissRefusal)
+    {
+        using var taking = await Taking();
+        Task first;
+        using (taking.Stash.HoldStore())
+        {
+            first = taking.Screenshot.Take();
+            await Handing.Eventually(() => taking.Capture.InProgress && !taking.Capture.Selecting);
+            if (transferWait)
+            {
+                taking.Listing.WholeStashActAsked = "the stash is being moved";
+            }
+
+            await taking.Screenshot.Take();
+            var refusal = taking.Notifications.Shown.Single();
+            StringAssert.Contains(refusal.Text, transferWait ? "the stash is being moved" : "the last screenshot is still being saved");
+            if (dismissRefusal)
+            {
+                taking.Notifications.Close(refusal);
+            }
+
+            await first;
+        }
+
+        Assert.IsTrue(
+            taking.Notifications.Shown.Any(notice => notice.Text.StartsWith("Couldn't add to the stash:", StringComparison.Ordinal)),
+            $"First screenshot's save failure must still show after a rejected second press (G16, G35). Shown: {string.Join(" | ", taking.Notifications.Shown.Select(n => n.Text))}");
+    }
+
     private static async Task<ListedStash> Taking()
     {
         var taking = await ListedStash.Open(SetClock.Ahead);

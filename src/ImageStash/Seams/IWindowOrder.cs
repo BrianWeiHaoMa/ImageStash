@@ -18,4 +18,11 @@ public interface IWindowOrder
     /// taskbar, topmost, or the window itself or one it owns, when it is left where it is. Called on the UI thread.
     /// </summary>
     void PutBack(Avalonia.Controls.Window window, nint inFront);
+
+    /// <summary>
+    /// Runs <paramref name="show"/> while keeping <paramref name="window"/> from taking activation or keyboard focus,
+    /// for a showing the platform would otherwise activate (such as restoring a maximised pinned window behind another
+    /// app, G3). Called on the UI thread.
+    /// </summary>
+    void WithoutActivating(Avalonia.Controls.Window window, Action show) => show();
 }
