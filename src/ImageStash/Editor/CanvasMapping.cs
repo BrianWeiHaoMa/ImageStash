@@ -1,6 +1,7 @@
 using System.Drawing;
 using ImageStash.Layers;
 using ImageStash.Media;
+using Matrix = Avalonia.Matrix;
 using Point = Avalonia.Point;
 using Rect = Avalonia.Rect;
 using Size = Avalonia.Size;
@@ -55,4 +56,47 @@ public sealed record CanvasMapping(Rect Box, PixelSize Output, PixelSize Composi
 
     /// <summary>A distance on the canvas, in its units, as a distance on the original's grid along its wider scale.</summary>
     public float ToOriginal(double units) => (float)(units * Math.Max(Composition.Width / Box.Width, Composition.Height / Box.Height));
+
+    /// <summary>
+    /// The four corners and top-edge midpoint of <paramref name="bounds"/> rotated clockwise by <paramref name="degrees"/>
+    /// on the original's grid and then mapped to canvas coordinates through per-axis scaling, matching <see cref="LayerComposer"/>
+    /// even under non-uniform Shrink (G21).
+    /// </summary>
+    public (Point TopLeft, Point TopRight, Point BottomRight, Point BottomLeft, Point TopMiddle, Point Centre) ToCanvasRotated(RectangleF bounds, double degrees)
+    {
+        var (cx, cy) = (bounds.X + bounds.Width / 2.0, bounds.Y + bounds.Height / 2.0);
+        var (sin, cos) = Math.SinCos(degrees * Math.PI / 180);
+        Point Map(double ox, double oy)
+        {
+            double dx = ox - cx, dy = oy - cy;
+            return ToCanvas((float)(cx + dx * cos - dy * sin), (float)(cy + dx * sin + dy * cos));
+        }
+
+        return (
+            Map(bounds.Left, bounds.Top),
+            Map(bounds.Right, bounds.Top),
+            Map(bounds.Right, bounds.Bottom),
+            Map(bounds.Left, bounds.Bottom),
+            Map(cx, bounds.Top),
+            ToCanvas((float)cx, (float)cy));
+    }
+
+    /// <summary>
+    /// The affine transform for a <c>TextBox</c> laid out at horizontal scale (<see cref="Box"/>.Width / <see cref="Composition"/>.Width)
+    /// and placed at <see cref="ToCanvas(RectangleF)"/>'s origin: rotates in original space first, then applies per-axis
+    /// Shrink scaling so its corners and caret match <see cref="LayerComposer"/> (G21).
+    /// </summary>
+    public Matrix TextFieldMatrix(RectangleF bounds, double degrees)
+    {
+        var place = ToCanvas(bounds);
+        var scaleX = Box.Width / Composition.Width;
+        var scaleY = Box.Height / Composition.Height;
+        var boxWidth = bounds.Width * scaleX;
+        var boxHeight = bounds.Height * scaleX;
+        var centre = ToCanvas(bounds.X + bounds.Width / 2f, bounds.Y + bounds.Height / 2f);
+        return Matrix.CreateTranslation(-boxWidth / 2, -boxHeight / 2)
+            * Matrix.CreateRotation(degrees * Math.PI / 180)
+            * Matrix.CreateScale(1, scaleY / scaleX)
+            * Matrix.CreateTranslation(centre.X - place.X, centre.Y - place.Y);
+    }
 }

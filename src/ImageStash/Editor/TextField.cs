@@ -213,11 +213,11 @@ internal sealed class TextField : Canvas, IOpenLayerText
             _ => (1, "", false, false),
         };
         var place = mapping.ToCanvas(bounds);
-        var scale = place.Width / bounds.Width;
+        var scale = mapping.Box.Width / mapping.Composition.Width;
         SetLeft(box, place.X);
         SetTop(box, place.Y);
-        box.Width = place.Width;
-        box.Height = place.Height;
+        box.Width = bounds.Width * scale;
+        box.Height = bounds.Height * scale;
         box.FontSize = Math.Max(1, fontSize * scale);
         box.LineHeight = box.FontSize * 1.2;
         FontFace.Of(family).ApplyTo(box);
@@ -225,6 +225,6 @@ internal sealed class TextField : Canvas, IOpenLayerText
         box.TextAlignment = centred ? TextAlignment.Center : TextAlignment.Left;
         // A caption's text starts below the band's padding, as Media draws it.
         box.Padding = layer is CaptionBarLayer ? new Thickness(0, fontSize * 0.4 * scale, 0, 0) : default;
-        box.RenderTransform = new RotateTransform(LayerGeometry.Rotation(layer), place.Width / 2, place.Height / 2);
+        box.RenderTransform = new MatrixTransform(mapping.TextFieldMatrix(bounds, LayerGeometry.Rotation(layer)));
     }
 }

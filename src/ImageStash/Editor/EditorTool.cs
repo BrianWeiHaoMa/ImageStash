@@ -74,9 +74,10 @@ public abstract class EditorTool
             return own;
         }
 
-        var (layers, selected) = Session.SnapshotForPress();
+        var (layers, selected, _) = Session.SnapshotForPress();
         var original = Session.OriginalSize;
-        var handle = selected is { } index ? LayerGeometry.HandleAt(layers, index, point, tolerance, original, handleRoom) : null;
+        var frame = Session.FrameIndex;
+        var handle = selected is { } index ? LayerGeometry.HandleAt(layers, index, point, tolerance, original, handleRoom, frame) : null;
         if (handle == Handle.Rotate)
         {
             return new PressTake(PressKind.Rotate, EditorPointer.Turn, selected, handle);
@@ -87,13 +88,13 @@ public abstract class EditorTool
             return new PressTake(PressKind.Resize, EditorPointers.ForHandle(layers.Layers[selected.Value], corner), selected, corner);
         }
 
-        if (selected is { } at && LayerGeometry.Hits(layers, at, point, tolerance, original))
+        if (selected is { } at && LayerGeometry.Hits(layers, at, point, tolerance, original, frame))
         {
             var pointer = LayerGeometry.Movable(layers.Layers[at]) ? EditorPointer.Move : EditorPointer.Cross;
             return new PressTake(PressKind.Move, pointer, at);
         }
 
-        if (LayerGeometry.TopmostAt(layers, point, tolerance, original) is { } under && MovesWhenPressed(layers.Layers[under]))
+        if (LayerGeometry.TopmostAt(layers, point, tolerance, original, frame) is { } under && MovesWhenPressed(layers.Layers[under]))
         {
             return new PressTake(PressKind.Move, EditorPointer.Move, under, SelectFirst: true);
         }
@@ -124,8 +125,20 @@ public abstract class EditorTool
             PressKind.Rotate => new Gesture(point, Session.Now, Grip.Rotate, take.Handle),
             PressKind.Resize => new Gesture(point, Session.Now, Grip.Resize, take.Handle),
             PressKind.Move => new Gesture(point, Session.Now, Grip.Move, null),
-            _ => new Gesture(point, Session.Now, Grip.Draw, null) { Visited = { LayerGeometry.PixelUnder(point, LayerGeometry.Picture(Session.Layers, Session.OriginalSize)) } },
+            _ => StartDrawGesture(point),
         };
+    }
+
+    private Gesture StartDrawGesture(PointF point)
+    {
+        var draw = new Gesture(point, Session.Now, Grip.Draw, null);
+        var picture = LayerGeometry.Picture(Session.Layers, Session.OriginalSize);
+        if (DragClipping.Inside(point, picture))
+        {
+            draw.Visited.Add(LayerGeometry.PixelUnder(point, picture));
+        }
+
+        return draw;
     }
 
     internal void Drag(PointF point)
@@ -164,16 +177,17 @@ public abstract class EditorTool
                 Session.Show(drag.Own!(dx, dy, point), before.Selected);
                 break;
             default:
-                // Thinned to the distinct pixels the pointer passed over, one after another.
-                var pixel = LayerGeometry.PixelUnder(point, LayerGeometry.Picture(before.Layers, original));
-                if (drag.Visited[^1] != pixel)
-                {
-                    drag.Visited.Add(pixel);
-                }
+                // Clip each move segment to the drawable picture so outside moves never stamp border lines.
+                DragClipping.AppendClipped(drag.Visited, drag.LastPoint, point, LayerGeometry.Picture(before.Layers, original));
+                drag.LastPoint = point;
 
                 if (Drawn(drag.Start, point, drag.Visited) is { } drawn)
                 {
                     Session.Show(new LayerList([.. before.Layers.Layers, drawn]), before.Layers.Layers.Count);
+                }
+                else if (!Session.Layers.Equals(before.Layers) || Session.Selected != before.Selected)
+                {
+                    Session.Show(before.Layers, before.Selected);
                 }
 
                 break;
@@ -199,7 +213,7 @@ public abstract class EditorTool
 
             Session.Commit(done.Before, Session.Layers, Session.Selected);
         }
-        else if (done.Grip is not (Grip.Rotate or Grip.Own) && LayerGeometry.TopmostAt(Session.Layers, point, Session.HitTolerance, Session.OriginalSize) is { } index)
+        else if (done.Grip is not (Grip.Rotate or Grip.Own) && LayerGeometry.TopmostAt(Session.Layers, point, Session.HitTolerance, Session.OriginalSize, Session.FrameIndex) is { } index)
         {
             // A click on the round handle is the handle's, so its double-click resets the turn whatever lies beneath (G21).
             Session.Select(index);
@@ -456,6 +470,8 @@ public abstract class EditorTool
     private sealed class Gesture(PointF start, Snapshot before, Grip grip, Handle? handle)
     {
         public PointF Start { get; } = start;
+
+        public PointF LastPoint { get; set; } = start;
 
         public Snapshot Before { get; } = before;
 

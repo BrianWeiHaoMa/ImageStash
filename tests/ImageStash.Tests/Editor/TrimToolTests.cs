@@ -155,8 +155,7 @@ public sealed class TrimToolTests
 
         session.Trim().PressHandle(RangeEnd.Last);
         session.Trim().ReleaseHandle();
-        session.Tool = session.Draw();
-        session.Click(2, 2);
+        session.Select(1);
         Assert.AreEqual(1, session.Selected);
         Assert.AreEqual(new FrameRange(2, 2), session.SelectedRange, "a range beyond the frames drawn on the last");
         session.PressRangeEnd(RangeEnd.First);
@@ -239,6 +238,8 @@ public sealed class TrimToolTests
         Assert.AreEqual(new FrameRange(0, 1), session.Trim().Kept);
         Assert.AreEqual(new FrameRange(2, 2), ((TextLayer)session.Layers.Layers[0]).Range, "beyond the handles, still as written");
 
+        session.Seek(2);
+        await Until(() => session.FrameIndex == 2, "frame 2 never shows");
         session.Tool = session.Text();
         session.Click(1, 1);
         Assert.AreEqual(0, session.Selected);

@@ -140,11 +140,11 @@ public sealed partial class CropToolTests
         session.DragThrough((-10, -5), (20.5f, 70));
         Assert.AreEqual(new PixelRect(0, 0, 21, 48), session.Layers.Crop!.Rect, "inside the original");
         session.DragThrough((-10, -10), (-5, -3));
-        Assert.AreEqual(new PixelRect(0, 0, 1, 1), session.Layers.Crop!.Rect, "a drag wholly off the picture keeps one pixel of it");
+        Assert.AreEqual(new PixelRect(0, 0, 21, 48), session.Layers.Crop!.Rect, "a drag wholly off the picture changes nothing");
         session.DragThrough((70, 60), (-5, -5));
         Assert.IsTrue(session.Layers.IsEmpty, "a frame round the whole original is no crop");
         session.Undo();
-        Assert.AreEqual(new PixelRect(0, 0, 1, 1), session.Layers.Crop!.Rect, "each drag one step");
+        Assert.AreEqual(new PixelRect(0, 0, 21, 48), session.Layers.Crop!.Rect, "each drag one step");
     }
 
     [TestMethod]

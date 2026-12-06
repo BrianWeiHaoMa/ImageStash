@@ -80,15 +80,19 @@ public sealed class DrawTool : EditorTool
 
     public override bool Owns(Layer layer) => layer is DrawMarkLayer;
 
-    private protected override Layer Drawn(PointF from, PointF to, IReadOnlyList<PixelPoint> visited)
+    private protected override Layer? Drawn(PointF from, PointF to, IReadOnlyList<PixelPoint> visited)
     {
         var (picture, mark, color, thickness) = (LayerGeometry.Picture(Session.Layers, Session.OriginalSize), MarkShown, ColorShown, ThicknessShown);
         return mark switch
         {
-            MarkKind.Box => new DrawMarkLayer(mark, [], LayerGeometry.Covering(from, to, picture), color, thickness, null),
-            MarkKind.Arrow => new DrawMarkLayer(mark, [LayerGeometry.PixelUnder(from, picture), LayerGeometry.PixelUnder(to, picture)], null, color, thickness, null),
+            MarkKind.Box => DragClipping.Intersects(from, to, picture)
+                ? new DrawMarkLayer(mark, [], LayerGeometry.Covering(from, to, picture), color, thickness, null)
+                : null,
+            MarkKind.Arrow => DragClipping.ClipSegment(from, to, picture) is not null
+                ? new DrawMarkLayer(mark, [LayerGeometry.PixelUnder(from, picture), LayerGeometry.PixelUnder(to, picture)], null, color, thickness, null)
+                : null,
             // A stroke needs two points; one that stayed on one pixel is a dot there.
-            _ => new DrawMarkLayer(mark, visited.Count > 1 ? visited : [visited[0], visited[0]], null, color, thickness, null),
+            _ => visited.Count == 0 ? null : new DrawMarkLayer(mark, visited.Count > 1 ? visited : [visited[0], visited[0]], null, color, thickness, null),
         };
     }
 }

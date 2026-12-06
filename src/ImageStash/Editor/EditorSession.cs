@@ -237,7 +237,9 @@ public sealed partial class EditorSession : IDisposable
 
     internal float DragThreshold => hitTolerance * DragThresholdOfTolerance;
 
-    internal Snapshot Now => new(Layers, Selected);
+    internal Snapshot Now => new(Layers, Selected, Crop?.Square ?? false);
+
+    private CropTool? Crop => Tools.OfType<CropTool>().FirstOrDefault();
 
     /// <summary>Whether the layers may change now: the session is open and no Save runs.</summary>
     internal bool Accepts => !closed && Busy is null;
@@ -358,34 +360,53 @@ public sealed partial class EditorSession : IDisposable
         if (Accepts)
         {
             EndTyping();
-            Change(LayerList.Empty, null);
+            tool.Abandon();
+            var before = Now;
+            Crop?.RestoreSquare(false);
+            Commit(before, LayerList.Empty, null);
         }
     }
 
     /// <summary>
-    /// The color of the picture as shown under <paramref name="point"/> of the original, for the eyedropper (G21): the
-    /// shown list (<see cref="ShownLayers"/>) composed by Media's one routine, before Shrink and without handles or the
-    /// crop's frame (R4); null off the picture.
+    /// The color of the picture as shown under <paramref name="point"/> of the original, for the eyedropper (G21, G24):
+    /// the shown list (<see cref="ShownLayers"/>) composed by Media's one routine, Shrink included and without handles or
+    /// the crop's frame (R4); null off the picture.
     /// </summary>
-    public Rgba? SampleColor(PixelPoint point)
+    public Rgba? SampleColor(PixelPoint point) => SampleColorAt(new PointF(point.X + 0.5f, point.Y + 0.5f));
+
+    /// <summary>
+    /// The color of the picture as shown under fractional <paramref name="point"/> of the original, preserving sub-pixel
+    /// precision when mapping to Shrink's output pixels (G21, G24); null off the picture.
+    /// </summary>
+    public Rgba? SampleColorAt(PointF point)
     {
         var shown = ShownLayers;
-        var unshrunk = shown.Shrink == Shrink.Full ? shown : new LayerList(shown.Layers.Where(layer => layer is not ShrinkLayer));
         // A caption's band above the shown part is the picture too (G21: it extends the picture's height).
         var showing = Showing;
-        if (LayerComposer.Placement(showing.Frame.Width, showing.Frame.Height, unshrunk) is not { } placement
+        if (LayerComposer.Placement(showing.Frame.Width, showing.Frame.Height, shown) is not { } placement
             || point.X < placement.Shown.X || point.X >= placement.Shown.X + placement.Shown.Width
             || point.Y < (long)placement.Shown.Y - placement.Top || point.Y >= placement.Shown.Y + placement.Shown.Height)
         {
             return null;
         }
 
+        var output = LayerComposer.OutputSize(showing.Frame.Width, showing.Frame.Height, shown);
+        if (output.Width < 1 || output.Height < 1)
+        {
+            return null;
+        }
+
+        var wholeWidth = (double)placement.Shown.Width;
+        var wholeHeight = (double)placement.Shown.Height + placement.Top;
+        var outX = Math.Clamp((int)Math.Floor((point.X - placement.Shown.X) * output.Width / wholeWidth), 0, output.Width - 1);
+        var outY = Math.Clamp((int)Math.Floor((point.Y - placement.Shown.Y + placement.Top) * output.Height / wholeHeight), 0, output.Height - 1);
+
         using var pixel = new SKBitmap(new SKImageInfo(1, 1, SKColorType.Bgra8888, SKAlphaType.Premul));
         using (var canvas = new SKCanvas(pixel))
         {
             canvas.Clear(SKColors.Transparent);
-            canvas.Translate(placement.Shown.X - point.X, placement.Shown.Y - point.Y - placement.Top);
-            if (!LayerComposer.Compose(canvas, showing.Frame, unshrunk, showing.Index, Subject).Succeeded)
+            canvas.Translate(-outX, -outY);
+            if (!LayerComposer.Compose(canvas, showing.Frame, shown, showing.Index, Subject).Succeeded)
             {
                 return null;
             }
@@ -498,9 +519,15 @@ public sealed partial class EditorSession : IDisposable
         }
 
         to.Push(Now);
+        var previousCrop = Layers.Crop;
         var back = from.Pop();
         Layers = back.Layers;
         Selected = back.Selected;
+        if (!Equals(previousCrop, back.Layers.Crop))
+        {
+            Crop?.RestoreSquare(back.CropSquare);
+        }
+
         if (SelectedLayer is { } layer)
         {
             tool = OwnerOf(layer);
@@ -512,5 +539,5 @@ public sealed partial class EditorSession : IDisposable
     }
 }
 
-/// <summary>The live layers with their selection: what one step of undo or redo puts back (G25).</summary>
-internal readonly record struct Snapshot(LayerList Layers, int? Selected);
+/// <summary>The live layers with their selection and Crop 1:1 mode: what one step of undo or redo puts back (G22, G25).</summary>
+internal readonly record struct Snapshot(LayerList Layers, int? Selected, bool CropSquare = false);

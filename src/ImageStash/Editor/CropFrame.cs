@@ -94,11 +94,18 @@ public static class CropFrame
 
     /// <summary>
     /// The frame a drag from <paramref name="from"/> to <paramref name="to"/> draws: the whole pixels it covers, kept inside
-    /// the original; with 1:1 on, the square of its shorter side from the corner the drag started at.
+    /// the original; with 1:1 on, the square of its shorter side from the corner the drag started at. Null when the drag
+    /// does not intersect the original.
     /// </summary>
-    internal static PixelRect Drawn(PointF from, PointF to, PixelSize original, bool square)
+    internal static PixelRect? TryDrawn(PointF from, PointF to, PixelSize original, bool square)
     {
-        var covered = LayerGeometry.Covering(from, to, new PixelRect(0, 0, original.Width, original.Height));
+        var whole = new PixelRect(0, 0, original.Width, original.Height);
+        if (!DragClipping.Intersects(from, to, whole))
+        {
+            return null;
+        }
+
+        var covered = LayerGeometry.Covering(from, to, whole);
         if (!square)
         {
             return covered;

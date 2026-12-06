@@ -42,13 +42,20 @@ public sealed class CropTool : EditorTool
     /// </summary>
     public void ChooseSquare(bool on)
     {
+        if (!Session.Accepts)
+        {
+            return;
+        }
+
+        Abandon();
+        var before = Session.Now;
         Square = on;
         var frame = Frame;
         var side = Math.Min(frame.Width, frame.Height);
         var squared = new PixelRect(frame.X + (frame.Width - side) / 2, frame.Y + (frame.Height - side) / 2, side, side);
-        if (on && Session.Accepts && squared != frame)
+        if (on && squared != frame)
         {
-            Session.Change(Cropped(Session.Layers, squared), null);
+            Session.Commit(before, Cropped(Session.Layers, squared), null);
         }
         else
         {
@@ -56,16 +63,26 @@ public sealed class CropTool : EditorTool
         }
     }
 
+    /// <summary>Restores the 1:1 state from undo/redo or revert without pushing a new step.</summary>
+    internal void RestoreSquare(bool on) => Square = on;
+
     /// <summary>Whether there is a crop for <see cref="Reset"/> to give back (G22).</summary>
     public bool CanReset => Session.Layers.Crop is not null;
 
     /// <summary>Gives the whole picture back, with 1:1 off, as one step.</summary>
     public void Reset()
     {
-        Square = false;
-        if (Session.Accepts && CanReset)
+        if (!Session.Accepts)
         {
-            Session.Change(Cropped(Session.Layers, Whole), null);
+            return;
+        }
+
+        Abandon();
+        var before = Session.Now;
+        Square = false;
+        if (CanReset)
+        {
+            Session.Commit(before, Cropped(Session.Layers, Whole), null);
         }
         else
         {
@@ -106,7 +123,9 @@ public sealed class CropTool : EditorTool
 
         return take.MovesCrop
             ? (dx, dy, _) => Cropped(before, LayerGeometry.Shifted(frame, dx, dy, original))
-            : (_, _, to) => MathF.Sqrt((to.X - point.X) * (to.X - point.X) + (to.Y - point.Y) * (to.Y - point.Y)) <= threshold ? before : Cropped(before, CropFrame.Drawn(point, to, original, square));
+            : (_, _, to) => MathF.Sqrt((to.X - point.X) * (to.X - point.X) + (to.Y - point.Y) * (to.Y - point.Y)) <= threshold
+                ? before
+                : CropFrame.TryDrawn(point, to, original, square) is { } drawn ? Cropped(before, drawn) : before;
     }
 
     /// <summary>

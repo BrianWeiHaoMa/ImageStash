@@ -65,7 +65,7 @@ public sealed class Filmstrip : Control
     private readonly Action<Failure> failed;
     private readonly List<Bitmap> cells = [];
     private EditorSession? session;
-    private EditorSession? named;
+    private bool failureNamed;
 
     /// <summary>The frame a press on the cells, or the drag it began, asked for last; null while no press is on them.</summary>
     private int? sought;
@@ -108,6 +108,11 @@ public sealed class Filmstrip : Control
         {
             session.Changed -= OnChanged;
             session.FrameChanged -= OnChanged;
+        }
+
+        if (!ReferenceEquals(session, next))
+        {
+            failureNamed = false;
         }
 
         session = next;
@@ -471,9 +476,9 @@ public sealed class Filmstrip : Control
                 if (!built.Succeeded)
                 {
                     cellAllocationFailed = true;
-                    if (!ReferenceEquals(named, shown))
+                    if (!failureNamed)
                     {
-                        named = shown;
+                        failureNamed = true;
                         failed(built.Failure);
                     }
 
@@ -484,9 +489,9 @@ public sealed class Filmstrip : Control
             }
         }
 
-        if (shown.FramesFailure is { } failure && !ReferenceEquals(named, shown))
+        if (shown.FramesFailure is { } failure && !failureNamed)
         {
-            named = shown;
+            failureNamed = true;
             failed(failure);
         }
 

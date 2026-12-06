@@ -55,13 +55,19 @@ public static class LayerGeometry
     /// <summary>A text layer's rotation in degrees clockwise about its box's centre; 0 for every other kind, which never turns.</summary>
     public static double Rotation(Layer layer) => layer is TextLayer text ? text.Rotation : 0;
 
+    /// <summary>Whether <paramref name="layer"/> is visible on <paramref name="frameIndex"/> (always true when no frame index is given).</summary>
+    internal static bool ShownOn(Layer layer, int? frameIndex) =>
+        frameIndex is not { } frame || !EditorSession.Ranged(layer, out var range) || LayerComposer.Admits(range, frame);
+
     /// <summary>
     /// Whether a press at <paramref name="point"/> is on the layer at <paramref name="index"/>: within
     /// <paramref name="tolerance"/> of a hide's rectangle, of a mark's ink or of a text layer's box as it is turned, each
     /// only over the shown picture, which Media clips them to, so a press beside a cropped picture is on none of what it
     /// cut away (G23: the mark under the click) and a caption's band above it stays the caption's; or of a caption bar's band.
+    /// When <paramref name="frameIndex"/> is given, a ranged layer off that frame never hits (G22, G23).
     /// </summary>
-    public static bool Hits(LayerList layers, int index, PointF point, float tolerance, PixelSize original) => layers.Layers[index] switch
+    public static bool Hits(LayerList layers, int index, PointF point, float tolerance, PixelSize original, int? frameIndex = null) =>
+        ShownOn(layers.Layers[index], frameIndex) && layers.Layers[index] switch
     {
         HideLayer or DrawMarkLayer or TextLayer when Shown(layers, original) is not { } shown || !Within(Of(shown), point) => false,
         // A hide, mark or text the crop cut away whole draws nothing, so a press near it, within the tolerance, is not on it.
@@ -80,11 +86,11 @@ public static class LayerGeometry
     public static bool Resizes(Layer layer) => layer is HideLayer or TextLayer or CaptionBarLayer or DrawMarkLayer { Kind: MarkKind.Box or MarkKind.Arrow };
 
     /// <summary>The index of the topmost selectable layer a press at <paramref name="point"/> is on, the latest in the list first; null when none.</summary>
-    public static int? TopmostAt(LayerList layers, PointF point, float tolerance, PixelSize original)
+    public static int? TopmostAt(LayerList layers, PointF point, float tolerance, PixelSize original, int? frameIndex = null)
     {
         for (var i = layers.Layers.Count - 1; i >= 0; i--)
         {
-            if (Hits(layers, i, point, tolerance, original))
+            if (Hits(layers, i, point, tolerance, original, frameIndex))
             {
                 return i;
             }
@@ -118,8 +124,8 @@ public static class LayerGeometry
     /// handle is only taken nearer than the box's centre, so a layer smaller than the tolerance still moves from its
     /// middle while its corners resize it (G21, G23).
     /// </summary>
-    public static Handle? HandleAt(LayerList layers, int index, PointF point, float tolerance, PixelSize original, RectangleF? room = null) =>
-        Nearest(Handles(layers, index, original, room), point, tolerance, Middle(layers, index, original, point));
+    public static Handle? HandleAt(LayerList layers, int index, PointF point, float tolerance, PixelSize original, RectangleF? room = null, int? frameIndex = null) =>
+        ShownOn(layers.Layers[index], frameIndex) ? Nearest(Handles(layers, index, original, room), point, tolerance, Middle(layers, index, original, point)) : null;
 
     /// <summary>Of <paramref name="handles"/> placed on <paramref name="rect"/>, the one <see cref="HandleAt"/>'s rule takes for <paramref name="point"/>; or null.</summary>
     internal static T? HandleOn<T>(IReadOnlyList<(T Handle, PointF At)> handles, PixelRect rect, PointF point, float tolerance) where T : struct =>

@@ -670,9 +670,11 @@ public sealed class EditorOverlay : Border
             case EditorKeyAction.StepBack when open.Animated:
                 open.Step(-1);
                 break;
-            // With another tool current the key is the focused control's.
             case EditorKeyAction.TrimStartHere or EditorKeyAction.TrimEndHere when open.Tool is TrimTool trim:
                 trim.EndAtPlayhead(action == EditorKeyAction.TrimStartHere ? RangeEnd.First : RangeEnd.Last);
+                break;
+            case EditorKeyAction.TrimStartHere or EditorKeyAction.TrimEndHere when open.SelectedRange is not null:
+                open.SetRangeEndAtPlayhead(action == EditorKeyAction.TrimStartHere ? RangeEnd.First : RangeEnd.Last);
                 break;
             default:
                 return;

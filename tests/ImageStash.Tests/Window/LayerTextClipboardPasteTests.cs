@@ -292,6 +292,26 @@ public sealed class LayerTextClipboardPasteTests
         Assert.IsTrue(session.Typing);
     }
 
+    [TestMethod]
+    public async Task PastingUnicodeLineAndParagraphSeparatorsNormalizesThemToNewlines()
+    {
+        var inserted = LayerTextPaste.Insert("", 0, 0, "one\u2028two\u2029three", meme: false);
+        Assert.IsNotNull(inserted);
+        Assert.AreEqual("one\ntwo\nthree", inserted.Value.Text);
+        Assert.AreEqual(13, inserted.Value.Caret);
+
+        using var listed = await ListedStash.Open();
+        var (session, _) = await TextInEdit(listed, TextKind.Label, "");
+        listed.Clipboard.Reading = Words("line1\u2028line2\u2029line3");
+
+        await PressCtrlV(listed);
+        session.EndTyping();
+
+        var layer = (TextLayer)session.Layers.Layers.Single();
+        Assert.AreEqual("line1\nline2\nline3", layer.Text, "U+2028 and U+2029 normalize to \\n at paste ingress (G13, G21)");
+        Assert.AreEqual(3, LayerComposer.TextLines(layer), "TextLettering lays out the same three lines as TextBox");
+    }
+
     /// <summary>The editor opened from the preview on a real picture, a layer of <paramref name="kind"/> added with <paramref name="typed"/> typed, its text in edit and the caret in it at its end.</summary>
     private static async Task<(EditorSession Session, TestLayerText Field)> TextInEdit(ListedStash listed, TextKind kind, string typed)
     {

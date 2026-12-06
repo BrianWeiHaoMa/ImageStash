@@ -272,7 +272,8 @@ public static class LayerComposer
         }
     }
 
-    private static bool Admits(FrameRange? range, int frameIndex) => range?.Admits(frameIndex) ?? true;
+    /// <summary>Whether a layer with <paramref name="range"/> draws and hits on <paramref name="frameIndex"/> (G22, G23).</summary>
+    public static bool Admits(FrameRange? range, int frameIndex) => range?.Admits(frameIndex) ?? true;
 
     /// <summary>The crop's part of the original (the whole original without one), or null when nothing of it is left.</summary>
     private static PixelRect? Picture(int width, int height, LayerList layers)

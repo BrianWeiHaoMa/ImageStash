@@ -55,7 +55,8 @@ public sealed class EditorCanvas : Control
     private readonly Action<Failure> failed;
     private readonly CanvasCursor cursor = new();
     private EditorSession? session;
-    private EditorSession? named;
+    private long showingGeneration;
+    private bool failureNamed;
     private Action<Rgba>? picking;
     private bool pressing;
     private CanvasMapping? pressedOn;
@@ -100,6 +101,12 @@ public sealed class EditorCanvas : Control
         {
             session.Changed -= Redraw;
             session.FrameChanged -= Redraw;
+        }
+
+        if (!ReferenceEquals(session, next))
+        {
+            showingGeneration++;
+            failureNamed = false;
         }
 
         session = next;
@@ -185,10 +192,16 @@ public sealed class EditorCanvas : Control
     /// with its index and the list, all immutable and kept alive by the operation itself, so a render the compositor runs
     /// after the session has ended or changed still draws the picture as it was (S10); null while there is nothing to show.
     /// </summary>
-    public ICustomDrawOperation? DrawOperation() =>
-        session is { } shown && Mapping() is { } mapping
-            ? new ComposeOperation(new Rect(Bounds.Size), mapping, shown.Showing, shown.ShownLayers, shown.Subject, Report(shown), shown.Compare ? null : Drawn(shown, ++drawsMade))
-            : null;
+    public ICustomDrawOperation? DrawOperation()
+    {
+        if (session is not { } shown || Mapping() is not { } mapping)
+        {
+            return null;
+        }
+
+        var generation = showingGeneration;
+        return new ComposeOperation(new Rect(Bounds.Size), mapping, shown.Showing, shown.ShownLayers, shown.Subject, Report(generation), shown.Compare ? null : Drawn(generation, ++drawsMade));
+    }
 
     public override void Render(DrawingContext context)
     {
@@ -210,7 +223,7 @@ public sealed class EditorCanvas : Control
         {
             DrawCropFrame(context, mapping, crop.Frame, crop.Handles, original);
         }
-        else if (!shown.Compare && shown.Selected is { } selected)
+        else if (!shown.Compare && shown.Selected is { } selected && LayerGeometry.ShownOn(shown.Layers.Layers[selected], shown.FrameIndex))
         {
             DrawSelection(context, mapping, shown.Layers, selected, original);
         }
@@ -240,7 +253,7 @@ public sealed class EditorCanvas : Control
         {
             picking = null;
             RefreshCursor();
-            if (shown.SampleColor(new LayerPixelPoint((int)MathF.Floor(at.X), (int)MathF.Floor(at.Y))) is { } color)
+            if (shown.SampleColorAt(at) is { } color)
             {
                 picked(color with { A = 0xFF });
             }
@@ -348,6 +361,7 @@ public sealed class EditorCanvas : Control
         var bounds = LayerGeometry.Bounds(layers, index, original);
         var turn = LayerGeometry.Rotation(layers.Layers[index]);
         var outline = bounds is { } box ? mapping.ToCanvas(box) : default;
+        var rotated = bounds is { } b && turn != 0 ? mapping.ToCanvasRotated(b, turn) : default;
         if (layers.Layers[index] is not DrawMarkLayer { Kind: MarkKind.Box or MarkKind.Arrow } && bounds is not null)
         {
             if (turn == 0)
@@ -356,11 +370,11 @@ public sealed class EditorCanvas : Control
             }
             else
             {
-                var centre = outline.Center;
-                using (context.PushTransform(Matrix.CreateTranslation(-centre.X, -centre.Y) * Matrix.CreateRotation(turn * Math.PI / 180) * Matrix.CreateTranslation(centre.X, centre.Y)))
-                {
-                    context.DrawRectangle(null, OutlinePen, outline);
-                }
+                var pen = OutlinePen;
+                context.DrawLine(pen, rotated.TopLeft, rotated.TopRight);
+                context.DrawLine(pen, rotated.TopRight, rotated.BottomRight);
+                context.DrawLine(pen, rotated.BottomRight, rotated.BottomLeft);
+                context.DrawLine(pen, rotated.BottomLeft, rotated.TopLeft);
             }
         }
 
@@ -369,13 +383,12 @@ public sealed class EditorCanvas : Control
             var centre = mapping.ToCanvas(at.X, at.Y);
             if (kind == Handle.Rotate)
             {
-                // The stem runs from the handle towards the box's centre as far as the box's top.
-                var (dx, dy) = (outline.Center.X - centre.X, outline.Center.Y - centre.Y);
-                var reach = Math.Sqrt(dx * dx + dy * dy);
-                if (reach > outline.Height / 2)
+                // The stem runs from the handle towards the box's top-edge midpoint when outside the box.
+                var boxCentre = turn != 0 ? rotated.Centre : outline.Center;
+                var topMid = turn != 0 ? rotated.TopMiddle : new Point(outline.Center.X, outline.Top);
+                if (Point.Distance(centre, boxCentre) > Point.Distance(topMid, boxCentre))
                 {
-                    var stem = (reach - outline.Height / 2) / reach;
-                    context.DrawLine(OutlinePen, centre, new Point(centre.X + dx * stem, centre.Y + dy * stem));
+                    context.DrawLine(OutlinePen, centre, topMid);
                 }
 
                 context.DrawEllipse(Brushes.White, RoundHandlePen, centre, HandleSize * 0.75, HandleSize * 0.75);
@@ -455,9 +468,9 @@ public sealed class EditorCanvas : Control
     /// What a draw tells of the families it lacked: kept on the UI thread while the session is still shown, and only when
     /// no later draw has told already, so a draw the compositor runs late never puts back an older answer.
     /// </summary>
-    private Action<IReadOnlyList<string>> Drawn(EditorSession of, long draw) => families => Dispatcher.UIThread.Post(() =>
+    private Action<IReadOnlyList<string>> Drawn(long generation, long draw) => families => Dispatcher.UIThread.Post(() =>
     {
-        if (ReferenceEquals(session, of) && draw > drawReported)
+        if (generation == showingGeneration && draw > drawReported)
         {
             drawReported = draw;
             SetFallbacks(families);
@@ -474,11 +487,11 @@ public sealed class EditorCanvas : Control
     }
 
     /// <summary>What the compositor's thread tells of a picture it could not draw: named on the UI thread, once for the session.</summary>
-    private Action<Failure> Report(EditorSession of) => failure => Dispatcher.UIThread.Post(() =>
+    private Action<Failure> Report(long generation) => failure => Dispatcher.UIThread.Post(() =>
     {
-        if (!ReferenceEquals(named, of))
+        if (generation == showingGeneration && !failureNamed)
         {
-            named = of;
+            failureNamed = true;
             failed(failure);
         }
     });

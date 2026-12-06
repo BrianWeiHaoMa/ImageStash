@@ -54,7 +54,7 @@ public sealed class HideToolTests
         session.DragThrough((9, 1), (12, 2));
 
         CollectionAssert.AreEqual(
-            new[] { new PixelRect(1, 1, 7, 5), new PixelRect(0, 0, 1, 1), new PixelRect(7, 1, 1, 1) },
+            new[] { new PixelRect(1, 1, 7, 5), new PixelRect(0, 0, 1, 1) },
             session.Layers.Layers.Cast<HideLayer>().Select(hide => hide.Rect).ToArray());
     }
 

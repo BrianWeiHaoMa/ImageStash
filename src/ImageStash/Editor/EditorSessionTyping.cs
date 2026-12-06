@@ -62,7 +62,7 @@ public sealed partial class EditorSession
 
         EndTyping();
         tool.Abandon();
-        if (Selected is { } selected && SelectedLayer is TextLayer turned && LayerGeometry.HandleAt(Layers, selected, point, HitTolerance, OriginalSize, HandleRoom) == Handle.Rotate)
+        if (Selected is { } selected && SelectedLayer is TextLayer turned && LayerGeometry.HandleAt(Layers, selected, point, HitTolerance, OriginalSize, HandleRoom, FrameIndex) == Handle.Rotate)
         {
             if (turned.Rotation != 0)
             {
@@ -72,7 +72,7 @@ public sealed partial class EditorSession
             return;
         }
 
-        if (LayerGeometry.TopmostAt(Layers, point, HitTolerance, OriginalSize) is { } index && Layers.Layers[index] is TextLayer or CaptionBarLayer)
+        if (LayerGeometry.TopmostAt(Layers, point, HitTolerance, OriginalSize, FrameIndex) is { } index && Layers.Layers[index] is TextLayer or CaptionBarLayer)
         {
             Select(index);
             BeginTyping();

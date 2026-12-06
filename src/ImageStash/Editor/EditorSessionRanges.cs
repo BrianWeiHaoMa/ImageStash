@@ -65,10 +65,42 @@ public sealed partial class EditorSession
         }
     }
 
+    /// <summary>
+    /// <c>[</c> or <c>]</c> on a selected ranged layer (G22, G25): moves <paramref name="end"/> of its range to the
+    /// frame the playhead is on, as one step, none when it is there already; at a frame past the other end it changes
+    /// nothing so the ends never cross. A range covering the whole clip is stored as none again.
+    /// </summary>
+    public void SetRangeEndAtPlayhead(RangeEnd end)
+    {
+        if (!Accepts || !Animated)
+        {
+            return;
+        }
+
+        EndTyping();
+        if (Selected is not { } index || !Ranged(Layers.Layers[index], out var existing))
+        {
+            return;
+        }
+
+        var range = existing ?? new FrameRange(0, ClipFrames - 1);
+        var at = FrameIndex;
+        if (end == RangeEnd.First ? at <= range.Last : at >= range.First)
+        {
+            var moved = end == RangeEnd.First ? range with { First = at } : range with { Last = at };
+            var updated = WithRange(Layers.Layers[index], WholeClip(moved) ? null : moved);
+            if (!updated.Equals(Layers.Layers[index]))
+            {
+                Change(new LayerList(Layers.Layers.Select((layer, i) => i == index ? updated : layer)), index);
+            }
+        }
+    }
+
     /// <summary>Whether <paramref name="range"/> covers every frame of the original: no range, and no trim, is needed for it.</summary>
     internal bool WholeClip(FrameRange range) => range.First <= 0 && range.Last >= ClipFrames - 1;
 
-    private static bool Ranged(Layer? layer, out FrameRange? range)
+    /// <summary>One home for which layer kinds carry a frame range (G22): text, hide, and draw marks.</summary>
+    internal static bool Ranged(Layer? layer, out FrameRange? range)
     {
         (var ranged, range) = layer switch
         {

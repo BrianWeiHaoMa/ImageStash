@@ -51,7 +51,7 @@ public static class LayerTextPaste
             {
                 case '\r' when at + 1 < words.Length && words[at + 1] == '\n':
                     break;
-                case '\r' or '\n':
+                case '\r' or '\n' or '\u2028' or '\u2029':
                     typed.Append('\n');
                     break;
                 case '\t':
