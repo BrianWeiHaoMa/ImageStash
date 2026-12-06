@@ -172,6 +172,9 @@ public sealed class Notices
     /// <summary>What notices started on leaving that has not yet answered.</summary>
     private int finishing;
 
+    /// <summary>Notice Undo callbacks currently running after their notice left <see cref="Shown"/>.</summary>
+    private int runningUndo;
+
     /// <summary>The notifications above the tray: each as long as its words need, whether or not the stash window shows (G16).</summary>
     public Notices(TimeProvider clock)
         : this(clock, inWindow: false, new SameActionStacks())
@@ -211,11 +214,20 @@ public sealed class Notices
     /// </summary>
     public event Action? FinishAnswered;
 
+    /// <summary>
+    /// Raised once a notice's Undo callback has answered, on the thread it answered on, for a wait to read
+    /// <see cref="RunningUndo"/> again.
+    /// </summary>
+    public event Action? UndoAnswered;
+
     /// <summary>The notices showing, oldest first.</summary>
     public IReadOnlyList<Notice> Shown => shown;
 
     /// <summary>Whether something a notice started on leaving, by its time or its ×, has not yet answered.</summary>
     public bool Finishing => Volatile.Read(ref finishing) > 0;
+
+    /// <summary>Whether a notice's Undo callback is still running after its notice left <see cref="Shown"/>.</summary>
+    public bool RunningUndo => Volatile.Read(ref runningUndo) > 0;
 
     /// <param name="left">
     /// Started once, without waiting for it, when the notice's time ends, though it stays, or it is closed by
@@ -411,13 +423,23 @@ public sealed class Notices
             return;
         }
 
-        shown.Remove(notice);
-        notice.LeaveSpent = true;
-        Changed?.Invoke();
-        var outcome = await notice.UndoAction!();
-        if (!outcome.Succeeded)
+        // Counted before removing the notice so Moving never sees a gap between OffersUndo and RunningUndo.
+        Interlocked.Increment(ref runningUndo);
+        try
         {
-            Raise(outcome.Failure);
+            shown.Remove(notice);
+            notice.LeaveSpent = true;
+            Changed?.Invoke();
+            var outcome = await notice.UndoAction!();
+            if (!outcome.Succeeded)
+            {
+                Raise(outcome.Failure);
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref runningUndo);
+            UndoAnswered?.Invoke();
         }
     }
 

@@ -114,14 +114,18 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
     private readonly SemaphoreSlim oneBatchAtATime = new(1, 1);
     private readonly PictureImport pictures = new(heldFileRetry, failure => notices.Raise(failure));
     private PendingQueryKeys? scopeKeys;
+    private int undoing;
 
     internal void FollowScopeChoices(PendingQueryKeys keys) => scopeKeys = keys;
 
-    /// <summary>Raised whenever <see cref="Busy"/> changes.</summary>
+    /// <summary>Raised whenever <see cref="Busy"/> or <see cref="Undoing"/> changes.</summary>
     public event Action? Changed;
 
     /// <summary>The running batch's busy state in words ("Adding 3 of 20 to your stash…"), or null while none runs.</summary>
     public string? Busy { get; private set; }
+
+    /// <summary>Whether an import notice's Undo is running, kept separate from <see cref="Busy"/> so QuitGuard warns only while adding files (G3, State: Move).</summary>
+    public bool Undoing => Volatile.Read(ref undoing) > 0;
 
     /// <summary>
     /// Raised before the window shows a batch's result (the search cleared, All with the new items first and selected), at
@@ -169,7 +173,7 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
             return Task.FromResult<IReadOnlyList<ImportedFile>>([]);
         }
 
-        return Run(contents.Items, contents, litTags, began, ArrivalKind.Drop);
+        return Run(contents.Items, contents, litTags, began, ArrivalKind.Drop, subject, listing.Store, listing.Replacements);
     }
 
     /// <summary>
@@ -211,14 +215,15 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
 
         var began = ImportBegan.In(listing);
         var chosen = paths.Select(path => new DroppedItem(Path.GetFileName(path), path, null, IsFolder: false)).ToList();
+        var subject = Describe(chosen);
         // The import begins once files are chosen: a Move asked while the picker was up refuses it (State: Move).
-        if (Refusal(Describe(chosen)) is { } refusedNow)
+        if (Refusal(subject) is { } refusedNow)
         {
             notices.Raise(refusedNow);
             return [];
         }
 
-        return await Run(chosen, null, litTags, began, ArrivalKind.ImportFiles);
+        return await Run(chosen, null, litTags, began, ArrivalKind.ImportFiles, subject, listing.Store, listing.Replacements);
     }
 
     /// <summary>
@@ -226,7 +231,8 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
     /// running, each item added, or already in the stash, getting <paramref name="litTags"/>, the tags lit when the user
     /// pasted, its end judged from <paramref name="began"/>, read then too.
     /// </summary>
-    public Task<IReadOnlyList<ImportedFile>> Paste(IReadOnlyList<DroppedItem> files, IReadOnlyList<string> litTags, ImportBegan began) => Run(files, null, litTags, began, ArrivalKind.WindowPasteFiles);
+    public Task<IReadOnlyList<ImportedFile>> Paste(IReadOnlyList<DroppedItem> files, IReadOnlyList<string> litTags, ImportBegan began, StashStore? issuedStore = null, int? issuedReplacements = null) =>
+        Run(files, null, litTags, began, ArrivalKind.WindowPasteFiles, Describe(files), issuedStore ?? listing.Store, issuedReplacements ?? listing.Replacements);
 
     /// <summary>
     /// The picture a paste found on the clipboard, saved after any batch already running as one still PNG item, even
@@ -236,8 +242,8 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
     /// <paramref name="began"/>, read at the paste, and offers the new item's name for renaming where focus would move to
     /// the grid (G13, G17).
     /// </summary>
-    public Task<IReadOnlyList<ImportedFile>> Paste(PastedPicture picture, IReadOnlyList<string> litTags, ImportBegan began) =>
-        Batch(async store => [await pictures.Save(store, picture, litTags, ArrivalKind.WindowPasteImage)], StillOnly, began, offerPastedName: true);
+    public Task<IReadOnlyList<ImportedFile>> Paste(PastedPicture picture, IReadOnlyList<string> litTags, ImportBegan began, StashStore? issuedStore = null, int? issuedReplacements = null) =>
+        Batch(async store => [await pictures.Save(store, picture, litTags, ArrivalKind.WindowPasteImage)], StillOnly, began, "the clipboard", issuedStore ?? listing.Store, issuedReplacements ?? listing.Replacements, offerPastedName: true);
 
     /// <summary>
     /// The refusal of an import while the stash cannot take one: it is still opening, or did not open, or a Move is asked
@@ -355,29 +361,21 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
 
     /// <param name="litTags">The tags lit at the user's act, read then, which every item added or already in the stash gets.</param>
     /// <param name="began">Read at the user's act, which the batch's end is judged from.</param>
-    private Task<IReadOnlyList<ImportedFile>> Run(IReadOnlyList<DroppedItem> items, IDisposable? held, IReadOnlyList<string> litTags, ImportBegan began, ArrivalKind arrival)
+    private Task<IReadOnlyList<ImportedFile>> Run(IReadOnlyList<DroppedItem> items, IDisposable? held, IReadOnlyList<string> litTags, ImportBegan began, ArrivalKind arrival, string subject, StashStore? issuedStore, int? issuedReplacements)
     {
         var listedInRecent = RecentArrival.ListedUntilUsed(arrival, items);
         return Batch(async store =>
         {
-            try
+            var (files, unlisted) = await Task.Run(() => Expand(items));
+            List<ImportedFile> results = [.. unlisted];
+            for (var i = 0; i < files.Count; i++)
             {
-                var (files, unlisted) = await Task.Run(() => Expand(items));
-                List<ImportedFile> results = [.. unlisted];
-                for (var i = 0; i < files.Count; i++)
-                {
-                    SetBusy($"Adding {i + 1} of {files.Count} to your stash…");
-                    results.Add(await One(store, files[i], litTags, listedInRecent));
-                }
+                SetBusy($"Adding {i + 1} of {files.Count} to your stash…");
+                results.Add(await One(store, files[i], litTags, listedInRecent));
+            }
 
-                return results;
-            }
-            finally
-            {
-                // Every stream has been read: the source may let go of what it handed over.
-                held?.Dispose();
-            }
-        }, also: null, began);
+            return results;
+        }, also: null, began, subject, issuedStore, issuedReplacements, held);
     }
 
     /// <summary>
@@ -388,14 +386,37 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
     /// <paramref name="also"/> when given, with an Undo, offered when the batch put an item in the stash or gave a tag to
     /// one already there, that takes back both, and Show when the window was kept (G12, R9).
     /// </summary>
-    private async Task<IReadOnlyList<ImportedFile>> Batch(Func<StashStore, Task<List<ImportedFile>>> steps, string? also, ImportBegan began, bool offerPastedName = false)
+    private async Task<IReadOnlyList<ImportedFile>> Batch(Func<StashStore, Task<List<ImportedFile>>> steps, string? also, ImportBegan began, string subject, StashStore? issuedStore, int? issuedReplacements, IDisposable? held = null, bool offerPastedName = false)
     {
+        var expectedReplacements = issuedReplacements ?? listing.Replacements;
         await oneBatchAtATime.WaitAsync();
         try
         {
-            var store = listing.Store!;
+            if (expectedReplacements != listing.Replacements)
+            {
+                notices.Raise(Failure.Refusal(Action, subject, Listing.ReplacedSinceReason));
+                return [];
+            }
+
+            if (Refusal(subject) is { } refused)
+            {
+                notices.Raise(refused);
+                return [];
+            }
+
+            if (listing.Store is not { } store || (issuedStore is not null && !ReferenceEquals(store, issuedStore)))
+            {
+                notices.Raise(Failure.Refusal(Action, subject, listing.CannotStartReason ?? Listing.ReplacedSinceReason));
+                return [];
+            }
+
             SetBusy("Adding to your stash…");
             var results = await steps(store);
+            if (expectedReplacements != listing.Replacements || !ReferenceEquals(listing.Store, store))
+            {
+                return results;
+            }
+
             var shown = ImportEnd.ItemsShown(results);
             var pastedImage = offerPastedName && results is [{ Result: ImportResultKind.Added, Item: { } added }] ? added : null;
             var batch = results.Where(file => file.PutInStash).Select(file => file.Item!.Id).ToList();
@@ -420,12 +441,14 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
 
             var (heading, details) = NoticeWords(results);
             var text = also is null ? details : $"{details} {also}".TrimStart();
-            notices.Raise(text, undoes ? "Undo" : null, undoes ? () => Undo(store, batch, given) : null, namesAProblem: results.Any(file => file.NamesAProblem), heading: heading,
+            notices.Raise(text, undoes ? "Undo" : null, undoes ? () => Undo(store, replacements, batch, given) : null, namesAProblem: results.Any(file => file.NamesAProblem), heading: heading,
                 button: show);
             return results;
         }
         finally
         {
+            // Every stream has been read (or the queued batch was refused/dropped): let go of what the source handed over.
+            held?.Dispose();
             SetBusy(null);
             oneBatchAtATime.Release();
         }
@@ -516,17 +539,45 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
     /// added leaves through Store, its files to the Recycle Bin (G12, G29); the listing then shows what the store holds,
     /// a tag no item carries any more gone from the chips (G17).
     /// </summary>
-    private async Task<Outcome> Undo(StashStore store, IReadOnlyList<long> batch, IReadOnlyList<(long Item, IReadOnlyList<string> Tags)> given)
+    private async Task<Outcome> Undo(StashStore store, int replacements, IReadOnlyList<long> batch, IReadOnlyList<(long Item, IReadOnlyList<string> Tags)> given)
     {
-        var removed = await store.UndoImport(batch, given);
-        await listing.Refresh();
-        var refused = removed.Where(outcome => !outcome.Succeeded).Select(outcome => outcome.Failure!).ToList();
-        foreach (var failure in refused.Skip(1))
+        Interlocked.Increment(ref undoing);
+        Changed?.Invoke();
+        try
         {
-            notices.Raise(failure);
-        }
+            await oneBatchAtATime.WaitAsync();
+            try
+            {
+                if (replacements != listing.Replacements || !ReferenceEquals(listing.Store, store))
+                {
+                    return Outcome.Done;
+                }
 
-        return refused.Count == 0 ? Outcome.Done : refused[0];
+                var removed = await store.UndoImport(batch, given);
+                if (replacements != listing.Replacements || !ReferenceEquals(listing.Store, store))
+                {
+                    return Outcome.Done;
+                }
+
+                await listing.Refresh();
+                var refused = removed.Where(outcome => !outcome.Succeeded).Select(outcome => outcome.Failure!).ToList();
+                foreach (var failure in refused.Skip(1))
+                {
+                    notices.Raise(failure);
+                }
+
+                return refused.Count == 0 ? Outcome.Done : refused[0];
+            }
+            finally
+            {
+                oneBatchAtATime.Release();
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref undoing);
+            Changed?.Invoke();
+        }
     }
 
     private void SetBusy(string? busy)

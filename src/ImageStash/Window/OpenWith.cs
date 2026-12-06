@@ -71,18 +71,22 @@ public sealed class OpenWith : IDisposable
         this.clock = clock;
         this.onUiThread = onUiThread;
         replaced = new AdoptionNotifications(listing, notifications, editing, OwnRefresh);
+        replaced.Changed += () => Changed?.Invoke();
         editing.Changed += EditingChanged;
         listing.Changed += ListingChanged;
     }
 
-    /// <summary>A session is being begun, a copy classified or a rewrite adopted, which a Move waits for (State: Move).</summary>
+    /// <summary>Raised when an adoption notification's Undo or expiry changes <see cref="Running"/>.</summary>
+    public event Action? Changed;
+
+    /// <summary>A session is being begun, a copy classified, a rewrite adopted, or an adoption notification's Undo/expiry running, which a Move waits for (State: Move).</summary>
     public bool Running
     {
         get
         {
             lock (gate)
             {
-                return beginnings > 0 || sessions.Values.Any(session => session.Running);
+                return beginnings > 0 || replaced.Running || sessions.Values.Any(session => session.Running);
             }
         }
     }

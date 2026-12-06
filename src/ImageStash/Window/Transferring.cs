@@ -278,17 +278,21 @@ public sealed class Transferring
         var begun = false;
         try
         {
-            // Replace never runs under counts the offer does not show (G36: "says how many items it holds"): checked at the
-            // press, and again once nothing else can start, since an Undo or a capture waited for may change the stash.
-            if (await Recounted(store, offer) is { } turnedAway)
+            // Refuse an archive that is no longer a valid export before waiting (so hidden Undo notices are not expired
+            // for an invalid archive, G16, G36), then wait for in-flight Undos/changes before the decisive recount.
+            var inspected = await Task.Run(() => StashImport.Inspect(offer.Path, heldFileRetry));
+            if (!inspected.Succeeded)
             {
-                return turnedAway;
+                Offer = null;
+                return Named(inspected.Failure);
             }
 
             Offer = null;
             void Waiting(string words) => SetBusy($"Waiting for {words} before importing {subject}…");
             await moving.WaitUntilNothingIsInTheWay(Waiting);
-            // Before the copy begins, so a handoff meanwhile still runs (G36); the wait again for one begun meanwhile.
+            // Replace never runs under counts the offer does not show (G36: "says how many items it holds"): checked once
+            // in-flight Undos and changes have settled and before the copy begins so a handoff meanwhile still runs; the
+            // wait again for one begun meanwhile.
             if (await Recounted(store, offer) is { } changedMeanwhile)
             {
                 return changedMeanwhile;

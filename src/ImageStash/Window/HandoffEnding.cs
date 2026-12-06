@@ -62,15 +62,15 @@ public sealed partial class Handoff
     /// left up waits for its next hide; a flyout the person summoned meanwhile is theirs as it is (G1). The hide itself
     /// took any clean start an earlier use left pending, so a paste whose write then failed still ends that use (G1, G10).
     /// </summary>
-    private async Task Recorded(IReadOnlyList<StashItem> items, bool hidden, int shownBefore, PasteHide hide)
+    private async Task Recorded(IReadOnlyList<StashItem> items, bool hidden, int shownBefore, PasteHide hide, StashStore store, int replacements)
     {
-        if (!hidden)
+        if (!hidden && replacements == listing.Replacements && ReferenceEquals(listing.Store, store))
         {
             CleanStartAtNextHide();
         }
 
-        await Record(items);
-        if (hidden && hide.TimesShown() == shownBefore)
+        await Record(items, store, replacements);
+        if (hidden && hide.TimesShown() == shownBefore && replacements == listing.Replacements && ReferenceEquals(listing.Store, store))
         {
             await StartClean();
         }

@@ -89,7 +89,8 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
             }
 
             SetBusy($"Copying {Subject(items)} to the clipboard…");
-            using var confirmed = await listing.Store!.Confirm(items, Action);
+            var store = listing.Store!;
+            using var confirmed = await store.Confirm(items, Action);
             var written = await Write(owner, items, confirmed);
             if (!written.Succeeded)
             {
@@ -99,8 +100,12 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
 
             copied = written.Value!;
             // Armed as the copy completes, before its record's awaits, so the first hide after it, however soon, takes it (G1).
-            CleanStartAtNextHide();
-            await Record(items);
+            if (replacements == listing.Replacements && ReferenceEquals(listing.Store, store))
+            {
+                CleanStartAtNextHide();
+            }
+
+            await Record(items, store, replacements);
         }
         finally
         {
@@ -123,8 +128,13 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
         await oneWriteAtATime.WaitAsync();
         try
         {
+            if (listing.Store is not { } store)
+            {
+                return Failure.Refusal(Action, Subject([item]), listing.NotOpenReason!);
+            }
+
             SetBusy($"Copying {Subject([item])} to the clipboard…");
-            using var confirmed = await listing.Store!.Confirm([item], Action);
+            using var confirmed = await store.Confirm([item], Action);
             return await Write(owner, [item], confirmed);
         }
         finally
@@ -289,13 +299,15 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
             return Outcome.Done;
         }
 
-        if (Refusal(items, DragAction) is { } refused)
+        var replacements = listing.Replacements;
+        if (Refusal(items, DragAction, replacements) is { } refused)
         {
             return Named(refused);
         }
 
+        var store = listing.Store!;
         // Taken at once, without the store's thread: the drag starts while the button is still down.
-        var held = listing.Store!.HoldWhileDragged(items, DragAction);
+        var held = store.HoldWhileDragged(items, DragAction);
         if (!held.Succeeded)
         {
             notices.Raise(held.Failure);
@@ -309,32 +321,40 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
         dragging(true);
         try
         {
-            // Windows runs the window's own drop targets inside the drag: a drop on a chip is an act of its own (G16).
-            using var notTheDrags = UserAct.Within(null);
-            dropped = await drag(items.Select(item => item.FilePath).ToList());
+            try
+            {
+                // Windows runs the window's own drop targets inside the drag: a drop on a chip is an act of its own (G16).
+                using var notTheDrags = UserAct.Within(null);
+                dropped = await drag(items.Select(item => item.FilePath).ToList());
+            }
+            finally
+            {
+                // Clear ownDrag before dragEnded/hide.Hide so Summon.FlyoutHides hides the flyout on G2, while keeping
+                // drags incremented through Recorded so Moving waits for RecordUses and StartClean (G10, G30, G36).
+                dragging(false);
+                held.Value!.Dispose();
+            }
+
+            dragEnded();
+            if (!dropped.Succeeded)
+            {
+                notices.Raise(dropped.Failure);
+                return dropped.Failure;
+            }
+
+            if (dropped.Value)
+            {
+                var shownBefore = hide.TimesShown();
+                await Recorded(items, hide.Hide(), shownBefore, hide, store, replacements);
+            }
+
+            return Outcome.Done;
         }
         finally
         {
-            dragging(false);
-            held.Value!.Dispose();
             Interlocked.Decrement(ref drags);
             Changed?.Invoke();
         }
-
-        dragEnded();
-        if (!dropped.Succeeded)
-        {
-            notices.Raise(dropped.Failure);
-            return dropped.Failure;
-        }
-
-        if (dropped.Value)
-        {
-            var shownBefore = hide.TimesShown();
-            await Recorded(items, hide.Hide(), shownBefore, hide);
-        }
-
-        return Outcome.Done;
     }
 
     /// <summary>
@@ -425,7 +445,7 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
     private Failure? Refusal(IReadOnlyList<StashItem> items, string action, int? replacements = null) =>
         replacements is { } at && at != listing.Replacements ? Failure.Refusal(action, Subject(items), Listing.ReplacedSinceReason)
         : listing.Store is null ? Failure.Refusal(action, Subject(items), listing.NotOpenReason!)
-        : listing.WholeStashActBegun ? Failure.Refusal(action, Subject(items), listing.WholeStashActAsked!)
+        : listing.WholeStashActBegun ? Failure.Refusal(action, Subject(items), listing.WholeStashActAsked ?? listing.CannotStartReason!)
         : null;
 
     /// <summary>
@@ -433,9 +453,19 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
     /// that cannot be recorded is named, and the copy or drag-out stays done: the clipboard keeps what was written, and
     /// the drop has landed (G10, G35). An item that left the stash meanwhile is named, and the others' uses still show (G4).
     /// </summary>
-    private async Task Record(IReadOnlyList<StashItem> items)
+    private async Task Record(IReadOnlyList<StashItem> items, StashStore store, int replacements)
     {
-        var recorded = await listing.Store!.RecordUses(items, clock.GetUtcNow());
+        if (replacements != listing.Replacements || !ReferenceEquals(listing.Store, store))
+        {
+            return;
+        }
+
+        var recorded = await store.RecordUses(items, clock.GetUtcNow());
+        if (replacements != listing.Replacements || !ReferenceEquals(listing.Store, store))
+        {
+            return;
+        }
+
         if (!recorded.Succeeded)
         {
             notices.Raise(recorded.Failure);

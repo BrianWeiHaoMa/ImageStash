@@ -163,9 +163,15 @@ public sealed partial class Handoff
             // Serialize against same-item CaptureNotification.Undo and Renaming off StoreThread so ActivateAndPaste
             // never pastes a deleted or moved file path (G8, G10, G16).
             using var activePaste = await BeginActivePaste(items);
+            if (Refusal(items, Action, replacements) is { } refusedAfterWait)
+            {
+                return Named(refusedAfterWait);
+            }
+
+            var store = listing.Store!;
             SetBusy($"Copying {Subject(items)} to the clipboard…");
             // Held through the keystroke: the target reads the files once it pastes.
-            using var confirmed = await listing.Store!.Confirm(items, Action);
+            using var confirmed = await store.Confirm(items, Action);
             var current = Confirmed(items, confirmed);
             if (!current.Succeeded)
             {
@@ -184,8 +190,12 @@ public sealed partial class Handoff
                 }
 
                 fallback.Raise(kept, target.AppName, stoodOn);
-                CleanStartAtNextHide();
-                await Record(items);
+                if (replacements == listing.Replacements && ReferenceEquals(listing.Store, store))
+                {
+                    CleanStartAtNextHide();
+                }
+
+                await Record(items, store, replacements);
                 return NotPasted(kept, target);
             }
 
@@ -207,7 +217,7 @@ public sealed partial class Handoff
             if (await Kept(hide) is { } since)
             {
                 fallback.Raise(since, target.AppName, stoodOn);
-                await Recorded(items, hidden, shownBefore, hide);
+                await Recorded(items, hidden, shownBefore, hide, store, replacements);
                 return NotPasted(since, target);
             }
 
@@ -219,7 +229,7 @@ public sealed partial class Handoff
             if (!reachable.Succeeded)
             {
                 fallback.Raise(reachable.Failure!.Reason, target.AppName, stoodOn);
-                await Recorded(items, hidden, shownBefore, hide);
+                await Recorded(items, hidden, shownBefore, hide, store, replacements);
                 return reachable;
             }
 
@@ -230,7 +240,7 @@ public sealed partial class Handoff
                 fallback.Raise(pasted.Failure!.Reason, target.AppName, stoodOn);
             }
 
-            await Recorded(items, hidden, shownBefore, hide);
+            await Recorded(items, hidden, shownBefore, hide, store, replacements);
             return pasted;
         }
         finally

@@ -102,7 +102,7 @@ public sealed class Moving
     public void WaitForWindow(ClipboardPaste paste, Import import, Handoff copies, Deletion deletion, Renaming renaming, Organising organising, Editing editing, ItemMenu itemMenu, Notices windowNotices)
     {
         WaitFor(() => paste.Busy is null ? null : "the paste", heard => paste.Changed += heard);
-        WaitFor(() => import.Busy is null ? null : "the import", heard => import.Changed += heard);
+        WaitFor(() => import.Busy is not null ? "the import" : import.Undoing ? "the Undo of a notice" : null, heard => import.Changed += heard);
         WaitFor(() => copies.Busy is not null ? "the copy" : copies.Dragging ? "the drag" : null, heard => copies.Changed += heard);
         WaitFor(() => deletion.Busy is null ? null : "the delete", heard => deletion.Changed += heard);
         WaitFor(() => renaming.Busy is null ? null : "the rename", heard => renaming.Changed += heard);
@@ -113,11 +113,14 @@ public sealed class Moving
             () =>
             {
                 windowNotices.EndUndosWhileHidden();
-                return UndoStanding(windowNotices, "notice") ?? (windowNotices.Finishing ? "a notice's change to finish" : null);
+                return UndoStanding(windowNotices, "notice")
+                    ?? (windowNotices.RunningUndo ? "the Undo of a notice" : null)
+                    ?? (windowNotices.Finishing ? "a notice's change to finish" : null);
             },
             heard =>
             {
                 windowNotices.Changed += heard;
+                windowNotices.UndoAnswered += heard;
                 windowNotices.FinishAnswered += heard;
             });
     }
@@ -135,8 +138,17 @@ public sealed class Moving
         WaitFor(() => captured.Renaming.Busy is null ? null : "the rename", heard => captured.Renaming.Changed += heard);
         // A card's Undo leaves its card at the click; its removal and the clipboard's emptying are one change until they answer.
         WaitFor(() => captured.Undoing ? "the Undo of a notification" : null, heard => captured.Changed += heard);
-        WaitFor(() => openWith.Running ? "Open with…" : null);
-        WaitFor(() => UndoStanding(notifications.All, "notification"), heard => notifications.Changed += heard);
+        WaitFor(() => openWith.Running ? "Open with…" : null, heard => openWith.Changed += heard);
+        WaitFor(
+            () => UndoStanding(notifications.All, "notification")
+                ?? (notifications.RunningUndo ? "the Undo of a notification" : null)
+                ?? (notifications.Finishing ? "a notification's change to finish" : null),
+            heard =>
+            {
+                notifications.Changed += heard;
+                notifications.UndoAnswered += heard;
+                notifications.FinishAnswered += heard;
+            });
     }
 
     /// <summary>

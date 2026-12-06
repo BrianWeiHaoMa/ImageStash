@@ -41,6 +41,8 @@ public sealed class ClipboardPaste(Listing listing, Notices notices, Import impo
 
         // Taken at the act, as Ctrl+O takes the tags before its dialog: a batch queued behind another keeps them, and its end
         // asks whether the person moved on since this act (G11, G12, F12).
+        var issuedStore = listing.Store;
+        var issuedReplacements = listing.Replacements;
         var litTags = listing.ImportTags;
         var began = ImportBegan.In(listing);
         var at = clock.GetLocalNow();
@@ -59,11 +61,23 @@ public sealed class ClipboardPaste(Listing listing, Notices notices, Import impo
         }
         else if (read.Value is { Files.Count: > 0 } files)
         {
-            await import.Paste(files.Files, litTags, began);
+            if (RefusalAfterRead("the clipboard", issuedStore, issuedReplacements) is { } refusedNow)
+            {
+                notices.Raise(refusedNow);
+                return;
+            }
+
+            await import.Paste(files.Files, litTags, began, issuedStore, issuedReplacements);
         }
         else if (read.Value is { Png: not null } or { Image: not null })
         {
-            await import.Paste(new PastedPicture(AutoName.Pasted(at), read.Value.Png, read.Value.Image), litTags, began);
+            if (RefusalAfterRead("the clipboard", issuedStore, issuedReplacements) is { } refusedNow)
+            {
+                notices.Raise(refusedNow);
+                return;
+            }
+
+            await import.Paste(new PastedPicture(AutoName.Pasted(at), read.Value.Png, read.Value.Image), litTags, began, issuedStore, issuedReplacements);
         }
         else if (read.Value!.OnlyLink)
         {
@@ -115,6 +129,15 @@ public sealed class ClipboardPaste(Listing listing, Notices notices, Import impo
             SetReading(-1);
         }
     }
+
+    /// <summary>Rechecks refusal and store/replacement identity after <see cref="ReadOnce"/> completes (G13, G30, G36).</summary>
+    private Failure? RefusalAfterRead(string subject, StashStore? issuedStore, int issuedReplacements) =>
+        issuedReplacements != listing.Replacements
+            ? Failure.Refusal(Import.Action, subject, Listing.ReplacedSinceReason)
+            : import.Refusal(subject)
+              ?? (issuedStore is not null && !ReferenceEquals(listing.Store, issuedStore)
+                  ? Failure.Refusal(Import.Action, subject, Listing.ReplacedSinceReason)
+                  : null);
 
     /// <summary>The clipboard's words when it holds words and neither files nor a picture; else null (G13).</summary>
     private static string? WordsAlone(ClipboardReading read) =>

@@ -21,6 +21,8 @@ public sealed class NotificationStacks
         Tray = tray;
         all = [tray];
         tray.Changed += RaiseChanged;
+        tray.FinishAnswered += RaiseFinishAnswered;
+        tray.UndoAnswered += RaiseUndoAnswered;
     }
 
     /// <summary>The notifications above the tray, on the primary display.</summary>
@@ -38,6 +40,18 @@ public sealed class NotificationStacks
     /// <summary>Raised after every change of the notifications showing in any stack, one opened since included.</summary>
     public event Action? Changed;
 
+    /// <summary>Raised once a leaving callback on any stack has answered, for a wait to read <see cref="Finishing"/> again.</summary>
+    public event Action? FinishAnswered;
+
+    /// <summary>Raised once an Undo callback on any stack has answered, for a wait to read <see cref="RunningUndo"/> again.</summary>
+    public event Action? UndoAnswered;
+
+    /// <summary>Whether any stack has a leaving callback still running.</summary>
+    public bool Finishing => all.Any(stack => stack.Finishing);
+
+    /// <summary>Whether any stack has an Undo callback still running.</summary>
+    public bool RunningUndo => all.Any(stack => stack.RunningUndo);
+
     /// <summary>The tray's stack, or, when <paramref name="display"/> is another display, that display's own, found by its bounds.</summary>
     public Notices On(Display? display)
     {
@@ -51,6 +65,8 @@ public sealed class NotificationStacks
             stack = elsewhere[other.Bounds] = Tray.Beside();
             all.Add(stack);
             stack.Changed += RaiseChanged;
+            stack.FinishAnswered += RaiseFinishAnswered;
+            stack.UndoAnswered += RaiseUndoAnswered;
             Opened?.Invoke(stack, other);
         }
 
@@ -58,4 +74,8 @@ public sealed class NotificationStacks
     }
 
     private void RaiseChanged() => Changed?.Invoke();
+
+    private void RaiseFinishAnswered() => FinishAnswered?.Invoke();
+
+    private void RaiseUndoAnswered() => UndoAnswered?.Invoke();
 }

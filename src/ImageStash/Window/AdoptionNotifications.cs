@@ -32,6 +32,7 @@ public sealed class AdoptionNotifications
     private readonly Notices notifications;
     private readonly Editing editing;
     private readonly Func<Task> refresh;
+    private int running;
 
     /// <param name="editing">The window's edits, whose Save of an item ends its adoption's Undo and whose open edit an Undo leaves first.</param>
     /// <param name="refresh">Reads the listing again after an Undo (as after every change of the stash).</param>
@@ -43,6 +44,12 @@ public sealed class AdoptionNotifications
         this.refresh = refresh;
         editing.ItemSaved += Saved;
     }
+
+    /// <summary>Raised whenever <see cref="Running"/> changes.</summary>
+    public event Action? Changed;
+
+    /// <summary>Whether an adoption notification's Undo or expiry callback is currently running.</summary>
+    public bool Running => Volatile.Read(ref running) > 0;
 
     /// <summary>
     /// Says <paramref name="adopted"/> was replaced, with Undo and ×, for the adoption <paramref name="revision"/> names:
@@ -68,11 +75,13 @@ public sealed class AdoptionNotifications
             notifications.Dismiss(earlier);
         }
 
+        var issuedStore = listing.Store;
+        var replacements = listing.Replacements;
         var notice = notifications.Raise(
             $"Replaced {Notices.Describe([adopted])} with the picture another program saved.",
             "Undo",
-            () => Undo(adopted, revision),
-            () => Expire(adopted, revision));
+            () => Undo(adopted, revision, issuedStore, replacements),
+            () => Expire(adopted, revision, issuedStore, replacements));
         lock (gate)
         {
             latest[id] = (notice, revision);
@@ -117,56 +126,127 @@ public sealed class AdoptionNotifications
     /// refuses before committing anything; one that fails after its commit leaves its steps for a later change or the
     /// next start to finish (State: A live failure).
     /// </summary>
-    private async Task<Outcome> Undo(StashItem adopted, long revision)
+    private async Task<Outcome> Undo(StashItem adopted, long revision, StashStore? issuedStore, int replacements)
     {
-        var subject = ItemQueries.Named(adopted.Name, adopted.FileName);
-        if (listing.Store is not { } store)
+        Interlocked.Increment(ref running);
+        Changed?.Invoke();
+        try
         {
-            return Failure.Refusal(ItemAdoptionUndo.Action, subject, listing.NotOpenReason!);
-        }
+            if (replacements != listing.Replacements)
+            {
+                return Outcome.Done;
+            }
 
-        // A Save already made ends the Undo, the open edit left as it is; else the edit goes first, and a Save of the item
-        // it was running ends the Undo as well.
-        if (!SavedSince(adopted.Id, revision))
+            var subject = ItemQueries.Named(adopted.Name, adopted.FileName);
+            if (listing.Store is not { } store)
+            {
+                return Failure.Refusal(ItemAdoptionUndo.Action, subject, listing.NotOpenReason!);
+            }
+
+            if (issuedStore is not null && !ReferenceEquals(store, issuedStore))
+            {
+                return Outcome.Done;
+            }
+
+            // A Save already made ends the Undo, the open edit left as it is; else the edit goes first, and a Save of the item
+            // it was running ends the Undo as well.
+            if (!SavedSince(adopted.Id, revision))
+            {
+                await editing.LeaveEditOf(adopted.Id);
+            }
+
+            if (replacements != listing.Replacements || !ReferenceEquals(listing.Store, store))
+            {
+                return Outcome.Done;
+            }
+
+            if (SavedSince(adopted.Id, revision))
+            {
+                await Expire(adopted, revision, store, replacements);
+                if (replacements == listing.Replacements && ReferenceEquals(listing.Store, store))
+                {
+                    await refresh();
+                }
+
+                return Failure.Refusal(ItemAdoptionUndo.Action, subject, ChangedSince);
+            }
+
+            var undone = await store.UndoAdoption(adopted.Id, revision);
+            if (replacements != listing.Replacements || !ReferenceEquals(listing.Store, store))
+            {
+                return Outcome.Done;
+            }
+
+            if (undone is { Succeeded: true, Value: null })
+            {
+                await Expire(adopted, revision, store, replacements);
+                if (replacements != listing.Replacements || !ReferenceEquals(listing.Store, store))
+                {
+                    return Outcome.Done;
+                }
+
+                var now = await store.Item(adopted.Id);
+                if (replacements == listing.Replacements && ReferenceEquals(listing.Store, store))
+                {
+                    await refresh();
+                }
+
+                return Failure.Refusal(ItemAdoptionUndo.Action, subject, now is { Succeeded: true, Value: null } ? ItemFactChange.NotInStash : ChangedSince);
+            }
+
+            // A refusal carries no item; a failure after the commit carries the item as committed.
+            if (undone is { Succeeded: false, Value: null })
+            {
+                await Expire(adopted, revision, store, replacements);
+            }
+
+            if (replacements == listing.Replacements && ReferenceEquals(listing.Store, store))
+            {
+                await refresh();
+            }
+
+            return undone.Succeeded ? Outcome.Done : undone.Failure;
+        }
+        finally
         {
-            await editing.LeaveEditOf(adopted.Id);
+            Interlocked.Decrement(ref running);
+            Changed?.Invoke();
         }
-
-        if (SavedSince(adopted.Id, revision))
-        {
-            await Expire(adopted, revision);
-            await refresh();
-            return Failure.Refusal(ItemAdoptionUndo.Action, subject, ChangedSince);
-        }
-
-        var undone = await store.UndoAdoption(adopted.Id, revision);
-        if (undone is { Succeeded: true, Value: null })
-        {
-            await Expire(adopted, revision);
-            var now = await store.Item(adopted.Id);
-            await refresh();
-            return Failure.Refusal(ItemAdoptionUndo.Action, subject, now is { Succeeded: true, Value: null } ? ItemFactChange.NotInStash : ChangedSince);
-        }
-
-        // A refusal carries no item; a failure after the commit carries the item as committed.
-        if (undone is { Succeeded: false, Value: null })
-        {
-            await Expire(adopted, revision);
-        }
-
-        await refresh();
-        return undone.Succeeded ? Outcome.Done : undone.Failure;
     }
 
     /// <summary>Gone without Undo: the previous original to the Recycle Bin (G27, G29); a failure named above the tray.</summary>
-    private async Task Expire(StashItem adopted, long revision)
+    private async Task Expire(StashItem adopted, long revision, StashStore? issuedStore, int replacements)
     {
-        var expired = listing.Store is { } store
-            ? await store.ExpireAdoption(adopted.Id, revision)
-            : new Failure(AdoptionUndo.ExpireAction, ItemQueries.Named(adopted.Name, adopted.FileName), listing.NotOpenReason!);
-        if (!expired.Succeeded)
+        Interlocked.Increment(ref running);
+        Changed?.Invoke();
+        try
         {
-            notifications.Raise(expired.Failure);
+            if (replacements != listing.Replacements)
+            {
+                return;
+            }
+
+            if (listing.Store is not { } store)
+            {
+                notifications.Raise(new Failure(AdoptionUndo.ExpireAction, ItemQueries.Named(adopted.Name, adopted.FileName), listing.NotOpenReason!));
+                return;
+            }
+
+            if (issuedStore is not null && !ReferenceEquals(store, issuedStore))
+            {
+                return;
+            }
+
+            var expired = await store.ExpireAdoption(adopted.Id, revision);
+            if (!expired.Succeeded && replacements == listing.Replacements)
+            {
+                notifications.Raise(expired.Failure);
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref running);
+            Changed?.Invoke();
         }
     }
 }
