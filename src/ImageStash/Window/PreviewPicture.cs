@@ -35,10 +35,11 @@ public sealed class PreviewPicture : Control
     private bool couldNotRead;
     private bool covered;
     private int reads;
+    private int suspended;
     private TopLevel? window;
 
-    // The still's latest read off the UI thread, which holds its file open until it completes.
-    private Task stillRead = Task.CompletedTask;
+    // All in-flight still reads off the UI thread, each holding its file open until it completes (G36).
+    private readonly TaskDrain stillReads = new();
 
     /// <summary>What showing the window again does to the play its hiding held: resume it, or start it; null when it holds none.</summary>
     private Action? whenShown;
@@ -70,6 +71,11 @@ public sealed class PreviewPicture : Control
     /// <summary>Shows <paramref name="item"/>'s finished picture; the same picture again changes nothing, so a play goes on, or stays paused, where it is.</summary>
     public void Show(StashItem item)
     {
+        if (suspended > 0)
+        {
+            return;
+        }
+
         var bound = Math.Max(1, Math.Max(item.Facts.Width, item.Facts.Height));
         var request = new ThumbnailRequest(ThumbnailKey.Of(item, ThumbnailSize.Large), item.FilePath, item.Name, bound);
         if (showing?.Key == request.Key)
@@ -107,8 +113,19 @@ public sealed class PreviewPicture : Control
         InvalidateVisual();
     }
 
-    /// <summary>Completes once its play and its still's read have closed their files, after <see cref="Clear"/>.</summary>
-    public Task Idle() => Task.WhenAll(playback.Idle(), stillRead);
+    /// <summary>
+    /// Keeps the picture closed and stops any play or read until the returned handle is disposed, so a caller replacing
+    /// the item's file is never raced by a concurrent <see cref="Show"/> reopening it (G26, G35).
+    /// </summary>
+    internal IDisposable Suspend()
+    {
+        suspended++;
+        Clear();
+        return new Suspension(this);
+    }
+
+    /// <summary>Completes once its play and every active still read have closed their files, after <see cref="Clear"/>.</summary>
+    public Task Idle() => Task.WhenAll(playback.Idle(), stillReads.Idle());
 
     public override void Render(DrawingContext context)
     {
@@ -262,7 +279,7 @@ public sealed class PreviewPicture : Control
 
             return decoded;
         });
-        stillRead = reading;
+        stillReads.Track(reading);
         var decoded = await reading;
         if (read != reads)
         {
@@ -306,4 +323,17 @@ public sealed class PreviewPicture : Control
 
     private static FormattedText Glyph(string glyph, double size, IBrush? brush) =>
         new(glyph, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, IconFace, size, brush);
+
+    private sealed class Suspension(PreviewPicture owner) : IDisposable
+    {
+        private int disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) == 0)
+            {
+                owner.suspended--;
+            }
+        }
+    }
 }

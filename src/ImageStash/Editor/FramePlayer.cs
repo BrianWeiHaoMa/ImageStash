@@ -72,7 +72,7 @@ internal sealed class FramePlayer : IDisposable
     /// <param name="onUiThread">Runs an action on the UI thread, where the frame showing changes.</param>
     /// <param name="changed">Told, on the UI thread, when the frame showing or the play's state has changed.</param>
     /// <param name="failed">Told, on the UI thread, of a frame it could not read.</param>
-    public FramePlayer(MediaDecoder decoder, MediaFrame first, string name, TimeProvider time, Action<Action> onUiThread, Action changed, Action<Failure> failed)
+    public FramePlayer(MediaDecoder decoder, MediaFrame first, string name, TimeProvider time, Action<Action> onUiThread, Action changed, Action<Failure> failed, int initialIndex = 0, int initialPosition = 1)
     {
         this.decoder = decoder;
         this.name = name;
@@ -81,8 +81,9 @@ internal sealed class FramePlayer : IDisposable
         this.changed = changed;
         this.failed = failed;
         origin = time.GetTimestamp();
+        position = initialPosition;
         count = decoder.FrameCount;
-        shown = new ShownFrame(first, 0);
+        shown = new ShownFrame(first, initialIndex);
         left = ShownDuration.Of(first.DurationMs);
     }
 
@@ -296,6 +297,15 @@ internal sealed class FramePlayer : IDisposable
         }
     }
 
+    /// <summary>Completes once any in-flight decode and disposal of the decoder have finished.</summary>
+    public Task Idle()
+    {
+        lock (gate)
+        {
+            return decoding;
+        }
+    }
+
     public void Dispose()
     {
         lock (gate)
@@ -409,10 +419,10 @@ internal sealed class FramePlayer : IDisposable
             return;
         }
 
-        var read = ReadFrame(index, out var failedAt);
+        var read = ReadFrame(index, asked, out var failedAt, out var aborted);
         lock (gate)
         {
-            if (disposed)
+            if (disposed || aborted)
             {
                 return;
             }
@@ -420,17 +430,21 @@ internal sealed class FramePlayer : IDisposable
             if (read.Succeeded)
             {
                 ahead = new ShownFrame(read.Value!, index);
+                if (asked != generation)
+                {
+                    return;
+                }
             }
             else
             {
+                if (asked != generation)
+                {
+                    return;
+                }
+
                 count = Math.Max(1, Math.Min(count, failedAt));
                 playing = false;
                 Forget();
-            }
-
-            if (read.Succeeded && asked != generation)
-            {
-                return;
             }
         }
 
@@ -447,9 +461,25 @@ internal sealed class FramePlayer : IDisposable
         });
     }
 
-    /// <summary>Decodes forward to frame <paramref name="index"/>, from the first again when it lies behind; on a failure, the frame that failed.</summary>
-    private Outcome<MediaFrame> ReadFrame(int index, out int failedAt)
+    private bool IsStale(long asked)
     {
+        lock (gate)
+        {
+            return disposed || asked != generation;
+        }
+    }
+
+    /// <summary>Decodes forward to frame <paramref name="index"/>, from the first again when it lies behind; on a failure, the frame that failed.</summary>
+    private Outcome<MediaFrame?> ReadFrame(int index, long asked, out int failedAt, out bool aborted)
+    {
+        aborted = false;
+        if (IsStale(asked))
+        {
+            aborted = true;
+            failedAt = position;
+            return Outcome<MediaFrame?>.Of(null);
+        }
+
         if (index < position)
         {
             decoder.Rewind();
@@ -458,6 +488,13 @@ internal sealed class FramePlayer : IDisposable
 
         while (position < index)
         {
+            if (IsStale(asked))
+            {
+                aborted = true;
+                failedAt = position;
+                return Outcome<MediaFrame?>.Of(null);
+            }
+
             var skipped = decoder.Skip();
             if (!skipped.Succeeded)
             {
@@ -469,6 +506,13 @@ internal sealed class FramePlayer : IDisposable
             position++;
         }
 
+        if (IsStale(asked))
+        {
+            aborted = true;
+            failedAt = index;
+            return Outcome<MediaFrame?>.Of(null);
+        }
+
         failedAt = index;
         var next = decoder.NextFrame(Math.Max(decoder.Width, decoder.Height));
         if (!next.Succeeded || next.Value is not { } frame)
@@ -478,7 +522,7 @@ internal sealed class FramePlayer : IDisposable
         }
 
         position++;
-        return Outcome<MediaFrame>.Of(frame);
+        return Outcome<MediaFrame?>.Of(frame);
     }
 
     private void Arrive(int index, long asked) => onUiThread(() => Show(index, asked));

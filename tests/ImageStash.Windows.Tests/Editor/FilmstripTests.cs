@@ -120,7 +120,8 @@ public sealed class FilmstripTests
             Assert.IsNotNull(clip.Stop(20_000).Value);
             var items = await shown.OpenStash(path);
             await EditorOverlayTests.Open(shown, items[0]);
-            await ShownWindow.Eventually(() => TrayDesktop.Get(() => editor.Session!.TimelineComplete && editor.Filmstrip.Cells.Count == 1000));
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() => editor.Session!.TimelineComplete && editor.Filmstrip.Cells.Count == ClipTimeline.MaxThumbnails));
+            Assert.AreEqual(1000, TrayDesktop.Get(() => editor.Filmstrip.CellCount));
             TrayDesktop.Run(() => editor.Session!.Seek(0));
             await ShownWindow.Eventually(() => TrayDesktop.Get(() => editor.Session!.FrameIndex == 0 && !editor.Session.Playing));
 

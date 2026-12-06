@@ -80,6 +80,7 @@ public sealed class Editing
 
     /// <summary>When the latest menu change of each item began, counted by <see cref="changesBegun"/>: an open that read meanwhile opens again.</summary>
     private readonly Dictionary<long, int> lastBegun = [];
+    private readonly TaskDrain drain = new();
     private int changesBegun;
     private string? busy;
     private Task<Outcome>? ending;
@@ -282,70 +283,80 @@ public sealed class Editing
         var layersToOpen = startOn is not null && discardedFromOriginalSha256 is { } fromSha && !fromSha.AsSpan().SequenceEqual(edit.OriginalSha256)
             ? LayerFit.ForOriginal(startOn, edit.OriginalFacts.Width, edit.OriginalFacts.Height, edit.OriginalFacts.Animated ? edit.OriginalFacts.FrameCount : 1)
             : startOn;
-        var opened = await EditorSession.Open(store, edit, renderer, colors, heldFileRetry, layersToOpen);
-        if (opening != openings || IsOpen)
+        var openGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        drain.Track(openGate.Task);
+        Outcome<EditorSession> opened;
+        try
         {
-            // Another opening went ahead meanwhile.
-            opened.Value?.Dispose();
+            opened = await EditorSession.Open(store, edit, renderer, colors, heldFileRetry, layersToOpen);
+            if (opening != openings || IsOpen)
+            {
+                // Another opening went ahead meanwhile.
+                Retire(opened.Value);
+                return Outcome.Done;
+            }
+
+            if (!opened.Succeeded)
+            {
+                return opened.Failure;
+            }
+
+            // A menu's change or rename of the item begun while this open read it: opened again once that change has run (G20).
+            if (lastBegun.TryGetValue(item.Id, out var at) && at > begun)
+            {
+                Retire(opened.Value);
+                await ChangesOf(item.Id);
+                return opening == openings ? await OpenSession(store, item, from, startOn, trim, opening, discardedFromOriginalSha256) : Outcome.Done;
+            }
+
+            // Revalidate in the store after decoding on the pool: the item may have been removed or replaced while
+            // MediaDecoder read an already-opened FileShare.Delete handle (G16, G20, G27).
+            var current = await store.ForEdit(item.Id);
+            if (opening != openings || IsOpen)
+            {
+                Retire(opened.Value);
+                return Outcome.Done;
+            }
+
+            if (!current.Succeeded)
+            {
+                Retire(opened.Value);
+                return current.Failure;
+            }
+
+            if (current.Value is not { } now)
+            {
+                Retire(opened.Value);
+                return Outcome.Done;
+            }
+
+            if (lastBegun.TryGetValue(item.Id, out var atAfter) && atAfter > begun)
+            {
+                Retire(opened.Value);
+                await ChangesOf(item.Id);
+                return opening == openings ? await OpenSession(store, now.Item, from, startOn, trim, opening, discardedFromOriginalSha256) : Outcome.Done;
+            }
+
+            if (!now.OriginalSha256.AsSpan().SequenceEqual(edit.OriginalSha256))
+            {
+                Retire(opened.Value);
+                return await OpenSession(store, now.Item, from, startOn, trim, opening, discardedFromOriginalSha256);
+            }
+
+            Session = opened.Value!;
+            Origin = from;
+            busy = null;
+            // Before the editor first shows, so it opens on the tool asked for.
+            SelectTrim(Session, trim);
+            Session.Changed += OnSessionChanged;
+            listing.FocusIfListed(edit.Item.Id);
+            Changed?.Invoke();
             return Outcome.Done;
         }
-
-        if (!opened.Succeeded)
+        finally
         {
-            return opened.Failure;
+            openGate.TrySetResult();
         }
-
-        // A menu's change or rename of the item begun while this open read it: opened again once that change has run (G20).
-        if (lastBegun.TryGetValue(item.Id, out var at) && at > begun)
-        {
-            opened.Value!.Dispose();
-            await ChangesOf(item.Id);
-            return opening == openings ? await OpenSession(store, item, from, startOn, trim, opening, discardedFromOriginalSha256) : Outcome.Done;
-        }
-
-        // Revalidate in the store after decoding on the pool: the item may have been removed or replaced while
-        // MediaDecoder read an already-opened FileShare.Delete handle (G16, G20, G27).
-        var current = await store.ForEdit(item.Id);
-        if (opening != openings || IsOpen)
-        {
-            opened.Value!.Dispose();
-            return Outcome.Done;
-        }
-
-        if (!current.Succeeded)
-        {
-            opened.Value!.Dispose();
-            return current.Failure;
-        }
-
-        if (current.Value is not { } now)
-        {
-            opened.Value!.Dispose();
-            return Outcome.Done;
-        }
-
-        if (lastBegun.TryGetValue(item.Id, out var atAfter) && atAfter > begun)
-        {
-            opened.Value!.Dispose();
-            await ChangesOf(item.Id);
-            return opening == openings ? await OpenSession(store, now.Item, from, startOn, trim, opening, discardedFromOriginalSha256) : Outcome.Done;
-        }
-
-        if (!now.OriginalSha256.AsSpan().SequenceEqual(edit.OriginalSha256))
-        {
-            opened.Value!.Dispose();
-            return await OpenSession(store, now.Item, from, startOn, trim, opening, discardedFromOriginalSha256);
-        }
-
-        Session = opened.Value!;
-        Origin = from;
-        busy = null;
-        // Before the editor first shows, so it opens on the tool asked for.
-        SelectTrim(Session, trim);
-        Session.Changed += OnSessionChanged;
-        listing.FocusIfListed(edit.Item.Id);
-        Changed?.Invoke();
-        return Outcome.Done;
     }
 
     /// <summary>Opens the editor on the one resolved grid item, when the key had a single selection (G20).</summary>
@@ -690,16 +701,43 @@ public sealed class Editing
         }
     }
 
+    /// <summary>
+    /// An import is replacing the stash (G36): supersedes any in-flight open, closes any active session, and awaits all
+    /// active, retiring, and unpublished editor decoders and size estimates until every file handle is closed.
+    /// </summary>
+    public Task LetGo()
+    {
+        openings++;
+        openingOn = null;
+        if (Session is { } open)
+        {
+            Close(open);
+        }
+
+        return drain.Idle();
+    }
+
     private void Close(EditorSession session)
     {
         session.Changed -= OnSessionChanged;
-        session.Dispose();
+        Retire(session);
         if (ReferenceEquals(Session, session))
         {
             Session = null;
             busy = null;
             Changed?.Invoke();
         }
+    }
+
+    private void Retire(EditorSession? session)
+    {
+        if (session is null)
+        {
+            return;
+        }
+
+        session.Dispose();
+        drain.Track(session.Idle());
     }
 
     /// <summary>The session's own changes reach the window only as its busy state.</summary>

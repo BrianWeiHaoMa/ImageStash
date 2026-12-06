@@ -100,11 +100,12 @@ public interface IClipboardAndDrops
     Task<Outcome<ClipboardImage?>> ReadImage(TimeSpan heldClipboardRetry);
 
     /// <summary>
-    /// Drags <paramref name="filePaths"/>, files of one folder, out of <paramref name="owner"/> as a file drop that
-    /// offers a copy and nothing else, so a destination never takes a stash file away (G9, G29). Called on the UI
-    /// thread while the left button of <paramref name="press"/> is still down; it returns once the drag has ended:
-    /// true when a destination took the drop as a copy, false when it was cancelled or nothing took it, or a failure
-    /// naming the file that could not be handed over or why the drag could not run, never an exception (G35).
+    /// Drags <paramref name="filePaths"/> (from one folder or spanning folders such as the stash root and
+    /// <c>originals\</c>) out of <paramref name="owner"/> as a file drop that offers a copy and nothing else, so a
+    /// destination never takes a stash file away (G9, G29). Called on the UI thread while the left button of
+    /// <paramref name="press"/> is still down; it returns once the drag has ended: true when a destination took the
+    /// drop as a copy, false when it was cancelled or nothing took it, or a failure naming the file that could not be
+    /// handed over or why the drag could not run, never an exception (G35).
     /// </summary>
     Task<Outcome<bool>> StartDrag(TopLevel owner, PointerPressedEventArgs press, IReadOnlyList<string> filePaths);
 }

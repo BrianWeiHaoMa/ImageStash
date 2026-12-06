@@ -166,19 +166,55 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
     /// </summary>
     private static Outcome<bool> DragNow(nint window, IReadOnlyList<string> filePaths)
     {
-        var paths = filePaths.Select(Path.GetFullPath).ToList();
-        var folder = Path.GetDirectoryName(paths[0])!;
-        var subject = paths.Count == 1 ? Path.GetFileName(paths[0]) : $"{paths.Count} files";
-        if (paths.FirstOrDefault(path => !string.Equals(Path.GetDirectoryName(path), folder, StringComparison.OrdinalIgnoreCase)) is { } elsewhere)
+        var created = CreateDragDataObject(filePaths);
+        if (!created.Succeeded)
         {
-            return new Failure(DragAction, Path.GetFileName(elsewhere), "it is not in the folder of the other files");
+            return created.Failure;
         }
 
-        var idLists = new List<nint>();
-        nint data = 0;
+        var data = created.Value;
         try
         {
-            foreach (var path in paths.Prepend(folder))
+            var dragged = SHDoDragDrop(window, data, 0, DropEffectCopy, out var effect);
+            if (dragged < 0)
+            {
+                var subject = filePaths.Count == 1 ? Path.GetFileName(Path.GetFullPath(filePaths[0])) : $"{filePaths.Count} files";
+                return new Failure(DragAction, subject, ReasonForResult(dragged));
+            }
+
+            // The effect is set only when the drop was not cancelled, and a destination that took nothing reports none.
+            return Outcome<bool>.Of(dragged == DragDropSDrop && (effect & DropEffectCopy) != 0);
+        }
+        finally
+        {
+            Marshal.Release(data);
+        }
+    }
+
+    /// <summary>
+    /// Builds the shell <c>IDataObject</c> for <paramref name="filePaths"/>: when every path shares one folder, passes
+    /// that folder's PIDL with child IDs to <c>SHCreateDataObject</c>; when paths span folders (such as the stash root
+    /// and <c>originals\</c> after a live Save failure, G9), binds <c>BHID_DataObject</c> via
+    /// <c>SHCreateShellItemArrayFromIDLists</c> so both <c>CF_HDROP</c> and shell formats are synthesized. Caller
+    /// releases the returned COM pointer.
+    /// </summary>
+    internal static Outcome<nint> CreateDragDataObject(IReadOnlyList<string> filePaths)
+    {
+        if (filePaths.Count == 0)
+        {
+            return new Failure(DragAction, "0 files", "no files were given");
+        }
+
+        var paths = filePaths.Select(Path.GetFullPath).ToList();
+        var folder = Path.GetDirectoryName(paths[0]);
+        var subject = paths.Count == 1 ? Path.GetFileName(paths[0]) : $"{paths.Count} files";
+        var sameFolder = folder is not null && paths.All(path => string.Equals(Path.GetDirectoryName(path), folder, StringComparison.OrdinalIgnoreCase));
+
+        var idLists = new List<nint>();
+        try
+        {
+            IEnumerable<string> toParse = sameFolder ? paths.Prepend(folder!) : paths;
+            foreach (var path in toParse)
             {
                 // A file no longer there is refused by the shell by name, rather than dragged as nothing.
                 var parsed = SHParseDisplayName(path, 0, out var idList, 0, out _);
@@ -190,29 +226,45 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
                 idLists.Add(idList);
             }
 
-            var children = idLists.Skip(1).Select(ILFindLastID).ToArray();
-            var created = SHCreateDataObject(idLists[0], (uint)children.Length, children, 0, DataObjectId, out data);
-            if (created < 0)
+            if (sameFolder)
             {
-                return new Failure(DragAction, subject, ReasonForResult(created));
+                var children = idLists.Skip(1).Select(ILFindLastID).ToArray();
+                var created = SHCreateDataObject(idLists[0], (uint)children.Length, children, 0, DataObjectId, out var data);
+                if (created < 0)
+                {
+                    return new Failure(DragAction, subject, ReasonForResult(created));
+                }
+
+                return Outcome<nint>.Of(data);
             }
 
-            var dragged = SHDoDragDrop(window, data, 0, DropEffectCopy, out var effect);
-            if (dragged < 0)
+            // SHCreateDataObject(pidlFolder: 0, fullPidls) omits CF_HDROP (DV_E_FORMATETC on Windows 11);
+            // IShellItemArray.BindToHandler(BHID_DataObject) synthesizes both CF_HDROP and shell formats across folders.
+            var arrayResult = SHCreateShellItemArrayFromIDLists((uint)idLists.Count, idLists.ToArray(), out var itemArray);
+            if (arrayResult < 0)
             {
-                return new Failure(DragAction, subject, ReasonForResult(dragged));
+                return new Failure(DragAction, subject, ReasonForResult(arrayResult));
             }
 
-            // The effect is set only when the drop was not cancelled, and a destination that took nothing reports none.
-            return Outcome<bool>.Of(dragged == DragDropSDrop && (effect & DropEffectCopy) != 0);
+            try
+            {
+                var bhid = BhidDataObject;
+                var iid = DataObjectId;
+                var bound = itemArray.BindToHandler(0, in bhid, in iid, out var data);
+                if (bound < 0)
+                {
+                    return new Failure(DragAction, subject, ReasonForResult(bound));
+                }
+
+                return Outcome<nint>.Of(data);
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(itemArray);
+            }
         }
         finally
         {
-            if (data != 0)
-            {
-                Marshal.Release(data);
-            }
-
             foreach (var idList in idLists)
             {
                 CoTaskMemFree(idList);
@@ -765,6 +817,18 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
 
     [DllImport("shell32.dll", ExactSpelling = true)]
     private static extern nint ILFindLastID(nint idList);
+
+    private static readonly Guid BhidDataObject = new("B8C0BD9F-ED24-455C-83E6-D5390C4FE8C4");
+
+    [ComImport, Guid("B63EA76D-1F85-456F-A19C-48159EFA858B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItemArray
+    {
+        [PreserveSig]
+        int BindToHandler(nint bindContext, in Guid bhid, in Guid interfaceId, out nint result);
+    }
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHCreateShellItemArrayFromIDLists(uint count, nint[] idLists, out IShellItemArray itemArray);
 
     [DllImport("shell32.dll", ExactSpelling = true)]
     private static extern int SHCreateDataObject(nint folder, uint count, nint[] children, nint inner, in Guid interfaceId, out nint dataObject);

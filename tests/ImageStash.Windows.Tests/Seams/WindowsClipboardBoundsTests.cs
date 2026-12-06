@@ -1,4 +1,7 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
 using ImageStash.Media;
 using ImageStash.Windows.Seams;
 using SkiaSharp;
@@ -108,6 +111,71 @@ public sealed class WindowsClipboardBoundsTests
         var stripInfo = new SKImageInfo(WindowsDibColorSpace.StripPixels, 1, SKColorType.RgbaF32, SKAlphaType.Unpremul);
         Assert.IsGreaterThan(0, stripInfo.RowBytes);
     }
+
+    [TestMethod]
+    public void CreateDragDataObjectSupportsFilesSpanningStashRootAndOriginals()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"imagestash-drag-{Guid.NewGuid():N}");
+        var originals = Path.Combine(root, "originals");
+        Directory.CreateDirectory(originals);
+        try
+        {
+            var first = Path.Combine(root, "root-item.png");
+            var second = Path.Combine(originals, "pending-item.png");
+            File.WriteAllBytes(first, [1]);
+            File.WriteAllBytes(second, [2]);
+
+            var created = WindowsClipboardAndDrops.CreateDragDataObject([first, second]);
+            Assert.IsTrue(created.Succeeded, created.Failure?.ToString());
+            var dataPtr = created.Value;
+            try
+            {
+                var dataObject = (IDataObject)Marshal.GetObjectForIUnknown(dataPtr);
+                try
+                {
+                    var format = new FORMATETC { cfFormat = 15, dwAspect = DVASPECT.DVASPECT_CONTENT, lindex = -1, tymed = TYMED.TYMED_HGLOBAL };
+                    dataObject.GetData(ref format, out var medium);
+                    try
+                    {
+                        var count = DragQueryFileW(medium.unionmember, 0xFFFFFFFF, null, 0);
+                        Assert.AreEqual(2u, count);
+                        var paths = new List<string>();
+                        for (uint i = 0; i < count; i++)
+                        {
+                            var length = DragQueryFileW(medium.unionmember, i, null, 0);
+                            var buffer = new StringBuilder((int)length + 1);
+                            _ = DragQueryFileW(medium.unionmember, i, buffer, (uint)buffer.Capacity);
+                            paths.Add(buffer.ToString());
+                        }
+
+                        CollectionAssert.AreEquivalent(new[] { first, second }, paths);
+                    }
+                    finally
+                    {
+                        ReleaseStgMedium(ref medium);
+                    }
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(dataObject);
+                }
+            }
+            finally
+            {
+                Marshal.Release(dataPtr);
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint DragQueryFileW(nint drop, uint index, StringBuilder? path, uint capacity);
+
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    private static extern void ReleaseStgMedium(ref STGMEDIUM medium);
 
     private static byte[] CalibratedV4Header(int width, int height)
     {

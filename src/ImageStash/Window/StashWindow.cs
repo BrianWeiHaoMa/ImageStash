@@ -369,7 +369,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     {
         listing.Changed += status.ShowListing;
         // An import renames the stash folder, which a file this window holds open would stop (G36).
-        listing.LetGoWhenWithdrawn(() => Task.WhenAll(grid.LetGo(), preview.LetGo()));
+        listing.LetGoWhenWithdrawn(() => Task.WhenAll(grid.LetGo(), preview.LetGo(), editing.LetGo()));
         notices.Changed += status.ShowNotices;
         // The notices' clock runs only while the window shows, a hide of any kind or a minimise stopping it (G16).
         new WindowShowing(notices, status.NoticesShowing).Follow(this);

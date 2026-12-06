@@ -612,11 +612,18 @@ public sealed class Preview : Border
     /// recording no use, a new item going on in the editor with the preview beneath moved to it; and Delete as Del does
     /// it (G17, G9, G10, G18, G26, G27).
     /// </summary>
-    private Task<Outcome> FromMenu(ItemMenuAction action) => action switch
+    internal Task<Outcome> FromMenu(ItemMenuAction action) => action switch
     {
         ItemMenuAction.Edit => Edit(afterMenu: true),
         ItemMenuAction.Rename => EditNameOnceTheMenuHasClosed(),
-        ItemMenuAction.RevertToOriginal => Act(Editing.RevertAction, item => itemMenu.OnEdited(action, item, EditOrigin.Preview)),
+        ItemMenuAction.RevertToOriginal => Act(Editing.RevertAction, async item =>
+        {
+            using (picture.Suspend())
+            {
+                await picture.Idle();
+                return await itemMenu.OnEdited(action, item, EditOrigin.Preview);
+            }
+        }),
         ItemMenuAction.SaveAsNewItem => OnItem(Editing.SaveAsNewItemAction, item => itemMenu.OnEdited(action, item, EditOrigin.Preview)),
         ItemMenuAction.SaveACopy => OnItem(ItemMenu.SaveACopyAction, item => TopLevel.GetTopLevel(this) is { } owner ? itemMenu.SaveACopy(owner, item, dialogUp) : Task.FromResult(Outcome.Done)),
         ItemMenuAction.OpenWith => OnItem(ItemMenu.OpenWithAct, item => TopLevel.GetTopLevel(this) is { } owner ? itemMenu.OpenWith(owner, item, dialogUp) : Task.FromResult(Outcome.Done)),

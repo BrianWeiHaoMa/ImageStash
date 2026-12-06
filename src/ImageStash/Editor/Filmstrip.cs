@@ -175,9 +175,10 @@ public sealed class Filmstrip : Control
             }
 
             var right = Snapped(CellRight(last), scaling);
-            if (index < cells.Count && right > left)
+            var slot = shown.ThumbnailSlot(index);
+            if (slot < cells.Count && right > left)
             {
-                DrawFilling(context, cells[index], new Rect(left, strip.Top, right - left, strip.Height));
+                DrawFilling(context, cells[slot], new Rect(left, strip.Top, right - left, strip.Height));
             }
 
             index = last + 1;

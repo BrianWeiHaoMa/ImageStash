@@ -56,6 +56,9 @@ public sealed partial class EditorSession
         }
     }
 
+    /// <summary>Completes once the session's player, timeline, size estimate, and any in-flight save have closed their file handles.</summary>
+    internal Task Idle() => Task.WhenAll(estimate.Idle(), FramesIdle(), saving ?? Task.CompletedTask);
+
     /// <summary>Lets the window name a refusal and refresh the listing before the editor accepts input again.</summary>
     internal Task<EditResult> Save(bool asNewItem, Func<Failure, Task>? beforeRefusal = null)
     {
@@ -148,6 +151,12 @@ public sealed partial class EditorSession
         {
             // The new item is in the stash, but the session cannot go on with it.
             return new EditResult(EditEnding.FailedAfterCommit, made, reread.Failure ?? new Failure("Save as new item", ItemQueries.Named(made.Name, made.FileName), "it is no longer in the stash"), null);
+        }
+
+        var retargeted = await RetargetFrames(next);
+        if (!retargeted.Succeeded)
+        {
+            return new EditResult(EditEnding.FailedAfterCommit, made, retargeted.Failure, null);
         }
 
         // G25: after Save, the layers are the only history, and the stacks never belonged to the new item.

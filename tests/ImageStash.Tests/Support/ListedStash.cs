@@ -134,6 +134,7 @@ public sealed class ListedStash : IDisposable
             return Stash.OpenAt(folder);
         }, Turns.Next);
         Moving.WaitForWindow(Paste, Import, Handoff, Deletion, Renaming, Organising, Editing, ItemMenu, Notices);
+        Listing.LetGoWhenWithdrawn(Editing.LetGo);
         Moving.WaitForTray(Screenshot, RecordClip, StashClipboardImage, CaptureNotification, OpenWith, Stacks);
         var menu = tray?.Invoke(this);
         var notifications = told?.Invoke(this);

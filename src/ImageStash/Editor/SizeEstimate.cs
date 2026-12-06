@@ -21,6 +21,7 @@ internal sealed class SizeEstimate(EditorSession session, SizeEstimator estimato
     private LayerList? measured;
     private long? bytes;
     private bool running;
+    private Task runningTask = Task.CompletedTask;
 
     // The list whose failed read was last measured again: only the run loop, one at a time, reads or writes it.
     private LayerList? retried;
@@ -54,6 +55,11 @@ internal sealed class SizeEstimate(EditorSession session, SizeEstimator estimato
     {
         lock (guard)
         {
+            if (ended.IsCancellationRequested)
+            {
+                return;
+            }
+
             wanted = layers;
             if (running)
             {
@@ -62,9 +68,17 @@ internal sealed class SizeEstimate(EditorSession session, SizeEstimator estimato
             }
 
             running = true;
+            runningTask = Run();
         }
+    }
 
-        _ = Run();
+    /// <summary>Completes once any active estimate has finished and closed its file handles.</summary>
+    public Task Idle()
+    {
+        lock (guard)
+        {
+            return runningTask;
+        }
     }
 
     /// <summary>

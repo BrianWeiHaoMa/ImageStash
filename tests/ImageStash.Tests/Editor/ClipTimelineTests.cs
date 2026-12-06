@@ -69,7 +69,35 @@ public sealed class ClipTimelineTests
 
         await Until(() => session.TimelineComplete, "the frames are never all read");
         Assert.IsNull(session.FramesBusy);
-        Assert.HasCount(1000, session.Thumbnails);
+        Assert.HasCount(1000, session.FrameTimes);
+        Assert.HasCount(ClipTimeline.MaxThumbnails, session.Thumbnails);
+    }
+
+    [TestMethod]
+    public async Task A5000FrameClipAndA1x1ClipKeepAllFrameTimesWhileCappingRetainedThumbnailsAndMappingEveryCell()
+    {
+        foreach (var (width, height) in new[] { (16, 12), (1, 1) })
+        {
+            using var clip = await AnimationInTheEditor.Open(SyntheticClips.Long(5000, width, height));
+            var session = clip.Session;
+
+            await Until(() => session.TimelineComplete, $"the 5,000-frame {width}x{height} clip never finished");
+
+            Assert.AreEqual(5000, session.FrameCount);
+            Assert.HasCount(5000, session.FrameTimes);
+            Assert.IsLessThanOrEqualTo(ClipTimeline.MaxThumbnails, session.Thumbnails.Count, $"retained thumbnails stay within R7 budget on {width}x{height}");
+            Assert.HasCount(ClipTimeline.MaxThumbnails, session.Thumbnails);
+            Assert.AreEqual(0, session.ThumbnailSlot(0));
+            Assert.AreEqual(ClipTimeline.MaxThumbnails - 1, session.ThumbnailSlot(4999));
+            for (var frame = 0; frame < 5000; frame++)
+            {
+                var slot = session.ThumbnailSlot(frame);
+                Assert.IsTrue(slot >= 0 && slot < session.Thumbnails.Count, $"frame {frame} maps to valid thumbnail slot {slot}");
+            }
+
+            Assert.IsLessThanOrEqualTo(2, session.FullSizeFramesHeld);
+            Assert.IsNull(session.FramesFailure);
+        }
     }
 
     [TestMethod]

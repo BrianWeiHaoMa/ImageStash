@@ -1,4 +1,5 @@
 using ImageStash.Media;
+using ImageStash.Store;
 
 namespace ImageStash.Editor;
 
@@ -14,6 +15,10 @@ public sealed partial class EditorSession
     private readonly MediaFrame first;
     private FramePlayer? player;
     private ClipTimeline? timeline;
+    private TimeProvider? frameTime;
+    private Action<Action>? frameOnUiThread;
+    private int playerGeneration;
+    private int timelineGeneration;
     private Failure? framesFailure;
 
     /// <summary>Raised when the frame showing or the play's state changes, so the canvas and the filmstrip follow the play without the rest of the editor.</summary>
@@ -40,8 +45,11 @@ public sealed partial class EditorSession
     /// <summary>Whether <see cref="FrameTimes"/> holds every frame the editor can show: the read has ended, or there is none to make.</summary>
     public bool TimelineComplete => timeline?.Complete ?? true;
 
-    /// <summary>The filmstrip's thumbnails read so far, in frame order, each smaller than its frame and no larger than <see cref="ClipTimeline.ThumbnailBound"/>.</summary>
+    /// <summary>The filmstrip's retained thumbnails read so far, in frame order, capped to <see cref="ClipTimeline.MaxThumbnails"/> slots (R7).</summary>
     public IReadOnlyList<MediaFrame> Thumbnails => timeline?.Thumbnails ?? [];
+
+    /// <summary>The index in <see cref="Thumbnails"/> representing frame <paramref name="frameIndex"/> on the filmstrip (G22, R7).</summary>
+    public int ThumbnailSlot(int frameIndex) => ClipTimeline.SlotFor(frameIndex, ClipFrames);
 
     /// <summary>The filmstrip's busy state in words naming the item while its frames are being read, else null (G35).</summary>
     public string? FramesBusy => timeline is { Complete: false } && !closed ? $"Reading the frames of “{Subject}”…" : null;
@@ -101,21 +109,159 @@ public sealed partial class EditorSession
             return;
         }
 
-        Action<Action> onUiThread = ui is null ? action => action() : action => ui.Post(_ => action(), null);
-        player = new FramePlayer(decoder, first, Subject, time, onUiThread, () => FrameChanged?.Invoke(), FramesFailed);
+        frameTime = time;
+        frameOnUiThread = ui is null ? action => action() : action => ui.Post(_ => action(), null);
+        player = CreatePlayer(decoder, first, Subject, initialIndex: 0, initialPosition: 1);
         // An edit opened with a saved trim plays its kept frames from the start.
         PlayKept();
-        timeline = ClipTimeline.Read(Edit.OriginalPath, Edit.OriginalSha256, Subject, heldFileRetry, RaiseChanged, (read, failure) =>
-        {
-            player.Limit(read);
-            onUiThread(() =>
-            {
-                FramesFailed(failure);
-                FrameChanged?.Invoke();
-            });
-        });
+        timeline = StartTimeline(Edit, Subject, player);
         player.Play();
     }
+
+    /// <summary>
+    /// After Save as new item on an animated clip (G26, G29, G35): closes the old item's player (and any incomplete
+    /// timeline), waits for their file handles to close, and reopens them on <paramref name="next"/>'s original.
+    /// </summary>
+    private async Task<Outcome> RetargetFrames(ItemForEdit next)
+    {
+        if (player is not { } oldPlayer)
+        {
+            return Outcome.Done;
+        }
+
+        var wasPlaying = oldPlayer.Playing;
+        var currentShown = oldPlayer.Shown;
+        var hadFailure = FramesFailure is not null;
+        var currentCount = hadFailure ? ClipFrames : oldPlayer.Count;
+        var oldTimeline = timeline is { Complete: false } || hadFailure ? timeline : null;
+
+        Interlocked.Increment(ref playerGeneration);
+        oldPlayer.Dispose();
+        if (oldTimeline is not null)
+        {
+            Interlocked.Increment(ref timelineGeneration);
+            oldTimeline.Dispose();
+        }
+
+        if (hadFailure)
+        {
+            lock (framesGate)
+            {
+                framesFailure = null;
+            }
+        }
+
+        await oldPlayer.Idle();
+        if (oldTimeline is not null)
+        {
+            await oldTimeline.Idle();
+        }
+
+        if (closed)
+        {
+            return Outcome.Done;
+        }
+
+        var nextSubject = ItemQueries.Named(next.Item.Name, next.Item.FileName);
+        var opened = await Task.Run(() => MediaDecoder.OpenOriginal(next.OriginalPath, nextSubject, heldFileRetry, next.OriginalSha256));
+        if (!opened.Succeeded)
+        {
+            return opened.Failure;
+        }
+
+        if (closed)
+        {
+            opened.Value!.Dispose();
+            return Outcome.Done;
+        }
+
+        var nextPlayer = CreatePlayer(opened.Value!, currentShown.Frame, nextSubject, initialIndex: currentShown.Index, initialPosition: 0);
+        player = nextPlayer;
+        if (currentCount < opened.Value!.FrameCount)
+        {
+            nextPlayer.Limit(currentCount);
+        }
+
+        PlayKept();
+        if (oldTimeline is not null)
+        {
+            timeline = StartTimeline(next, nextSubject, nextPlayer);
+        }
+
+        if (wasPlaying)
+        {
+            nextPlayer.Play();
+        }
+
+        return Outcome.Done;
+    }
+
+    private FramePlayer CreatePlayer(MediaDecoder decoder, MediaFrame frame, string name, int initialIndex, int initialPosition)
+    {
+        var generation = Volatile.Read(ref playerGeneration);
+        return new FramePlayer(
+            decoder,
+            frame,
+            name,
+            frameTime!,
+            frameOnUiThread!,
+            () =>
+            {
+                if (generation == Volatile.Read(ref playerGeneration))
+                {
+                    FrameChanged?.Invoke();
+                }
+            },
+            failure =>
+            {
+                if (generation == Volatile.Read(ref playerGeneration))
+                {
+                    FramesFailed(failure);
+                }
+            },
+            initialIndex,
+            initialPosition);
+    }
+
+    private ClipTimeline StartTimeline(ItemForEdit target, string name, FramePlayer targetPlayer)
+    {
+        var generation = Volatile.Read(ref timelineGeneration);
+        var onUiThread = frameOnUiThread!;
+        return ClipTimeline.Read(
+            target.OriginalPath,
+            target.OriginalSha256,
+            name,
+            heldFileRetry,
+            () =>
+            {
+                if (generation == Volatile.Read(ref timelineGeneration))
+                {
+                    RaiseChanged();
+                }
+            },
+            (read, failure) =>
+            {
+                if (generation != Volatile.Read(ref timelineGeneration))
+                {
+                    return;
+                }
+
+                targetPlayer.Limit(read);
+                onUiThread(() =>
+                {
+                    if (generation != Volatile.Read(ref timelineGeneration))
+                    {
+                        return;
+                    }
+
+                    FramesFailed(failure);
+                    FrameChanged?.Invoke();
+                });
+            });
+    }
+
+    /// <summary>Completes once the player and timeline have closed their decoders.</summary>
+    private Task FramesIdle() => Task.WhenAll(player?.Idle() ?? Task.CompletedTask, timeline?.Idle() ?? Task.CompletedTask);
 
     /// <summary>Tells the player the frames the live trim keeps, every frame without one, so the play goes round them alone (G22).</summary>
     private void PlayKept()
@@ -138,6 +284,8 @@ public sealed partial class EditorSession
     /// <summary>Ends the player and the timeline's read; the frame showing stays for a draw still to come.</summary>
     private void EndFrames()
     {
+        Interlocked.Increment(ref playerGeneration);
+        Interlocked.Increment(ref timelineGeneration);
         player?.Dispose();
         timeline?.Dispose();
     }
