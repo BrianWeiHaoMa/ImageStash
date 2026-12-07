@@ -324,7 +324,7 @@ public sealed class ItemMenu
         ItemMenuAction.OpenWith => OpenWith(owner, items[0], dialogUp),
         ItemMenuAction.Delete => deletion.Delete(items),
         ItemMenuAction.RevertToOriginal or ItemMenuAction.SaveAsNewItem => OnEdited(action, items[0], EditOrigin.Grid),
-        _ => Task.FromResult(RevealInExplorer(items[0])),
+        _ => RevealInExplorer(items[0]),
     };
 
     /// <summary>
@@ -357,17 +357,13 @@ public sealed class ItemMenu
             return Named(Failure.Refusal(SaveACopyAction, ItemQueries.Named(item.Name, item.FileName), refused));
         }
 
-        string? chosen;
-        bool confirmed;
+        SavedFileChoice? picked;
         // An import while the picker is up gives this item's identity to another item, whose picture this would copy.
         var replacements = listing.Replacements;
         dialogUp(true);
         try
         {
-            chosen = await dialogs.SaveFile(owner, SaveACopyAction, item.FileName, FileType(item.FileName));
-            // Only a file the picker found there, and so asked about, is replaced: judged as it answers, before anything
-            // else runs; one another program makes later is not.
-            confirmed = chosen is not null && File.Exists(chosen);
+            picked = await dialogs.SaveFileWithConfirmation(owner, SaveACopyAction, item.FileName, FileType(item.FileName));
         }
         catch (Exception e)
         {
@@ -379,10 +375,13 @@ public sealed class ItemMenu
             dialogUp(false);
         }
 
-        if (chosen is null)
+        if (picked is null)
         {
             return Outcome.Done;
         }
+
+        var chosen = picked.Path;
+        var confirmed = picked.OverwriteConfirmed;
 
         if (listing.Replacements != replacements)
         {
@@ -442,11 +441,81 @@ public sealed class ItemMenu
         return opened.Succeeded ? opened : Named(opened.Failure);
     }
 
-    /// <summary>Reveal in File Explorer (G9): the stash folder with the finished picture's file selected; a failure is named.</summary>
-    public Outcome RevealInExplorer(StashItem item)
+    /// <summary>Reveal in File Explorer (G9): the stash folder with the finished picture's live file selected; a refusal or failure is named.</summary>
+    public async Task<Outcome> RevealInExplorer(StashItem item)
     {
         using var acting = UserAct.Begin(RevealAct);
-        var revealed = dialogs.Reveal(item.FilePath);
+        var replacements = listing.Replacements;
+        var subject = ItemQueries.Named(item.Name, item.FileName);
+        if (listing.CannotStartReason is { } refusedBefore)
+        {
+            return Named(Failure.Refusal(RevealAct, subject, refusedBefore));
+        }
+
+        StashItem? current = null;
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            if (listing.Replacements != replacements)
+            {
+                return Named(Failure.Refusal(RevealAct, subject, Listing.ReplacedSinceReason));
+            }
+
+            if (listing.Store is not { } store)
+            {
+                return Named(Failure.Refusal(RevealAct, subject, listing.NotOpenReason!));
+            }
+
+            Outcome<StashItem?> read;
+            try
+            {
+                read = await store.Item(item.Id);
+            }
+            catch (InvalidOperationException e)
+            {
+                read = new Failure(RevealAct, subject, Failure.PlatformSaid("the stash could not be read", e.Message));
+            }
+
+            if (listing.Replacements != replacements)
+            {
+                return Named(Failure.Refusal(RevealAct, subject, Listing.ReplacedSinceReason));
+            }
+
+            if (listing.Store is not { } currentStore)
+            {
+                return Named(Failure.Refusal(RevealAct, subject, listing.NotOpenReason!));
+            }
+
+            if (!ReferenceEquals(currentStore, store))
+            {
+                // Move… swaps listing.Store without incrementing Replacements: re-read once from the moved store.
+                if (attempt == 0)
+                {
+                    continue;
+                }
+
+                return Named(Failure.Refusal(RevealAct, subject, "the stash moved before it could be revealed"));
+            }
+
+            if (listing.CannotStartReason is { } refusedAfter)
+            {
+                return Named(Failure.Refusal(RevealAct, subject, refusedAfter));
+            }
+
+            if (!read.Succeeded)
+            {
+                return Named(new Failure(RevealAct, subject, read.Failure.Reason));
+            }
+
+            current = read.Value;
+            break;
+        }
+
+        if (current is null)
+        {
+            return Named(Failure.Refusal(RevealAct, subject, ItemFactChange.NotInStash));
+        }
+
+        var revealed = dialogs.Reveal(current.FilePath);
         return revealed.Succeeded ? revealed : Named(revealed.Failure);
     }
 
@@ -472,8 +541,9 @@ public sealed class ItemMenu
     /// </summary>
     private bool InsideStash(string path)
     {
-        var root = Path.TrimEndingDirectorySeparator(Resolved(listing.Store!.Folder.Root)) + Path.DirectorySeparatorChar;
-        return Resolved(path).StartsWith(root, StringComparison.OrdinalIgnoreCase);
+        var resolvedPath = Resolved(path);
+        var resolvedRoot = Resolved(listing.Store!.Folder.Root);
+        return MoveFolders.Same(resolvedPath, resolvedRoot) || MoveFolders.Inside(resolvedPath, resolvedRoot);
     }
 
     /// <summary>The full path, each folder or file along it that is a link replaced by its final target; a link that cannot be followed is kept as spelled.</summary>

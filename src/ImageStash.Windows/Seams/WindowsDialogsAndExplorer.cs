@@ -12,8 +12,10 @@ namespace ImageStash.Windows.Seams;
 /// given window and keeps to files with a path on this PC; the shell's Open-with dialog; and File Explorer opened on a
 /// file's folder with the file selected, or on a folder itself, through the shell.
 /// </summary>
-public sealed class WindowsDialogsAndExplorer : IDialogsAndExplorer
+public sealed partial class WindowsDialogsAndExplorer : IDialogsAndExplorer
 {
+    private static readonly SemaphoreSlim OpenWithGate = new(1, 1);
+
     private const string RevealAction = "Reveal in File Explorer";
 
     private const string OpenWithAction = "Open with another app";
@@ -112,8 +114,19 @@ public sealed class WindowsDialogsAndExplorer : IDialogsAndExplorer
     /// drive or a short name spelled out (GetFinalPathNameByHandle), so Save a copy… judges where a file would land, not
     /// how the picker spelled it (G9, G29). A folder that cannot be opened keeps its spelling.
     /// </summary>
-    public static string FinalPath(string path) =>
-        Path.GetDirectoryName(path) is { } folder ? Path.Combine(FinalFolder(folder), Path.GetFileName(path)) : path;
+    public static string FinalPath(string path)
+    {
+        if (Path.GetDirectoryName(path) is not { } folder)
+        {
+            return path;
+        }
+
+        var combined = Path.Combine(FinalFolder(folder), Path.GetFileName(path));
+        return (combined.Length >= 260 || HasTrailingDotOrSpaceSegment(combined))
+            && !combined.StartsWith(@"\\?\", StringComparison.Ordinal)
+            ? ExtendPath(combined)
+            : combined;
+    }
 
     /// <summary>
     /// <paramref name="folder"/> spelled as the folder it reaches, every link followed and a substituted drive or a short
@@ -140,11 +153,48 @@ public sealed class WindowsDialogsAndExplorer : IDialogsAndExplorer
             return folder;
         }
 
-        var final = new string(buffer, 0, (int)length);
-        return final.StartsWith(@"\\?\UNC\", StringComparison.Ordinal) ? @"\\" + final[8..]
-            : final.StartsWith(@"\\?\", StringComparison.Ordinal) ? final[4..]
-            : final;
+        return NormalizeFinalFolder(new string(buffer, 0, (int)length));
     }
+
+    /// <summary>
+    /// Strips <c>\\?\</c> (and turns <c>\\?\UNC\</c> into <c>\\</c>) on ordinary paths under 260 characters, while
+    /// preserving the extended-length prefix whenever stripping would yield a 260+-character path or a segment ending in
+    /// a dot or space (which Win32 would otherwise fail on or normalize to a different folder).
+    /// </summary>
+    internal static string NormalizeFinalFolder(string final)
+    {
+        string stripped;
+        if (final.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+        {
+            stripped = @"\\" + final[8..];
+        }
+        else if (final.StartsWith(@"\\?\", StringComparison.Ordinal))
+        {
+            stripped = final[4..];
+        }
+        else
+        {
+            return final;
+        }
+
+        return stripped.Length >= 260 || HasTrailingDotOrSpaceSegment(stripped) ? final : stripped;
+    }
+
+    private static bool HasTrailingDotOrSpaceSegment(string path)
+    {
+        foreach (var segment in path.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment[^1] is '.' or ' ')
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string ExtendPath(string path) =>
+        path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..] : @"\\?\" + path;
 
     /// <summary>The picker's file types, in the order given, each listing its patterns.</summary>
     public static IReadOnlyList<FilePickerFileType> FileTypes(IReadOnlyList<PickerFilter> filters) =>
@@ -174,27 +224,51 @@ public sealed class WindowsDialogsAndExplorer : IDialogsAndExplorer
     public Task<Outcome> OpenWith(TopLevel owner, string path)
     {
         var parent = owner.TryGetPlatformHandle()?.Handle ?? 0;
-        var closed = new TaskCompletionSource<Outcome>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var thread = new Thread(() =>
+        return RunOpenWith(parent, path, ShowOpenWithDialog, IsWindow);
+    }
+
+    internal async Task<Outcome> RunOpenWith(nint parent, string path, Func<nint, string, int> showDialog, Func<nint, bool> isWindow)
+    {
+        if (!TryFullPath(OpenWithAction, path, "the file", out var full, out var badPath))
         {
-            try
-            {
-                var info = new OpenAsInfo { File = Path.GetFullPath(path), Class = null, Flags = ExecuteChosen };
-                var result = SHOpenWithDialog(parent, ref info);
-                closed.SetResult(result >= 0 || result == Cancelled ? Outcome.Done : new Failure(OpenWithAction, Path.GetFileName(path), ReasonForResult(result)));
-            }
-            catch (Exception e)
-            {
-                closed.SetResult(new Failure(OpenWithAction, Path.GetFileName(path), Failure.PlatformSaid(OpenWithDialog.NotShown, e.Message)));
-            }
-        })
+            return badPath!;
+        }
+
+        await OpenWithGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            IsBackground = true,
-            Name = "Open with dialog",
-        };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        return closed.Task;
+            var closed = new TaskCompletionSource<Outcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    var activeParent = parent != 0 && isWindow(parent) ? parent : 0;
+                    var result = showDialog(activeParent, full);
+                    closed.SetResult(result >= 0 || result == Cancelled ? Outcome.Done : new Failure(OpenWithAction, Path.GetFileName(full), ReasonForResult(result)));
+                }
+                catch (Exception e)
+                {
+                    closed.SetResult(new Failure(OpenWithAction, Path.GetFileName(full), Failure.PlatformSaid(OpenWithDialog.NotShown, e.Message)));
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "Open with dialog",
+            };
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            return await closed.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            OpenWithGate.Release();
+        }
+    }
+
+    private static int ShowOpenWithDialog(nint parent, string fullPath)
+    {
+        var info = new OpenAsInfo { File = fullPath, Class = null, Flags = ExecuteChosen };
+        return SHOpenWithDialog(parent, ref info);
     }
 
     /// <summary>
@@ -203,16 +277,21 @@ public sealed class WindowsDialogsAndExplorer : IDialogsAndExplorer
     /// </summary>
     public Outcome Reveal(string path)
     {
-        var parsed = SHParseDisplayName(Path.GetFullPath(path), 0, out var idList, 0, out _);
+        if (!TryFullPath(RevealAction, path, "the file", out var full, out var badPath))
+        {
+            return badPath!;
+        }
+
+        var parsed = SHParseDisplayName(full, 0, out var idList, 0, out _);
         if (parsed < 0)
         {
-            return new Failure(RevealAction, Path.GetFileName(path), ReasonForResult(parsed));
+            return new Failure(RevealAction, SafeSubject(full, "the file"), ReasonForResult(parsed));
         }
 
         try
         {
             var opened = SHOpenFolderAndSelectItems(idList, 0, 0, 0);
-            return opened < 0 ? new Failure(RevealAction, Path.GetFileName(path), ReasonForResult(opened)) : Outcome.Done;
+            return opened < 0 ? new Failure(RevealAction, SafeSubject(full, "the file"), ReasonForResult(opened)) : Outcome.Done;
         }
         finally
         {
@@ -228,7 +307,11 @@ public sealed class WindowsDialogsAndExplorer : IDialogsAndExplorer
     /// </summary>
     public Outcome OpenFolder(string folder)
     {
-        var full = Path.GetFullPath(folder);
+        if (!TryFullPath(OpenFolderAction, folder, "the folder", out var full, out var badPath))
+        {
+            return badPath!;
+        }
+
         var parsed = SHParseDisplayName(full, 0, out var idList, ShellFolder, out var attributes);
         if (parsed < 0)
         {
@@ -256,6 +339,49 @@ public sealed class WindowsDialogsAndExplorer : IDialogsAndExplorer
         {
             CoTaskMemFree(idList);
         }
+    }
+
+    private static bool TryFullPath(string action, string input, string fallbackSubject, out string full, out Failure? failure)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            full = "";
+            failure = new Failure(action, fallbackSubject, "its path is empty");
+            return false;
+        }
+
+        if (input.IndexOf('\0') >= 0)
+        {
+            full = "";
+            failure = new Failure(action, SafeSubject(input, fallbackSubject), "its path is not valid");
+            return false;
+        }
+
+        try
+        {
+            full = Path.GetFullPath(input);
+            failure = null;
+            return true;
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            full = "";
+            failure = new Failure(action, SafeSubject(input, fallbackSubject), Failure.PlatformSaid("its path is not valid", e.Message));
+            return false;
+        }
+    }
+
+    internal static string SafeSubject(string? path, string fallback)
+    {
+        var cleaned = (path ?? "").Replace("\0", "").TrimEnd('\\', '/');
+        if (string.IsNullOrWhiteSpace(cleaned))
+        {
+            return fallback;
+        }
+
+        var slash = cleaned.LastIndexOfAny(['\\', '/']);
+        var tail = slash >= 0 ? cleaned[(slash + 1)..] : cleaned;
+        return string.IsNullOrWhiteSpace(tail) ? cleaned : tail;
     }
 
     /// <summary>The folder's own name, or the whole path for a drive's root, which has none.</summary>
@@ -287,6 +413,10 @@ public sealed class WindowsDialogsAndExplorer : IDialogsAndExplorer
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int SHOpenWithDialog(nint parent, ref OpenAsInfo info);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindow(nint window);
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

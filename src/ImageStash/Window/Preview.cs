@@ -734,7 +734,7 @@ public sealed class Preview : Border
         ItemMenuAction.SaveAsNewItem => OnItem(Editing.SaveAsNewItemAction, item => itemMenu.OnEdited(action, item, EditOrigin.Preview)),
         ItemMenuAction.SaveACopy => OnItem(ItemMenu.SaveACopyAction, item => TopLevel.GetTopLevel(this) is { } owner ? itemMenu.SaveACopy(owner, item, dialogUp) : Task.FromResult(Outcome.Done)),
         ItemMenuAction.OpenWith => OnItem(ItemMenu.OpenWithAct, item => TopLevel.GetTopLevel(this) is { } owner ? itemMenu.OpenWith(owner, item, dialogUp) : Task.FromResult(Outcome.Done)),
-        ItemMenuAction.Reveal => OnItem(ItemMenu.RevealAct, item => Task.FromResult(itemMenu.RevealInExplorer(item))),
+        ItemMenuAction.Reveal => OnItem(ItemMenu.RevealAct, itemMenu.RevealInExplorer, refuseWhenGone: true),
         ItemMenuAction.Delete => Delete(),
         _ => throw new ArgumentOutOfRangeException(nameof(action), action, "not an entry of the preview's menu"),
     };
@@ -828,7 +828,7 @@ public sealed class Preview : Border
     /// closed the preview meanwhile, or it has opened on another item since: on the item as the store now has it, and on
     /// nothing once it is gone from the stash, which the preview's closing showed (G8, G2, G7).
     /// </summary>
-    private async Task<Outcome> OnItem(string action, Func<StashItem, Task<Outcome>> act)
+    private async Task<Outcome> OnItem(string action, Func<StashItem, Task<Outcome>> act, bool refuseWhenGone = false)
     {
         using var acting = UserAct.Begin(action);
         if (Item is not { } asked)
@@ -856,10 +856,10 @@ public sealed class Preview : Border
 
         if (!now.Succeeded)
         {
-            return Named(now.Failure);
+            return Named(refuseWhenGone ? new Failure(action, asked.NameOrFileName, now.Failure.Reason) : now.Failure);
         }
 
-        return now.Value is { } stored ? await act(stored) : Outcome.Done;
+        return now.Value is { } stored ? await act(stored) : refuseWhenGone ? await act(asked) : Outcome.Done;
 
         Failure? Refused() => (replacements != listing.Replacements ? Listing.ReplacedSinceReason : listing.NotOpenReason)
             is { } reason ? Failure.Refusal(action, asked.NameOrFileName, reason) : null;

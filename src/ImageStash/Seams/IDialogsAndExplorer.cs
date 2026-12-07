@@ -33,6 +33,12 @@ public interface IDialogsAndExplorer
     Task<string?> SaveFile(TopLevel owner, string title, string suggestedFileName, PickerFilter fileType);
 
     /// <summary>
+    /// Shows the platform's save picker as <see cref="SaveFile"/> does, also reporting whether the picker itself
+    /// confirmed replacing an existing file (G9, S16); null when it was cancelled.
+    /// </summary>
+    Task<SavedFileChoice?> SaveFileWithConfirmation(TopLevel owner, string title, string suggestedFileName, PickerFilter fileType);
+
+    /// <summary>
     /// Shows the platform's dialog for opening the file at <paramref name="path"/> with a program the user chooses, owned
     /// by <paramref name="owner"/>, and completes once the dialog has closed, the chosen program started (G27, S16): done
     /// when a program was chosen or the dialog cancelled; a failure naming the file otherwise. It never says whether a
@@ -49,6 +55,9 @@ public interface IDialogsAndExplorer
     /// </summary>
     Outcome OpenFolder(string folder);
 }
+
+/// <summary>A file chosen from a save picker, with whether the picker itself confirmed replacing an existing file (G9, S16).</summary>
+public sealed record SavedFileChoice(string Path, bool OverwriteConfirmed);
 
 /// <summary>A picker's file type: its name as listed, and the name patterns it shows (<c>*.png</c>).</summary>
 public sealed record PickerFilter(string Name, IReadOnlyList<string> Patterns);

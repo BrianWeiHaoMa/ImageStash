@@ -17,6 +17,9 @@ public sealed class PresetDialogs : IDialogsAndExplorer
     /// <summary>What the save picker answers: the chosen path, or null for a cancel.</summary>
     public string? Saves { get; set; }
 
+    /// <summary>Whether the confirmation-carrying save picker reports overwrite confirmation; unset, checks <see cref="File.Exists"/>.</summary>
+    public bool? OverwriteConfirmed { get; set; }
+
     public List<string> Revealed { get; } = [];
 
     /// <summary>What the import picker answers when it opens, or null for a cancel.</summary>
@@ -32,6 +35,9 @@ public sealed class PresetDialogs : IDialogsAndExplorer
     }
 
     public Task<string?> SaveFile(TopLevel owner, string title, string suggestedFileName, PickerFilter fileType) => Task.FromResult(Saves);
+
+    public Task<SavedFileChoice?> SaveFileWithConfirmation(TopLevel owner, string title, string suggestedFileName, PickerFilter fileType) =>
+        Task.FromResult(Saves is null ? null : new SavedFileChoice(Saves, OverwriteConfirmed ?? File.Exists(Saves)));
 
     /// <summary>What the folder picker answers: the chosen folder, or null for a cancel.</summary>
     public string? PickedFolder { get; set; }

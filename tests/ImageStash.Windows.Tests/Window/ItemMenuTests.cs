@@ -42,7 +42,8 @@ public sealed class ItemMenuTests
         });
 
         TrayDesktop.Run(() => shown.ClickMenuEntry("Reveal in File Explorer"));
-        CollectionAssert.AreEqual(new[] { previewed.FilePath }, dialogs.Revealed, "the previewed item's file, not the grid's focused item's (G9)");
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => dialogs.Revealed.Count == 1));
+        CollectionAssert.AreEqual(new[] { previewed.FilePath }, TrayDesktop.Get(() => dialogs.Revealed.ToList()), "the previewed item's file, not the grid's focused item's (G9)");
 
         TrayDesktop.Run(() =>
         {

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using ImageStash.Seams;
 
@@ -24,7 +25,7 @@ public sealed class WindowsRecycleBin : IRecycleBin
     public IReadOnlyList<Outcome<RecycledFile>> Recycle(IReadOnlyList<string> paths, TimeSpan heldFileRetry)
     {
         // IFileOperation works only in a single-threaded apartment, whatever thread the caller is on.
-        var outcomes = OnStaThread(() => paths.Select(path => RecycleHeldFile(path, heldFileRetry)).ToList());
+        var outcomes = OnStaThread(() => paths.Select(path => RecycleOne(path, heldFileRetry)).ToList());
         lock (given)
         {
             given.UnionWith(outcomes.Where(o => o.Succeeded).Select(o => o.Value!.RecycledIdentity).OfType<string>());
@@ -44,9 +45,7 @@ public sealed class WindowsRecycleBin : IRecycleBin
         }
 
         var outcomes = OnStaThread(() => recycledIdentities
-            .Select(identity => Given(identity) && IsRecycledEntry(identity)
-                ? RemoveEntry(identity, heldFileRetry)
-                : new Failure(RemoveAction, Path.GetFileName(identity), "it is not an entry ImageStash put in the Recycle Bin"))
+            .Select(identity => RemoveOne(identity, Given(identity), heldFileRetry))
             .ToList());
         lock (given)
         {
@@ -54,6 +53,32 @@ public sealed class WindowsRecycleBin : IRecycleBin
         }
 
         return outcomes;
+    }
+
+    private static Outcome<RecycledFile> RecycleOne(string path, TimeSpan heldFileRetry)
+    {
+        try
+        {
+            return RecycleHeldFile(path, heldFileRetry);
+        }
+        catch (Exception e)
+        {
+            return new Failure(Action, WindowsDialogsAndExplorer.SafeSubject(path, "the file"), Failure.PlatformSaid("Windows refused it", e.Message));
+        }
+    }
+
+    private static Outcome RemoveOne(string identity, bool wasGiven, TimeSpan heldFileRetry)
+    {
+        try
+        {
+            return wasGiven && IsRecycledEntry(identity)
+                ? RemoveEntry(identity, heldFileRetry)
+                : new Failure(RemoveAction, WindowsDialogsAndExplorer.SafeSubject(identity, "the file"), "it is not an entry ImageStash put in the Recycle Bin");
+        }
+        catch (Exception e)
+        {
+            return new Failure(RemoveAction, WindowsDialogsAndExplorer.SafeSubject(identity, "the file"), Failure.PlatformSaid("Windows refused it", e.Message));
+        }
     }
 
     /// <summary>
@@ -120,15 +145,15 @@ public sealed class WindowsRecycleBin : IRecycleBin
         while (true)
         {
             var result = DeleteOnce(path, flags);
-            if (!IsHeld(result.Error) && !HoldsAnOpenFile(path, result.Error))
+            if (!result.Retryable || (!IsHeld(result.Error) && !HoldsAnOpenFile(path, result.Error)))
             {
-                return result;
+                return (result.Identity, result.Error);
             }
 
             if (clock.Elapsed >= heldFileRetry)
             {
                 // A folder holding a file another program has open is answered as held, which the caller retries.
-                return IsHeld(result.Error) ? result : (null, Shell.CopyEngineSharingViolationSource);
+                return IsHeld(result.Error) ? (result.Identity, result.Error) : (null, Shell.CopyEngineSharingViolationSource);
             }
 
             Thread.Sleep(Spacing);
@@ -136,19 +161,20 @@ public sealed class WindowsRecycleBin : IRecycleBin
     }
 
     /// <summary>One delete through the shell: the recycled item's identity when it went to the Recycle Bin, and the HRESULT.</summary>
-    private static (string? Identity, int Error) DeleteOnce(string path, uint flags)
+    private static (string? Identity, int Error, bool Retryable) DeleteOnce(string path, uint flags)
     {
-        var created = Shell.SHCreateItemFromParsingName(path, IntPtr.Zero, typeof(IShellItem).GUID, out var item);
-        if (created < 0)
-        {
-            return (null, created);
-        }
-
+        IShellItem? item = null;
         IFileOperation? operation = null;
         try
         {
+            var created = Shell.SHCreateItemFromParsingName(path, IntPtr.Zero, typeof(IShellItem).GUID, out item);
+            if (created < 0)
+            {
+                return (null, created, true);
+            }
+
             operation = (IFileOperation)new FileOperation();
-            var sink = new DeleteSink();
+            var sink = new DeleteSink(item);
             var step = operation.SetOperationFlags(flags);
             if (step >= 0)
             {
@@ -168,30 +194,34 @@ public sealed class WindowsRecycleBin : IRecycleBin
 
             if (sink.Error < 0)
             {
-                return (null, sink.Error);
+                // Never retry a delete that already succeeded when only reading the recycled entry's identity failed.
+                return (null, sink.Error, !sink.IdentityLookupFailed);
             }
 
             if (step < 0)
             {
-                return (null, step);
+                return (null, step, true);
             }
 
-            return (sink.RecycledIdentity, 0);
+            return (sink.RecycledIdentity, 0, true);
         }
         catch (Exception e)
         {
             // Creating the shell's file operation reports an HRESULT that the runtime maps to one of many exception
             // types (access denied, out of memory, no such interface); each is this file's failure, never a crash.
-            return (null, e.HResult);
+            return (null, e.HResult, true);
         }
         finally
         {
-            if (operation is not null)
+            if (operation is not null && Marshal.IsComObject(operation))
             {
-                Marshal.ReleaseComObject(operation);
+                Marshal.FinalReleaseComObject(operation);
             }
 
-            Marshal.ReleaseComObject(item);
+            if (item is not null && Marshal.IsComObject(item))
+            {
+                Marshal.FinalReleaseComObject(item);
+            }
         }
     }
 
@@ -222,34 +252,99 @@ public sealed class WindowsRecycleBin : IRecycleBin
 
     private static bool IsWin32(int hresult) => (hresult & 0xFFFF0000) == 0x80070000;
 
-    private static T OnStaThread<T>(Func<T> work)
+    internal static T OnStaThread<T>(Func<T> work)
     {
         T result = default!;
-        var thread = new Thread(() => result = work()) { IsBackground = true, Name = "Recycle Bin" };
+        ExceptionDispatchInfo? caught = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                result = work();
+            }
+            catch (Exception e)
+            {
+                caught = ExceptionDispatchInfo.Capture(e);
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "Recycle Bin",
+        };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         thread.Join();
+        caught?.Throw();
         return result;
     }
 
     /// <summary>Receives the one delete's result and the item it became in the Recycle Bin.</summary>
-    private sealed class DeleteSink : IFileOperationProgressSink
+    internal sealed class DeleteSink : IFileOperationProgressSink
     {
+        private readonly IShellItem? outerItem;
+
+        public DeleteSink(IShellItem? outerItem = null) => this.outerItem = outerItem;
+
         public int Error { get; private set; }
+
+        public bool IdentityLookupFailed { get; private set; }
 
         public string? RecycledIdentity { get; private set; }
 
         public int PostDeleteItem(uint flags, IShellItem item, int hrDelete, IShellItem? newlyCreated)
         {
-            Error = hrDelete;
-            if (hrDelete >= 0 && newlyCreated is not null
-                && newlyCreated.GetDisplayName(Shell.SigdnDesktopAbsoluteParsing, out var name) >= 0)
+            try
             {
-                RecycledIdentity = Marshal.PtrToStringUni(name);
-                Marshal.FreeCoTaskMem(name);
-            }
+                if (hrDelete < 0)
+                {
+                    // Preserve the first failing HRESULT across multi-item permanent folder deletes.
+                    if (Error >= 0)
+                    {
+                        Error = hrDelete;
+                    }
+                }
+                else if (newlyCreated is not null)
+                {
+                    var named = newlyCreated.GetDisplayName(Shell.SigdnDesktopAbsoluteParsing, out var name);
+                    if (named >= 0 && name != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            RecycledIdentity = Marshal.PtrToStringUni(name);
+                        }
+                        finally
+                        {
+                            Marshal.FreeCoTaskMem(name);
+                        }
 
-            return 0;
+                        if (string.IsNullOrEmpty(RecycledIdentity) && Error >= 0)
+                        {
+                            Error = Shell.Fail;
+                            IdentityLookupFailed = true;
+                        }
+                    }
+                    else if (Error >= 0)
+                    {
+                        // A recycled entry whose identity cannot be read must not look like a permanent delete.
+                        Error = named < 0 ? named : Shell.Fail;
+                        IdentityLookupFailed = true;
+                    }
+                }
+
+                return 0;
+            }
+            finally
+            {
+                if (newlyCreated is not null && !ReferenceEquals(newlyCreated, outerItem) && Marshal.IsComObject(newlyCreated))
+                {
+                    Marshal.ReleaseComObject(newlyCreated);
+                }
+
+                if (item is not null && !ReferenceEquals(item, outerItem) && Marshal.IsComObject(item))
+                {
+                    Marshal.ReleaseComObject(item);
+                }
+            }
         }
 
         public int StartOperations() => 0;
@@ -281,8 +376,9 @@ public sealed class WindowsRecycleBin : IRecycleBin
         // COPYENGINE_E_ACCESS_DENIED_SRC (winerror.h; observed for a folder holding a file another program has open) and E_ACCESSDENIED.
         public const int CopyEngineAccessDeniedSource = unchecked((int)0x80270021);
         public const int AccessDenied = unchecked((int)0x80070005);
-        // E_ABORT (winerror.h).
+        // E_ABORT and E_FAIL (winerror.h).
         public const int Aborted = unchecked((int)0x80004004);
+        public const int Fail = unchecked((int)0x80004005);
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
         public static extern int SHCreateItemFromParsingName(string path, IntPtr bindContext, in Guid riid, out IShellItem item);
@@ -324,7 +420,7 @@ public sealed class WindowsRecycleBin : IRecycleBin
     [ComImport]
     [Guid("04b0f1a7-9490-44bc-96e1-4296a31252e2")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IFileOperationProgressSink
+    internal interface IFileOperationProgressSink
     {
         [PreserveSig] int StartOperations();
         [PreserveSig] int FinishOperations(int hrResult);
@@ -347,7 +443,7 @@ public sealed class WindowsRecycleBin : IRecycleBin
     [ComImport]
     [Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IShellItem
+    internal interface IShellItem
     {
         [PreserveSig] int BindToHandler(IntPtr bindContext, in Guid handler, in Guid riid, out IntPtr result);
         [PreserveSig] int GetParent(out IShellItem parent);

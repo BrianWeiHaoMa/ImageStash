@@ -294,6 +294,94 @@ public sealed class WindowsRecycleBinTests
         Assert.AreEqual(0, EntriesInTheBin("no bin here.txt", onDrive));
     }
 
+    [TestMethod]
+    public void OnStaThreadPropagatesExceptionsToCallerWithoutTerminatingTheProcess()
+    {
+        var thrown = Assert.ThrowsExactly<InvalidOperationException>(() =>
+            WindowsRecycleBin.OnStaThread<int>(() => throw new InvalidOperationException("sta boom")));
+
+        Assert.AreEqual("sta boom", thrown.Message);
+    }
+
+    [TestMethod]
+    public void DeleteSinkPreservesFirstErrorHresultAcrossLaterSuccessCallbacks()
+    {
+        const int accessDenied = unchecked((int)0x80070005);
+        var outer = new FakeRecycleShellItem(null);
+        var sink = new WindowsRecycleBin.DeleteSink(outer);
+
+        sink.PostDeleteItem(0, new FakeRecycleShellItem(null), accessDenied, null);
+        sink.PostDeleteItem(0, new FakeRecycleShellItem(null), 0, null);
+
+        Assert.AreEqual(accessDenied, sink.Error, "a later S_OK must not clobber an earlier failing HRESULT");
+    }
+
+    [TestMethod]
+    public void DeleteSinkRecordsFailureHresultWhenRecycledItemDisplayNameFails()
+    {
+        const int fail = unchecked((int)0x80004005);
+        var outer = new FakeRecycleShellItem(null);
+        var sink = new WindowsRecycleBin.DeleteSink(outer);
+        var recycled = new FakeRecycleShellItem(null, displayNameHr: fail);
+
+        sink.PostDeleteItem(0, outer, 0, recycled);
+
+        Assert.AreEqual(fail, sink.Error, "failed GetDisplayName on a recycled entry must not look like a permanent delete");
+        Assert.IsNull(sink.RecycledIdentity);
+    }
+
+    [TestMethod]
+    public void DeleteSinkCapturesRecycledIdentityWhenGetDisplayNameSucceeds()
+    {
+        var outer = new FakeRecycleShellItem(null);
+        var sink = new WindowsRecycleBin.DeleteSink(outer);
+        var recycled = new FakeRecycleShellItem(@"C:\$Recycle.Bin\S-1-5-21-1\$R1234.png");
+
+        sink.PostDeleteItem(0, outer, 0, recycled);
+
+        Assert.AreEqual(0, sink.Error);
+        Assert.AreEqual(@"C:\$Recycle.Bin\S-1-5-21-1\$R1234.png", sink.RecycledIdentity);
+    }
+
+    private sealed class FakeRecycleShellItem(string? path, int displayNameHr = 0) : WindowsRecycleBin.IShellItem
+    {
+        public int BindToHandler(IntPtr bindContext, in Guid handler, in Guid riid, out IntPtr result)
+        {
+            result = IntPtr.Zero;
+            return unchecked((int)0x80004001);
+        }
+
+        public int GetParent(out WindowsRecycleBin.IShellItem parent)
+        {
+            parent = null!;
+            return unchecked((int)0x80004001);
+        }
+
+        public int GetDisplayName(uint sigdn, out IntPtr name)
+        {
+            if (displayNameHr < 0 || path is null)
+            {
+                name = IntPtr.Zero;
+                return displayNameHr < 0 ? displayNameHr : unchecked((int)0x80004005);
+            }
+
+            name = System.Runtime.InteropServices.Marshal.StringToCoTaskMemUni(path);
+            return 0;
+        }
+
+        public int GetAttributes(uint mask, out uint attributes)
+        {
+            attributes = 0;
+            return unchecked((int)0x80004001);
+        }
+
+        public int Compare(WindowsRecycleBin.IShellItem other, uint hint, out int order)
+        {
+            order = 0;
+            return unchecked((int)0x80004001);
+        }
+    }
+
     private string Write(string name)
     {
         var path = Path.Combine(folder, name);

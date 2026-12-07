@@ -21,14 +21,24 @@ internal static class MoveFolders
     /// <summary>Whether <paramref name="folder"/> is a volume root (e.g. <c>E:\</c>), which Windows refuses to delete.</summary>
     public static bool IsVolumeRoot(string folder) => Path.GetDirectoryName(Full(folder)) is null;
 
-    public static bool Same(string a, string b) => string.Equals(Full(a), Full(b), StringComparison.OrdinalIgnoreCase);
+    public static bool Same(string a, string b) => string.Equals(Comparable(a), Comparable(b), StringComparison.OrdinalIgnoreCase);
 
     public static bool Inside(string path, string folder)
     {
-        var within = Full(folder);
+        var within = Comparable(folder);
         within = Path.EndsInDirectorySeparator(within) ? within : within + Path.DirectorySeparatorChar;
-        var full = Full(path);
+        var full = Comparable(path);
         return full.Length > within.Length && full.StartsWith(within, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Strip \\?\ and \\?\UNC\ only after Path.GetFullPath so extended and conventional spellings match while literal
+    // trailing-dot or trailing-space segments kept by \\?\ stay distinct from normalized names.
+    private static string Comparable(string path)
+    {
+        var full = Full(path);
+        return full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) ? @"\\" + full[8..]
+            : full.StartsWith(@"\\?\", StringComparison.Ordinal) ? full[4..]
+            : full;
     }
 
     /// <summary>A folder is named by its own name, a drive's root by its whole path.</summary>

@@ -279,6 +279,149 @@ public sealed class WindowsDialogsAndExplorerTests
         }
     }
 
+    [TestMethod]
+    [DataRow("", DisplayName = "empty path")]
+    [DataRow("   ", DisplayName = "whitespace path")]
+    [DataRow("C:\\nowhere\\bad\0name", DisplayName = "nul character in path")]
+    public void OpenFolderAndRevealReturnNamedFailuresOnInvalidPathsInsteadOfThrowing(string badPath)
+    {
+        var seam = new WindowsDialogsAndExplorer();
+
+        var opened = seam.OpenFolder(badPath);
+        var revealed = seam.Reveal(badPath);
+
+        Assert.IsFalse(opened.Succeeded);
+        Assert.AreEqual("Open the folder", opened.Failure!.Action);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(opened.Failure.Subject));
+        Assert.IsFalse(string.IsNullOrWhiteSpace(opened.Failure.Reason));
+
+        Assert.IsFalse(revealed.Succeeded);
+        Assert.AreEqual("Reveal in File Explorer", revealed.Failure!.Action);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(revealed.Failure.Subject));
+        Assert.IsFalse(string.IsNullOrWhiteSpace(revealed.Failure.Reason));
+    }
+
+    [TestMethod]
+    public void NormalizeFinalFolderStripsNormalPathsAndPreservesExtendedPrefixForLongOrTrailingDotPaths()
+    {
+        Assert.AreEqual(@"C:\Users\me\stash", WindowsDialogsAndExplorer.NormalizeFinalFolder(@"\\?\C:\Users\me\stash"));
+        Assert.AreEqual(@"\\server\share\stash", WindowsDialogsAndExplorer.NormalizeFinalFolder(@"\\?\UNC\server\share\stash"));
+
+        var longPath = @"\\?\C:\" + new string('a', 260);
+        Assert.AreEqual(longPath, WindowsDialogsAndExplorer.NormalizeFinalFolder(longPath), ">= 260-char path preserves \\\\?\\");
+
+        var longUnc = @"\\?\UNC\server\share\" + new string('a', 250);
+        Assert.AreEqual(longUnc, WindowsDialogsAndExplorer.NormalizeFinalFolder(longUnc), ">= 260-char UNC path preserves \\\\?\\UNC\\");
+
+        Assert.AreEqual(@"\\?\C:\Copies.", WindowsDialogsAndExplorer.NormalizeFinalFolder(@"\\?\C:\Copies."), "trailing-dot segment preserves \\\\?\\");
+        Assert.AreEqual(@"\\?\C:\Copies ", WindowsDialogsAndExplorer.NormalizeFinalFolder(@"\\?\C:\Copies "), "trailing-space segment preserves \\\\?\\");
+        Assert.AreEqual(@"\\?\C:\Copies.\sub", WindowsDialogsAndExplorer.NormalizeFinalFolder(@"\\?\C:\Copies.\sub"), "intermediate trailing-dot segment preserves \\\\?\\");
+    }
+
+    [TestMethod]
+    public async Task OpenWithSerializesConcurrentCallsAndDropsDestroyedParentOnceDequeued()
+    {
+        var seam = new WindowsDialogsAndExplorer();
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var active = 0;
+        var maxConcurrent = 0;
+        var seenParents = new List<nint>();
+        var parentAlive = true;
+
+        int Show(nint parent, string _)
+        {
+            var now = Interlocked.Increment(ref active);
+            maxConcurrent = Math.Max(maxConcurrent, now);
+            lock (seenParents)
+            {
+                seenParents.Add(parent);
+            }
+
+            if (seenParents.Count == 1)
+            {
+                firstEntered.SetResult();
+                releaseFirst.Task.Wait();
+            }
+
+            Interlocked.Decrement(ref active);
+            return 0;
+        }
+
+        var first = seam.RunOpenWith((nint)42, @"C:\temp\a.png", Show, _ => parentAlive);
+        await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var second = seam.RunOpenWith((nint)42, @"C:\temp\b.png", Show, _ => parentAlive);
+
+        // Simulate owner closing while the second call is queued.
+        parentAlive = false;
+        releaseFirst.SetResult();
+
+        var outcomes = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.IsTrue(outcomes.All(o => o.Succeeded));
+        Assert.AreEqual(1, maxConcurrent, "SHOpenWithDialog calls must serialize one at a time");
+        CollectionAssert.AreEqual(new nint[] { 42, 0 }, seenParents, "queued call drops destroyed parent HWND");
+    }
+
+    [TestMethod]
+    public void SaveDialogEventsTracksOverwriteOnlyForTheConfirmedChosenPath()
+    {
+        var exists = true;
+        var events = new WindowsDialogsAndExplorer.SaveDialogEvents(_ => exists);
+        var existing = new FakeSaveShellItem(@"C:\temp\existing.png");
+
+        var hr = events.OnOverwrite(IntPtr.Zero, existing, out var response);
+        Assert.AreEqual(0, hr);
+        Assert.AreEqual(0u, response, "FDEOR_DEFAULT lets Windows show its standard confirmation prompt");
+        Assert.AreEqual(0, events.OnFileOk(IntPtr.Zero));
+        Assert.IsTrue(events.WasOverwritten(@"c:\temp\EXISTING.PNG"), "matches the confirmed path case-insensitively");
+        Assert.IsFalse(events.WasOverwritten(@"C:\temp\other.png"), "rejects a different path chosen after declining overwrite");
+
+        // User declines overwrite, file disappears before second submit (so OnOverwrite does not fire again):
+        // OnFileOk clears confirmation so a later external re-creation cannot be overwritten silently (G9).
+        var declined = new WindowsDialogsAndExplorer.SaveDialogEvents(_ => exists);
+        Assert.AreEqual(0, declined.OnOverwrite(IntPtr.Zero, existing, out _));
+        exists = false;
+        Assert.AreEqual(0, declined.OnFileOk(IntPtr.Zero));
+        Assert.IsFalse(declined.WasOverwritten(@"C:\temp\existing.png"), "declined overwrite must not authorize a later unprompted overwrite");
+
+        Assert.AreNotEqual(0u, WindowsDialogsAndExplorer.SaveDialogFlags & WindowsDialogsAndExplorer.FosOverwritePrompt, "native save dialog sets FOS_OVERWRITEPROMPT (S16)");
+        Assert.AreEqual(@"\\?\C:\temp\literal-dot.", WindowsDialogsAndExplorer.FinalPath(@"\\?\C:\temp\literal-dot."), "FinalPath preserves \\\\?\\ when the leaf ends in a dot");
+    }
+
+    private sealed class FakeSaveShellItem(string path) : WindowsDialogsAndExplorer.IShellItem
+    {
+        public int BindToHandler(IntPtr bindContext, in Guid handler, in Guid riid, out IntPtr result)
+        {
+            result = IntPtr.Zero;
+            return unchecked((int)0x80004001);
+        }
+
+        public int GetParent(out WindowsDialogsAndExplorer.IShellItem parent)
+        {
+            parent = null!;
+            return unchecked((int)0x80004001);
+        }
+
+        public int GetDisplayName(uint sigdn, out IntPtr name)
+        {
+            name = System.Runtime.InteropServices.Marshal.StringToCoTaskMemUni(path);
+            return 0;
+        }
+
+        public int GetAttributes(uint mask, out uint attributes)
+        {
+            attributes = 0;
+            return unchecked((int)0x80004001);
+        }
+
+        public int Compare(WindowsDialogsAndExplorer.IShellItem other, uint hint, out int order)
+        {
+            order = 0;
+            return unchecked((int)0x80004001);
+        }
+    }
+
     /// <summary>The File Explorer windows showing <paramref name="folder"/>, as the shell lists its open windows.</summary>
     private static List<dynamic> ExplorerWindowsOn(string folder)
     {

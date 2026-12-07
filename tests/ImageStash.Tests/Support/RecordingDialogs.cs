@@ -16,6 +16,9 @@ public sealed class RecordingDialogs : IDialogsAndExplorer
     /// <summary>What the next save pickers answer: the chosen path, or null when cancelled.</summary>
     public Func<Task<string?>> SaveAnswer { get; set; } = () => Task.FromResult<string?>(null);
 
+    /// <summary>What the next confirmation-carrying save pickers answer; unset, wraps <see cref="SaveAnswer"/> with <see cref="File.Exists"/>.</summary>
+    public Func<Task<SavedFileChoice?>>? SaveChoiceAnswer { get; set; }
+
     /// <summary>The files the Open-with dialog was asked on, in order.</summary>
     public List<string> OpenedWith { get; } = [];
 
@@ -58,6 +61,18 @@ public sealed class RecordingDialogs : IDialogsAndExplorer
     {
         SavePickers.Add((title, suggestedFileName, fileType));
         return SaveAnswer();
+    }
+
+    public async Task<SavedFileChoice?> SaveFileWithConfirmation(TopLevel owner, string title, string suggestedFileName, PickerFilter fileType)
+    {
+        SavePickers.Add((title, suggestedFileName, fileType));
+        if (SaveChoiceAnswer is not null)
+        {
+            return await SaveChoiceAnswer();
+        }
+
+        var chosen = await SaveAnswer();
+        return chosen is null ? null : new SavedFileChoice(chosen, File.Exists(chosen));
     }
 
     public Task<Outcome> OpenWith(TopLevel owner, string path)
