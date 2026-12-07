@@ -5,6 +5,13 @@ using ImageStash.Layers;
 namespace ImageStash.Store;
 
 /// <summary>
+/// Result of Save as new item: the copy outcome, plus the updated source item whenever <c>FinishBeforeChange</c>
+/// published a pending Save, Revert, or Rename on the source item so the caller can refresh its clipboard regardless
+/// of whether the copy succeeded or failed (G17, G26).
+/// </summary>
+internal sealed record SaveAsNewItemResult(Outcome<StashItem> Copy, StashItem? PublishedSource);
+
+/// <summary>
 /// Save as new item (G26, State: Save as new item, Every change, File names; F6, F7, G12, G28, R9). Store copies the
 /// item's original into <c>.work\</c>; one transaction inserts a second item with the same tags, not favorite, named
 /// with a counter, the original's record and hash copied, the layers with equal revisions and the render's facts, and
@@ -29,39 +36,51 @@ internal static class ItemSaveAsNewItem
     /// and leaves the render the caller's; a pending change of the item is finished first, or the call refused. From the
     /// insert on, a refused step fails after it, the new row unlisted, for the next start to remove.
     /// </summary>
-    public static Outcome<StashItem> SaveAsNewItem(StoreContext store, StashItem item, LayerList layers, RenderedPicture? render, ReadOnlyMemory<byte>? expectedOriginalSha256 = null)
+    public static Outcome<StashItem> SaveAsNewItem(StoreContext store, StashItem item, LayerList layers, RenderedPicture? render, ReadOnlyMemory<byte>? expectedOriginalSha256 = null) =>
+        SaveAsNewItemWithSource(store, item, layers, render, expectedOriginalSha256).Copy;
+
+    /// <summary>As <see cref="SaveAsNewItem"/>, also reporting when <c>FinishBeforeChange</c> published a pending Save, Revert, or Rename on the source item.</summary>
+    public static SaveAsNewItemResult SaveAsNewItemWithSource(StoreContext store, StashItem item, LayerList layers, RenderedPicture? render, ReadOnlyMemory<byte>? expectedOriginalSha256 = null)
     {
         var listed = ItemSave.ListedRow(store, item, Action);
         if (!listed.Succeeded)
         {
-            return listed.Failure;
+            return new SaveAsNewItemResult(listed.Failure, null);
         }
 
         var row = listed.Value!;
         if (ItemSave.Mismatch(store, row, layers, render, CopyTakesNoRender, expectedOriginalSha256) is { } mismatch)
         {
-            return new Failure(Action, row.Subject, mismatch);
+            return new SaveAsNewItemResult(new Failure(Action, row.Subject, mismatch), null);
         }
 
+        StashItem? publishedSource = null;
         if (row.Files.Steps.Count > 0)
         {
+            var pendingKind = PendingStepRecovery.ClassifySteps(row.Files.Steps);
             // The copy is made of the original where the item's own change left it, never while that change is pending.
             if (PendingStepRecovery.FinishBeforeChange(store, row.Files, row.Name, Action) is { } unfinished)
             {
-                return unfinished;
+                // State: A live failure: while pending steps stay on the row, no clipboard refresh happens (G26).
+                return new SaveAsNewItemResult(unfinished, null);
+            }
+
+            if (pendingKind is PendingStepKind.Save or PendingStepKind.Revert or PendingStepKind.Rename)
+            {
+                publishedSource = ItemQueries.Item(store, item.Id).Value ?? item;
             }
 
             listed = ItemSave.ListedRow(store, item, Action);
             if (!listed.Succeeded)
             {
-                return listed.Failure;
+                return new SaveAsNewItemResult(listed.Failure, publishedSource);
             }
 
             row = listed.Value!;
             // As Save judges it: a pending adoption finished just now has made another file the original (Approach).
             if (ItemSave.Mismatch(store, row, layers, render, CopyTakesNoRender, expectedOriginalSha256) is { } changed)
             {
-                return new Failure(Action, row.Subject, changed);
+                return new SaveAsNewItemResult(new Failure(Action, row.Subject, changed), publishedSource);
             }
         }
 
@@ -69,7 +88,7 @@ internal static class ItemSaveAsNewItem
         var copied = WorkFolder.CopyIn(store, row.Files.OriginalPath(store.Folder), Action);
         if (!copied.Succeeded)
         {
-            return copied.Failure with { Subject = row.Subject };
+            return new SaveAsNewItemResult(copied.Failure with { Subject = row.Subject }, publishedSource);
         }
 
         var copy = copied.Value!;
@@ -78,7 +97,7 @@ internal static class ItemSaveAsNewItem
         if (!inserted.Succeeded)
         {
             store.RetryHeldFile("Discard a copy", copy, () => File.Delete(copy));
-            return inserted.Failure;
+            return new SaveAsNewItemResult(inserted.Failure, publishedSource);
         }
 
         var (asCommitted, steps) = inserted.Value;
@@ -88,12 +107,12 @@ internal static class ItemSaveAsNewItem
             var placed = store.RetryHeldFile(Action, from, () => File.Move(from, step.ToPath(store.Folder)));
             if (!placed.Succeeded)
             {
-                return ItemQueries.AfterCommit(store, asCommitted, placed.Failure with { Subject = asCommitted.Name });
+                return new SaveAsNewItemResult(ItemQueries.AfterCommit(store, asCommitted, placed.Failure with { Subject = asCommitted.Name }), publishedSource);
             }
         }
 
         var cleared = store.Change(Action, () => store.Execute("UPDATE items SET pending_steps = NULL WHERE id = $id", ("$id", asCommitted.Id)));
-        return ItemQueries.AfterCommit(store, asCommitted, cleared.Failure);
+        return new SaveAsNewItemResult(ItemQueries.AfterCommit(store, asCommitted, cleared.Failure), publishedSource);
     }
 
     /// <summary>

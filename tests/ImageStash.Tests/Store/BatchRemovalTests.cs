@@ -459,6 +459,28 @@ public sealed class BatchRemovalTests
         Assert.IsEmpty((await store.Item(existing.Id)).Value!.Tags);
     }
 
+    [TestMethod]
+    public async Task RemoveWithStatusReportsWhetherTheFinishedPictureFileWasRemoved()
+    {
+        using var stash = new TestStash();
+        var store = await stash.OpenCleanly();
+        var kept = await stash.ImportFixture("kept", "still.png");
+        var partial = (await stash.SaveEdit(await stash.ImportFixture("partial", "transparent.png"), EditedItems.BlackBoxAndBox)).Value!;
+
+        stash.RecycleBin.Refusing = path => string.Equals(path, kept.FilePath, StringComparison.OrdinalIgnoreCase);
+        var keptResult = (await store.RemoveWithStatus([kept.Id])).Single();
+        Assert.IsFalse(keptResult.Outcome.Succeeded);
+        Assert.IsFalse(keptResult.FinishedFileRemoved, "finished picture was refused and remains on disk");
+
+        var originalPath = stash.Folder.InOriginals("partial.png");
+        stash.RecycleBin.Refusing = path => string.Equals(path, originalPath, StringComparison.OrdinalIgnoreCase);
+        var partialResult = (await store.RemoveWithStatus([partial.Id])).Single();
+        Assert.IsFalse(partialResult.Outcome.Succeeded);
+        Assert.IsTrue(partialResult.FinishedFileRemoved, "finished picture was recycled before originals\\ failed");
+        Assert.IsFalse(File.Exists(partial.FilePath));
+        Assert.IsTrue(File.Exists(originalPath));
+    }
+
     // Read through a second connection while the store's own holds no transaction.
     private static bool MarkedOnDisk(TestStash stash, string fileName)
     {

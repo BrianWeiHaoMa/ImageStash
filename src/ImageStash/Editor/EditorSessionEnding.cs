@@ -94,7 +94,7 @@ public sealed partial class EditorSession
             result = !read.Succeeded ? new EditResult(EditEnding.Refused, null, read.Failure, null)
                 : read.Value is not { } edit ? new EditResult(EditEnding.Gone, null, null, null)
                 : replaced ? new EditResult(EditEnding.Refused, null, Failure.Refusal(asNewItem ? ItemSaveAsNewItem.Action : ItemSave.Action, Subject, OriginalReplaced), null)
-                : asNewItem ? await Continued(await SavedEdit.SaveAsNew(store, edit.Item, edit, layers, renderer, heldFileRetry), edit.Item)
+                : asNewItem ? await Continued(await SavedEdit.SaveAsNewWithSource(store, edit.Item, edit, layers, renderer, heldFileRetry), edit.Item)
                 : await Judged(await SavedEdit.Save(store, edit.Item, edit, layers, renderer, heldFileRetry), edit.Item);
             if (result.Ending == EditEnding.Refused)
             {
@@ -137,12 +137,16 @@ public sealed partial class EditorSession
         : await Gone(item) ? new EditResult(EditEnding.Gone, null, null, null)
         : new EditResult(EditEnding.Refused, null, saved.Failure, null);
 
-    private async Task<EditResult> Continued(Outcome<StashItem> saved, StashItem item)
+    private async Task<EditResult> Continued(SaveAsNewItemResult outcome, StashItem item)
     {
+        var saved = outcome.Copy;
+        var source = outcome.PublishedSource;
         if (!saved.Succeeded)
         {
             // A refused copy leaves the editor on the source, even when the copy's files have all landed.
-            return saved.Value is null && await Gone(item) ? new EditResult(EditEnding.Gone, null, null, null) : new EditResult(EditEnding.Refused, null, saved.Failure, null);
+            return saved.Value is null && await Gone(item)
+                ? new EditResult(EditEnding.Gone, null, null, null) { PublishedSource = source }
+                : new EditResult(EditEnding.Refused, null, saved.Failure, null) { PublishedSource = source };
         }
 
         var made = saved.Value!;
@@ -150,13 +154,13 @@ public sealed partial class EditorSession
         if (reread.Value is not { } next)
         {
             // The new item is in the stash, but the session cannot go on with it.
-            return new EditResult(EditEnding.FailedAfterCommit, made, reread.Failure ?? new Failure("Save as new item", ItemQueries.Named(made.Name, made.FileName), "it is no longer in the stash"), null);
+            return new EditResult(EditEnding.FailedAfterCommit, made, reread.Failure ?? new Failure("Save as new item", ItemQueries.Named(made.Name, made.FileName), "it is no longer in the stash"), null) { PublishedSource = source };
         }
 
         var retargeted = await RetargetFrames(next);
         if (!retargeted.Succeeded)
         {
-            return new EditResult(EditEnding.FailedAfterCommit, made, retargeted.Failure, null);
+            return new EditResult(EditEnding.FailedAfterCommit, made, retargeted.Failure, null) { PublishedSource = source };
         }
 
         // G25: after Save, the layers are the only history, and the stacks never belonged to the new item.
@@ -165,7 +169,7 @@ public sealed partial class EditorSession
         undo.Clear();
         redo.Clear();
         RaiseChanged();
-        return new EditResult(EditEnding.Continued, next.Item, null, null);
+        return new EditResult(EditEnding.Continued, next.Item, null, null) { PublishedSource = source };
     }
 
     private async Task<bool> Gone(StashItem item) => (await store.Item(item.Id)) is { Succeeded: true, Value: null };
@@ -239,4 +243,7 @@ public sealed record EditResult(EditEnding Ending, StashItem? Item, Failure? Fai
 {
     /// <summary>Whether the session has ended with it.</summary>
     public bool Ends => Ending is EditEnding.Saved or EditEnding.FailedAfterCommit or EditEnding.Gone or EditEnding.Cancelled;
+
+    /// <summary>The source item when Save as new item implicitly published a pending Save, Revert, or Rename on it (G17, G26).</summary>
+    internal StashItem? PublishedSource { get; init; }
 }

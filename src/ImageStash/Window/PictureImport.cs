@@ -39,9 +39,10 @@ public sealed class PictureImport(TimeSpan heldFileRetry, Action<Failure> named)
         }
 
         var read = await Task.Run(() => MediaDecoder.ReadFacts(staged.Value!, picture.Name, heldFileRetry));
-        if (read.Succeeded && read.Value!.Facts.Format != ImageFormat.Png)
+        if (read.Succeeded && (read.Value!.Facts.Format != ImageFormat.Png || (picture.Png is { } raw && TruncationCheck.IsAnimatedPng(raw))))
         {
-            // GIF or WebP bytes a program labelled PNG: ImportCommit would keep them as an animated .gif or .webp item.
+            // GIF or WebP bytes a program labelled PNG, or APNG bytes (acTL before IDAT): re-encode frame 0 as a still
+            // PNG so pasted/stashed clipboard images never stay animated (F3, G13).
             var first = await Task.Run(() => FirstFrameAsPng(staged.Value!, picture.Name));
             // Named at once, whatever becomes of the picture; the next start's clearing of .work\ removes the copy.
             if ((await store.Discard(staged.Value!)).Failure is { } leftOver)

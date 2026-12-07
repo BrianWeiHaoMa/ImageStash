@@ -194,6 +194,15 @@ public sealed class StashStore : IDisposable
                 () => ItemQueries.Confirm(store, action, items),
                 () => ItemQueries.RefuseConfirm(store, action, items, StoreThread.ClosedReason));
 
+    /// <summary>Resolves and confirms <paramref name="ids"/> in one operation after <see cref="RunningAdoptions"/> clears (G17, G26, G27).</summary>
+    internal Task<Confirmation> ConfirmByIds(IReadOnlyList<long> ids, string action, string fallbackSubject) =>
+        store.MoveRefusal(action, fallbackSubject) is { } moving
+            ? Task.FromResult(ItemQueries.RefuseConfirmByIds(store, action, ids, fallbackSubject, moving.Reason))
+            : OnceAdoptionsHaveRun(
+                ids,
+                () => ItemQueries.ConfirmByIds(store, action, ids, fallbackSubject),
+                () => ItemQueries.RefuseConfirmByIds(store, action, ids, fallbackSubject, StoreThread.ClosedReason));
+
     /// <summary>
     /// Holds the file names of items a drag-out carries, as it starts and without waiting on the store's thread, until
     /// the hold is disposed; refused, naming <paramref name="action"/> and the item, when one of those names has gone to
@@ -416,8 +425,16 @@ public sealed class StashStore : IDisposable
         OnceUnlistedAdoptionsHaveRun([item.Id], () => ItemSaveAsNewItem.SaveAsNewItem(store, item, layers, render, expectedOriginalSha256),
             () => Failure.Refusal(ItemSaveAsNewItem.Action, ItemQueries.Named(item.Name, item.FileName), StoreThread.ClosedReason));
 
+    /// <summary>As <see cref="SaveAsNewItem"/>, also reporting when <c>FinishBeforeChange</c> published a pending source Save, Revert, or Rename.</summary>
+    internal Task<SaveAsNewItemResult> SaveAsNewItemWithSource(StashItem item, LayerList layers, RenderedPicture? render, ReadOnlyMemory<byte>? expectedOriginalSha256 = null) =>
+        OnceUnlistedAdoptionsHaveRun([item.Id], () => ItemSaveAsNewItem.SaveAsNewItemWithSource(store, item, layers, render, expectedOriginalSha256),
+            () => new SaveAsNewItemResult(Failure.Refusal(ItemSaveAsNewItem.Action, ItemQueries.Named(item.Name, item.FileName), StoreThread.ClosedReason), null));
+
     /// <summary>Removes the items, their files to the Recycle Bin; one outcome per identity, in order.</summary>
     public Task<IReadOnlyList<Outcome>> Remove(IReadOnlyList<long> ids) => thread.Run(() => BatchRemoval.Remove(store, ids));
+
+    /// <summary>As <see cref="Remove"/>, also reporting directly whether each item's finished picture file was removed.</summary>
+    internal Task<IReadOnlyList<RemovedItem>> RemoveWithStatus(IReadOnlyList<long> ids) => thread.Run(() => BatchRemoval.RemoveWithStatus(store, ids));
 
     /// <summary>
     /// An import's Undo (G12): the items it put in the stash removed as <see cref="Remove"/> removes them, the tags it

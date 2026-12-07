@@ -213,66 +213,6 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
         }
     }
 
-    /// <summary>The refresh after a Save or a Rename of <paramref name="saved"/>, or after a Move when it is null: every item of the latest write.</summary>
-    private async Task<Outcome> RefreshWritten(StashItem? saved)
-    {
-        await oneWriteAtATime.WaitAsync();
-        try
-        {
-            // Read inside the gate: a copy that ran before it may have put other items there since the Save was asked for.
-            var written = clipboard.LastWritten;
-            if ((saved is null ? written.Count == 0 : !written.Contains(saved.Id)) || listing.Store is not { } store)
-            {
-                return Outcome.Done;
-            }
-
-            var subject = saved is null ? "the clipboard" : Subject([saved]);
-            SetBusy(saved is null ? "Updating the clipboard…" : $"Updating {subject} on the clipboard…");
-            var present = new List<StashItem>();
-            foreach (var id in written.Distinct())
-            {
-                var read = await store.Item(id);
-                if (!read.Succeeded)
-                {
-                    // Named as the refresh, so the user knows the clipboard still holds the picture from before the Save.
-                    return Named(new Failure(RefreshAction, subject, ItemQueries.Unreadable(read.Failure)));
-                }
-
-                if (read.Value is { } item)
-                {
-                    present.Add(item);
-                }
-            }
-
-            using var confirmed = await store.Confirm(present, RefreshAction);
-            // Only an item gone from the stash since is left out; one the store could not confirm stops the refresh, named.
-            if (confirmed.Items.FirstOrDefault(answer => !answer.Succeeded && answer.Failure.Reason != ItemFactChange.NotInStash) is { } unconfirmed)
-            {
-                return Named(unconfirmed.Failure!);
-            }
-
-            var current = confirmed.Items.Where(answer => answer.Succeeded).Select(answer => answer.Value!).ToList();
-            if (saved is null ? current.Count == 0 : current.All(item => item.Id != saved.Id))
-            {
-                return Outcome.Done;
-            }
-
-            var content = await Content(current);
-            if (!content.Succeeded)
-            {
-                return Named(content.Failure);
-            }
-
-            var again = await clipboard.WriteAgain(saved?.Id ?? current[0].Id, content.Value!, heldClipboardRetry);
-            return again.Succeeded ? Outcome.Done : Named(again.Failure with { Action = RefreshAction, Subject = Subject(current) });
-        }
-        finally
-        {
-            SetBusy(null);
-            oneWriteAtATime.Release();
-        }
-    }
-
     /// <summary>
     /// Enter, a double-click and the item menu's first entry: with a paste target, the paste into it; with none, the copy (G8).
     /// </summary>

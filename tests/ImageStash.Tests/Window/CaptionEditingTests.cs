@@ -212,11 +212,15 @@ public sealed class CaptionEditingTests
             heldOriginal?.Dispose();
         }
 
-        AssertRefusal(listed, refused, HeldFileRetry.HeldReason);
+        AssertRefusal(listed, refused, HeldFileRetry.HeldReason, expectSourceRefresh: true);
         Assert.HasCount(1, stash.RenderCalls);
         Assert.IsEmpty(EditedItems.Row(stash, source.Id).Steps, "the older Save has finished");
         Assert.AreEqual(source.Id, stash.SqlQueryWhileOpen("SELECT id FROM items", row => row.GetInt64(0)).Single());
-        CollectionAssert.AreNotEqual(oldBytes, File.ReadAllBytes(source.FilePath));
+        var newBytes = File.ReadAllBytes(source.FilePath);
+        CollectionAssert.AreNotEqual(oldBytes, newBytes);
+        var (savedItem, refreshedContent, _) = listed.Clipboard.WrittenAgain.Single();
+        Assert.AreEqual(source.Id, savedItem, "G26: finishing the source's pending Save refreshes its clipboard even when the copy is refused");
+        CollectionAssert.AreEqual(newBytes, refreshedContent.Png);
         Assert.AreSame(session, listed.Editing.Session);
         Assert.IsTrue(listed.Editing.Cancel());
         await AssertMatchesStore(listed, []);
@@ -263,14 +267,17 @@ public sealed class CaptionEditingTests
         session.SetTypedText("platypus");
     }
 
-    private static void AssertRefusal(ListedStash listed, Outcome refused, string reason)
+    private static void AssertRefusal(ListedStash listed, Outcome refused, string reason, bool expectSourceRefresh = false)
     {
         Assert.IsFalse(refused.Succeeded);
         Assert.AreEqual(Editing.SaveAsNewItemAction, refused.Failure.Action);
         Assert.Contains(reason, refused.Failure.Reason);
         Assert.AreEqual(refused.Failure.Sentence, listed.Notices.Shown.Single().Text);
         Assert.IsEmpty(listed.Clipboard.Written);
-        Assert.IsEmpty(listed.Clipboard.WrittenAgain);
+        if (!expectSourceRefresh)
+        {
+            Assert.IsEmpty(listed.Clipboard.WrittenAgain);
+        }
     }
 
     private static async Task AssertMatchesStore(ListedStash listed, long[] ids)

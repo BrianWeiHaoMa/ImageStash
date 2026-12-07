@@ -281,6 +281,95 @@ public sealed class CaptureUndoClipboardTests
         Assert.IsNull(listed.Clipboard.Holds);
     }
 
+    [TestMethod]
+    public async Task ARefusedRemoveAfterAConcurrentRenamePreservesTheSurvivingCapturesClipboard()
+    {
+        using var listed = await ListedStash.Open(storeRetry: TimeSpan.FromSeconds(5));
+        listed.Selection.Answer = new SelectedRegion(RecordingScreen.Primary, Region);
+        var shot = await Screenshot(listed);
+        var oldPath = shot.FilePath;
+        listed.Stash.SqlWhileOpen(
+            "CREATE TRIGGER refuse_mark_deleted BEFORE UPDATE OF deleted ON items WHEN NEW.deleted = 1 BEGIN SELECT RAISE(ABORT, 'removal refused'); END");
+
+        // Hold oldPath while Rename starts and retries, invoke Undo during Rename's retry, then release so Rename
+        // moves the file and refreshes the clipboard before Remove fails on the trigger.
+        Task undoing;
+        using (var hold = TestStash.Hold(oldPath))
+        {
+            var renaming = listed.Renaming.Rename(shot, "renamed");
+            await Handing.Eventually(() => HasPendingSteps(listed.Stash, shot.Id));
+            undoing = listed.Notifications.Undo(listed.Notifications.Shown.Single());
+            hold.Dispose();
+            var renameResult = await renaming;
+            Assert.IsTrue(renameResult.Succeeded, renameResult.Failure?.Sentence);
+        }
+
+        await undoing;
+        var survivor = (await listed.Stash.All()).Single();
+        Assert.AreEqual("renamed", survivor.Name);
+        Assert.IsFalse(File.Exists(oldPath), "old path moved by concurrent rename");
+        Assert.IsTrue(File.Exists(survivor.FilePath), "capture survived at its renamed path");
+        Assert.IsEmpty(listed.Clipboard.EmptiesAsked, "surviving capture's clipboard must not be emptied (G16)");
+        CollectionAssert.AreEqual(new[] { survivor.FilePath }, listed.Clipboard.Holds!.FilePaths.ToList());
+    }
+
+    [TestMethod]
+    public async Task APartialRemovalRecyclingFinishedPictureBeforeOriginalsFailsEmptiesClipboard()
+    {
+        using var listed = await Taking();
+        var shot = await Screenshot(listed);
+        var edited = (await listed.Stash.SaveEdit(shot, EditedItems.BlackBoxAndBox)).Value!;
+        await listed.Listing.Refresh();
+        Assert.IsTrue((await listed.Handoff.Copy(null!, [edited])).Succeeded);
+        var originalPath = listed.Stash.Folder.InOriginals(Path.GetFileName(edited.FilePath));
+        listed.Stash.RecycleBin.Refusing = path => string.Equals(path, originalPath, StringComparison.OrdinalIgnoreCase);
+
+        OnControls(() => UndoOnTheCard(listed));
+
+        Assert.IsFalse(File.Exists(edited.FilePath), "finished picture was recycled");
+        Assert.IsTrue(File.Exists(originalPath), "original stayed when its recycle failed");
+        Assert.IsTrue(listed.Notifications.Shown.Any(notice => notice.Text.StartsWith("Couldn't move to the Recycle Bin", StringComparison.Ordinal)), Shown(listed));
+        CollectionAssert.AreEqual(new[] { edited.Id }, listed.Clipboard.EmptiesAsked, "Store receipt drives EmptyClipboardOf even when Remove partially fails (G16)");
+        Assert.IsNull(listed.Clipboard.Holds);
+    }
+
+    [TestMethod]
+    public async Task CaptureUndoDoesNotDeadlockAnInterleavedHandoffPaste()
+    {
+        using var listed = await Taking();
+        var shot = await Screenshot(listed);
+        var inRemove = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRemove = new ManualResetEventSlim(false);
+        listed.Stash.RecycleBin.BeforeEach = _ =>
+        {
+            inRemove.TrySetResult();
+            releaseRemove.Wait(TimeSpan.FromSeconds(5));
+        };
+
+        // CaptureNotification.Undo holds DuringItemMutation while inside store.RemoveWithStatus.
+        ControlThread.Run(() => CaptureCardPresses.Click(CaptureCardPresses.Newest(listed.Notifications), "Undo"));
+        await inRemove.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Handoff.Paste acquires oneWriteAtATime synchronously before parking in BeginActivePaste on DuringItemMutation.
+        var paste = listed.Handoff.Paste(null!, [shot], new PasteTarget(1, "Slack"), new PasteHide(() => true));
+        Assert.IsFalse(paste.IsCompleted, "Paste is parked in BeginActivePaste while holding oneWriteAtATime");
+        releaseRemove.Set();
+
+        await Task.WhenAll(paste, Handing.Eventually(() => !listed.CaptureNotification.Undoing)).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsEmpty(await listed.Stash.All());
+        Assert.IsNull(listed.Clipboard.Holds, "Undo released DuringItemMutation before calling EmptyClipboardOf (G16)");
+    }
+
+    private static bool HasPendingSteps(TestStash stash, long id)
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={stash.Folder.StoreFile};Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT pending_steps FROM items WHERE id = $id";
+        command.Parameters.AddWithValue("$id", id);
+        return command.ExecuteScalar() is string { Length: > 0 };
+    }
+
     private static async Task<ListedStash> Taking(bool alsoCopy = true)
     {
         var listed = await ListedStash.Open();

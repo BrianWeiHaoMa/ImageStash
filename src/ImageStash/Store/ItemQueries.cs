@@ -309,27 +309,7 @@ internal static class ItemQueries
         }
 
         var firsts = items.DistinctBy(item => item.Id).ToList();
-        var read = store.Read(action, () =>
-        {
-            var answers = new Dictionary<long, Outcome<StashItem>>();
-            foreach (var item in firsts)
-            {
-                var tags = store.Query("SELECT tag FROM tags WHERE item_id = $id ORDER BY rowid", r => r.GetString(0), ("$id", item.Id));
-                var rows = store.Query(
-                    $"SELECT {StashItem.Columns}, i.deleted FROM items i WHERE i.id = $id",
-                    r => (Listed: r.GetBoolean(StashItem.ColumnCount) ? null : StashItem.ListedFromRow(r, store, tags), Name: r.GetString(1), FinishedFile: r.GetString(4)),
-                    ("$id", item.Id));
-                answers[item.Id] = rows switch
-                {
-                    [{ Listed: { } now }] => Outcome<StashItem>.Of(now),
-                    [var row] => Outcome<StashItem>.Fail(Failure.Refusal(action, Named(row.Name, row.FinishedFile), ItemFactChange.NotInStash)),
-                    // A row that is gone holds no name any more, so the item is named as the caller was shown it (G35).
-                    _ => Outcome<StashItem>.Fail(Failure.Refusal(action, Named(item.Name, item.FileName), ItemFactChange.NotInStash)),
-                };
-            }
-
-            return answers;
-        });
+        var read = store.Read(action, () => firsts.ToDictionary(item => item.Id, item => ConfirmRow(store, action, item.Id, Named(item.Name, item.FileName))));
         var confirmed = read.Succeeded ? read.Value! : AsHandedIn(store, action, firsts, read.Failure);
         var held = store.InHand.Hold(confirmed.Values.Where(answer => answer.Succeeded).Select(answer => answer.Value!));
         return new Confirmation(items.Select(item => confirmed[item.Id]).ToList(), held);
@@ -338,6 +318,82 @@ internal static class ItemQueries
     /// <summary>Refuses every item in a confirmation with <paramref name="reason"/> without touching SQLite or holding names.</summary>
     public static Confirmation RefuseConfirm(StoreContext store, string action, IReadOnlyList<StashItem> items, string reason) =>
         new([.. items.Select(item => Outcome<StashItem>.Fail(Failure.Refusal(action, Named(item.Name, item.FileName), reason)))], store.InHand.Hold([]));
+
+    /// <summary>
+    /// Resolves and confirms <paramref name="ids"/> in one store operation for clipboard refresh (G17, G26, G27, G35):
+    /// recovers any undeleted row left unlisted by a stopped Open with… adoption or Undo (failing named if recovery is
+    /// still refused, so the caller preserves <c>LastWritten</c>), returns listed items with their file names held in
+    /// <see cref="NamesInHand"/>, and marks only genuinely deleted or missing rows as <see cref="ItemFactChange.NotInStash"/>.
+    /// </summary>
+    public static Confirmation ConfirmByIds(StoreContext store, string action, IReadOnlyList<long> ids, string fallbackSubject)
+    {
+        if (store.MoveRefusal(action, fallbackSubject) is { } moving)
+        {
+            return RefuseConfirmByIds(store, action, ids, fallbackSubject, moving.Reason);
+        }
+
+        var firsts = ids.Distinct().ToList();
+        var answers = new Dictionary<long, Outcome<StashItem>>();
+        var toRead = new List<long>();
+        foreach (var id in firsts)
+        {
+            var recovered = PendingStepRecovery.RecoverUnlistedAdoption(store, id, action);
+            if (!recovered.Succeeded)
+            {
+                answers[id] = Outcome<StashItem>.Fail(
+                    string.Equals(recovered.Failure.Subject, StashFolder.StoreFileName, StringComparison.OrdinalIgnoreCase)
+                        ? new Failure(action, fallbackSubject, Unreadable(recovered.Failure))
+                        : recovered.Failure);
+            }
+            else
+            {
+                toRead.Add(id);
+            }
+        }
+
+        if (toRead.Count > 0)
+        {
+            var read = store.Read(action, () => toRead.ToDictionary(id => id, id => ConfirmRow(store, action, id, id.ToString())));
+            if (read.Succeeded)
+            {
+                foreach (var (id, answer) in read.Value!)
+                {
+                    answers[id] = answer;
+                }
+            }
+            else
+            {
+                var unreadable = new Failure(action, fallbackSubject, Unreadable(read.Failure));
+                foreach (var id in toRead)
+                {
+                    answers[id] = Outcome<StashItem>.Fail(unreadable);
+                }
+            }
+        }
+
+        var held = store.InHand.Hold(answers.Values.Where(answer => answer.Succeeded).Select(answer => answer.Value!));
+        return new Confirmation(ids.Select(id => answers[id]).ToList(), held);
+    }
+
+    private static Outcome<StashItem> ConfirmRow(StoreContext store, string action, long id, string missingSubject)
+    {
+        var tags = store.Query("SELECT tag FROM tags WHERE item_id = $id ORDER BY rowid", r => r.GetString(0), ("$id", id));
+        var rows = store.Query(
+            $"SELECT {StashItem.Columns}, i.deleted FROM items i WHERE i.id = $id",
+            r => (Listed: r.GetBoolean(StashItem.ColumnCount) ? null : StashItem.ListedFromRow(r, store, tags), Name: r.GetString(1), FinishedFile: r.GetString(4)),
+            ("$id", id));
+        return rows switch
+        {
+            [{ Listed: { } now }] => Outcome<StashItem>.Of(now),
+            [var row] => Outcome<StashItem>.Fail(Failure.Refusal(action, Named(row.Name, row.FinishedFile), ItemFactChange.NotInStash)),
+            // A row that is gone holds no name any more, so the item is named as the caller knew it (G35).
+            _ => Outcome<StashItem>.Fail(Failure.Refusal(action, missingSubject, ItemFactChange.NotInStash)),
+        };
+    }
+
+    /// <summary>Refuses every identity in a clipboard-refresh confirmation with <paramref name="reason"/> without touching SQLite or holding names.</summary>
+    public static Confirmation RefuseConfirmByIds(StoreContext store, string action, IReadOnlyList<long> ids, string subject, string reason) =>
+        new([.. ids.Select(_ => Outcome<StashItem>.Fail(Failure.Refusal(action, subject, reason)))], store.InHand.Hold([]));
 
     /// <summary>Why an action on an item failed while the store could not be read, as <paramref name="unread"/> says it (G35).</summary>
     public static string Unreadable(Failure unread) => $"the stash could not be read ({unread.Subject}: {unread.Reason})";

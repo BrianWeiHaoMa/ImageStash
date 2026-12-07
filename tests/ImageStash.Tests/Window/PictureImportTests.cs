@@ -58,6 +58,57 @@ public sealed class PictureImportTests
     }
 
     [TestMethod]
+    public async Task ClipboardApngBytesAreFlattenedToASingleFramePngWhileImportedApngFileKeepsItsBytes()
+    {
+        using var listed = await ListedStash.Open();
+        var store = listed.Stash.Store!;
+        var apng = MediaFixtures.Bytes("animated.png");
+        Assert.IsTrue(HasChunk(apng, "acTL"u8), "fixture carries an APNG acTL chunk");
+        Assert.IsTrue(HasChunk(apng, "fdAT"u8), "fixture carries an APNG fdAT chunk");
+        var pictures = new PictureImport(TestStash.ShortRetry, _ => Assert.Fail("nothing to name"));
+
+        var pasted = await pictures.Save(store, new PastedPicture("pasted-apng", apng, null), [], ArrivalKind.WindowPasteImage);
+        Assert.AreEqual(ImportResultKind.Added, pasted.Result);
+        var savedBytes = File.ReadAllBytes(pasted.Item!.FilePath);
+        Assert.IsFalse(HasChunk(savedBytes, "acTL"u8), "clipboard APNG flattened: no acTL chunk (G13)");
+        Assert.IsFalse(HasChunk(savedBytes, "fdAT"u8), "clipboard APNG flattened: no fdAT chunk (G13)");
+        Assert.IsFalse(pasted.Item.Facts.Animated);
+        CollectionAssert.AreEqual(MediaFixtures.FirstFrame(MediaFixtures.Path("animated.png")).Pixels, MediaFixtures.FirstFrame(pasted.Item.FilePath).Pixels);
+
+        var imported = await listed.Import.Pick(_ => Task.FromResult<IReadOnlyList<string>?>([MediaFixtures.Path("animated.png")]), _ => { });
+        Assert.AreEqual(ImportResultKind.Added, imported.Single().Result);
+        CollectionAssert.AreEqual(apng, File.ReadAllBytes(imported.Single().Item!.FilePath), "imported APNG file keeps original bytes unchanged (F3)");
+    }
+
+    private static bool HasChunk(ReadOnlySpan<byte> bytes, ReadOnlySpan<byte> chunkType)
+    {
+        if (bytes.Length < 8)
+        {
+            return false;
+        }
+
+        var offset = 8;
+        while (offset <= bytes.Length - 12)
+        {
+            var length = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(offset, 4));
+            if (bytes.Slice(offset + 4, 4).SequenceEqual(chunkType))
+            {
+                return true;
+            }
+
+            var next = (long)offset + 12L + length;
+            if (next > bytes.Length)
+            {
+                return false;
+            }
+
+            offset = (int)next;
+        }
+
+        return false;
+    }
+
+    [TestMethod]
     public async Task BytesThatAreNoPictureAreUnreadableAndLeaveNothing()
     {
         using var stash = new TestStash();

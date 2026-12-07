@@ -214,6 +214,90 @@ public sealed class HandoffRefreshTests
         Assert.AreEqual(one.Id, listed.Clipboard.WrittenAgain.Single().SavedItem, "once it is copied, its Save refreshes the clipboard as usual");
     }
 
+    [TestMethod]
+    public async Task RefreshWrittenRecoversStoppedUnlistedAdoptionPeerAndKeepsBothOnClipboard()
+    {
+        using var listed = await ListedStash.Open();
+        var cat = await Listed(listed, "cat", "still.png");
+        var dog = await Listed(listed, "dog", "transparent.png");
+        await listed.Handoff.Copy(null!, [cat, dog]);
+
+        var rewrite = MediaFixtures.DistinctPng(5, 12, 10);
+        await OpenedWith.AwaitingRewrite(listed.Stash, cat, rewrite);
+        using (var hold = await ImageStash.Tests.Store.ItemSaveIdentityTests.HoldPlacedWorkFileDuringAdoption(listed.Stash, cat.Id))
+        {
+            Assert.IsNotNull(hold);
+        }
+
+        Assert.IsNull((await listed.Stash.Store!.Item(cat.Id)).Value, "cat is temporarily unlisted after stopped PlaceAdopted");
+
+        var renamed = await listed.Renaming.Rename(dog, "hound");
+        Assert.IsTrue(renamed.Succeeded, renamed.Failure?.Sentence);
+
+        var (savedItem, content, _) = listed.Clipboard.WrittenAgain.Single();
+        Assert.AreEqual(dog.Id, savedItem);
+        CollectionAssert.AreEqual(new[] { cat.Id, dog.Id }, content.Items.ToList(), "recovered adoption peer stays in LastWritten (G17, G26, G27)");
+        var recoveredCat = (await listed.Stash.Store.Item(cat.Id)).Value!;
+        var renamedDog = (await listed.Stash.Store.Item(dog.Id)).Value!;
+        CollectionAssert.AreEqual(rewrite, File.ReadAllBytes(recoveredCat.FilePath));
+        CollectionAssert.AreEqual(new[] { recoveredCat.FilePath, renamedDog.FilePath }, content.FilePaths.ToList());
+    }
+
+    [TestMethod]
+    public async Task RefreshWrittenRecoversStoppedUnlistedAdoptionUndoPeerAndKeepsBothOnClipboard()
+    {
+        using var listed = await ListedStash.Open();
+        var cat = await Listed(listed, "cat", "still.png");
+        var dog = await Listed(listed, "dog", "transparent.png");
+        await listed.Handoff.Copy(null!, [cat, dog]);
+
+        var rewrite = MediaFixtures.DistinctPng(5, 12, 10);
+        await OpenedWith.AwaitingRewrite(listed.Stash, cat, rewrite);
+        var adopted = await OpenedWith.Adopt(listed.Stash, cat.Id);
+        var heldOriginal = listed.Stash.Folder.InWork(OpenedWith.Undo(listed.Stash, cat.Id)!.HeldCopy!);
+        using (TestStash.Hold(heldOriginal))
+        {
+            Assert.IsFalse((await listed.Stash.Store!.UndoAdoption(cat.Id, adopted.RenderedRevision)).Succeeded);
+        }
+
+        Assert.IsNull((await listed.Stash.Store!.Item(cat.Id)).Value, "cat is temporarily unlisted after stopped RestoreHeld");
+
+        var renamed = await listed.Renaming.Rename(dog, "hound");
+        Assert.IsTrue(renamed.Succeeded, renamed.Failure?.Sentence);
+
+        var content = listed.Clipboard.WrittenAgain.Single().Content;
+        CollectionAssert.AreEqual(new[] { cat.Id, dog.Id }, content.Items.ToList(), "recovered adoption-Undo peer stays on clipboard");
+        var restoredCat = (await listed.Stash.Store.Item(cat.Id)).Value!;
+        var renamedDog = (await listed.Stash.Store.Item(dog.Id)).Value!;
+        CollectionAssert.AreEqual(MediaFixtures.Bytes("still.png"), File.ReadAllBytes(restoredCat.FilePath));
+        CollectionAssert.AreEqual(new[] { restoredCat.FilePath, renamedDog.FilePath }, content.FilePaths.ToList());
+    }
+
+    [TestMethod]
+    public async Task RefreshWrittenFailsNamedAndPreservesLastWrittenWhenUnlistedAdoptionRecoveryIsStillHeld()
+    {
+        using var listed = await ListedStash.Open();
+        var cat = await Listed(listed, "cat", "still.png");
+        var dog = await Listed(listed, "dog", "transparent.png");
+        await listed.Handoff.Copy(null!, [cat, dog]);
+
+        var rewrite = MediaFixtures.DistinctPng(5, 12, 10);
+        await OpenedWith.AwaitingRewrite(listed.Stash, cat, rewrite);
+        var adopted = await OpenedWith.Adopt(listed.Stash, cat.Id);
+        var heldOriginal = listed.Stash.Folder.InWork(OpenedWith.Undo(listed.Stash, cat.Id)!.HeldCopy!);
+        using (TestStash.Hold(heldOriginal))
+        {
+            Assert.IsFalse((await listed.Stash.Store!.UndoAdoption(cat.Id, adopted.RenderedRevision)).Succeeded);
+            var renamed = await listed.Renaming.Rename(dog, "hound");
+            Assert.IsTrue(renamed.Succeeded, renamed.Failure?.Sentence);
+        }
+
+        Assert.IsEmpty(listed.Clipboard.WrittenAgain, "refresh stopped without overwriting clipboard when recovery was refused");
+        CollectionAssert.AreEqual(new[] { cat.Id, dog.Id }, listed.Clipboard.LastWritten.ToList(), "LastWritten preserved intact (G27, G35)");
+        Assert.IsTrue(listed.Notices.Shown.Any(notice => notice.Text.Contains("Couldn't update the clipboard", StringComparison.Ordinal) && notice.Text.Contains("cat", StringComparison.Ordinal)),
+            string.Join(" | ", listed.Notices.Shown.Select(notice => notice.Text)));
+    }
+
     private static async Task<StashItem> Listed(ListedStash listed, string name, string fixture)
     {
         var item = await listed.Stash.ImportFixture(name, fixture);

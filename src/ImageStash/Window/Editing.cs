@@ -501,16 +501,31 @@ public sealed class Editing
         switch (result.Ending)
         {
             case EditEnding.Refused:
+                if (result.PublishedSource is { } refusedSource)
+                {
+                    await handoff.RefreshAfterSave(refusedSource);
+                }
+
                 return result.Failure!;
             case EditEnding.Continued:
                 await listing.Refresh();
                 await listing.ShowNewItem(result.Item!.Id);
+                if (result.PublishedSource is { } continuedSource)
+                {
+                    await handoff.RefreshAfterSave(continuedSource);
+                }
+
                 Continued?.Invoke(result.Item);
                 Changed?.Invoke();
                 return Outcome.Done;
             case EditEnding.Gone:
                 Close(session);
                 await listing.Refresh();
+                if (result.PublishedSource is { } goneSource)
+                {
+                    await handoff.RefreshAfterSave(goneSource);
+                }
+
                 Returned?.Invoke(new EditReturn(EditOrigin.Grid, null));
                 return Outcome.Done;
             default:
@@ -526,6 +541,11 @@ public sealed class Editing
                 ReturnTo(origin, result.Item!);
                 if (result.Failure is { } failed)
                 {
+                    if (result.PublishedSource is { } failedSource)
+                    {
+                        await handoff.RefreshAfterSave(failedSource);
+                    }
+
                     return failed;
                 }
 
@@ -606,18 +626,20 @@ public sealed class Editing
 
         var store = listing.Store!;
 
-        Outcome<StashItem> made;
+        SaveAsNewItemResult made;
         var words = Acting($"Saving “{Name(item)}” as a new item…");
         try
         {
             var read = await Read(store, item, SaveAsNewItemAction);
-            made = read.Succeeded ? await SavedEdit.SaveAsNew(store, read.Value!.Item, read.Value, read.Value.RenderedLayers, renderer, heldFileRetry) : read.Failure;
+            made = read.Succeeded
+                ? await SavedEdit.SaveAsNewWithSource(store, read.Value!.Item, read.Value, read.Value.RenderedLayers, renderer, heldFileRetry)
+                : new SaveAsNewItemResult(read.Failure, null);
             await listing.Refresh();
-            if (made.Succeeded)
+            if (made.Copy.Succeeded)
             {
                 // Listed and selected before the edit opens on it, so a Cancel leaves the copy selected (G26); still
                 // busy meanwhile, so a Move asked now waits for the edit (State: Move).
-                await listing.ShowNewItem(made.Value!.Id);
+                await listing.ShowNewItem(made.Copy.Value!.Id);
             }
         }
         finally
@@ -625,14 +647,24 @@ public sealed class Editing
             Acted(words);
         }
 
-        if (!made.Succeeded)
+        if (!made.Copy.Succeeded)
         {
-            return Named(made.Failure);
+            if (made.PublishedSource is { } publishedSource)
+            {
+                await handoff.RefreshAfterSave(publishedSource);
+            }
+
+            return Named(made.Copy.Failure);
         }
 
-        // Begun before any Move was asked, so it goes on to its edit as a Move waits.
-        var opened = Named(await Opening(made.Value!, from, startOn: null, begins: false));
-        if (Session?.Item is { } continued && continued.Id == made.Value!.Id)
+        // Begun before any Move was asked, so Opening starts immediately before any clipboard refresh wait (G26).
+        var opened = Named(await Opening(made.Copy.Value!, from, startOn: null, begins: false));
+        if (made.PublishedSource is { } refreshedSource)
+        {
+            await handoff.RefreshAfterSave(refreshedSource);
+        }
+
+        if (Session?.Item is { } continued && continued.Id == made.Copy.Value!.Id)
         {
             Continued?.Invoke(continued);
         }

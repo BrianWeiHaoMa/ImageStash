@@ -4,6 +4,12 @@ using ImageStash.Seams;
 namespace ImageStash.Store;
 
 /// <summary>
+/// One item's removal result: the overall outcome and whether the item's finished picture file was removed (or already
+/// gone), so callers such as Capture Undo clear the clipboard strictly when the finished picture is gone (G16).
+/// </summary>
+internal sealed record RemovedItem(Outcome Outcome, bool FinishedFileRemoved);
+
+/// <summary>
 /// Removing a batch of items (an import's Undo): the rows are marked deleted, which no query returns and which keep
 /// their file names reserved; the files go to the Recycle Bin (G29); then the rows are removed, in that order. A kill
 /// in between is finished at the next start (State: the Delete bullet). No held copy is made, because nothing undoes
@@ -25,12 +31,16 @@ internal static class BatchRemoval
     /// What else the removal takes back, run in the transaction that marks the rows, so a kill or a refusal leaves all of
     /// it or none (an import's Undo of the tags it gave items already in the stash, G12, G28).
     /// </param>
-    public static IReadOnlyList<Outcome> Remove(StoreContext store, IReadOnlyList<long> ids, Action? alsoWhenMarked = null)
+    public static IReadOnlyList<Outcome> Remove(StoreContext store, IReadOnlyList<long> ids, Action? alsoWhenMarked = null) =>
+        [.. RemoveWithStatus(store, ids, alsoWhenMarked).Select(item => item.Outcome)];
+
+    /// <summary>As <see cref="Remove"/>, also reporting directly whether each item's finished picture file was removed.</summary>
+    public static IReadOnlyList<RemovedItem> RemoveWithStatus(StoreContext store, IReadOnlyList<long> ids, Action? alsoWhenMarked = null)
     {
         var unfinished = UnfinishedChanges(store, ids);
         if (!unfinished.Succeeded)
         {
-            return ids.Select(_ => (Outcome)unfinished.Failure).ToList();
+            return ids.Select(_ => new RemovedItem(unfinished.Failure, FinishedFileRemoved: false)).ToList();
         }
 
         // Batch-level Undo (UndoImport) is atomic with marking added items: if any added item cannot finish its
@@ -41,9 +51,9 @@ internal static class BatchRemoval
             var subjects = store.Read(Action, () => ids.Distinct().ToDictionary(
                 id => id,
                 id => store.Query("SELECT name, finished_file FROM items WHERE id = $id", r => ItemQueries.Named(r.GetString(0), r.GetString(1)), ("$id", id)).SingleOrDefault() ?? id.ToString()));
-            return ids.Select(id => unfinished.Value.TryGetValue(id, out var refusedChange)
+            return ids.Select(id => new RemovedItem(unfinished.Value.TryGetValue(id, out var refusedChange)
                 ? (Outcome)refusedChange
-                : Failure.Refusal(Action, subjects.Succeeded ? subjects.Value![id] : id.ToString(), $"another item in the batch ({first.Subject}) cannot finish yet: {first.Reason}")).ToList();
+                : Failure.Refusal(Action, subjects.Succeeded ? subjects.Value![id] : id.ToString(), $"another item in the batch ({first.Subject}) cannot finish yet: {first.Reason}"), FinishedFileRemoved: false)).ToList();
         }
 
         using var changing = store.InHand.BeginItemChanges(ids);
@@ -64,7 +74,7 @@ internal static class BatchRemoval
         });
         if (!marked.Succeeded)
         {
-            return ids.Select(_ => (Outcome)marked.Failure).ToList();
+            return ids.Select(_ => new RemovedItem(marked.Failure, FinishedFileRemoved: false)).ToList();
         }
 
         if (marked.Value!.Count > 0)
@@ -72,7 +82,7 @@ internal static class BatchRemoval
             store.InHand.RecordItemsChanged(marked.Value.Select(row => row.Files.Id), store.Commits);
         }
 
-        var outcomes = RecycleInPlace(store, [.. marked.Value!.Select(row => row.Files)]);
+        var (outcomes, finishedRemoved) = RecycleInPlaceWithStatus(store, [.. marked.Value!.Select(row => row.Files)]);
         foreach (var row in marked.Value!.Where(row => row.HeldByDelete))
         {
             // Recycled on the Delete's behalf: its notice's Undo removes these entries as it does its own.
@@ -88,8 +98,14 @@ internal static class BatchRemoval
         // next start removes it, so it is still removed once.
         var removable = marked.Value!.Where(row => !row.HeldByDelete && !recycled.ContainsKey(row.Files.Id)).Select(row => row.Files.Id).ToList();
         var removed = removable.Zip(EndMarkedRows(store, removable, Action)).ToDictionary(r => r.First, r => r.Second);
-        return ids.Select(id => unfinished.Value!.TryGetValue(id, out var refusedChange) ? (Outcome)refusedChange
-            : recycled.TryGetValue(id, out var refusedFile) ? refusedFile : removed.GetValueOrDefault(id, Outcome.Done)).ToList();
+        var markedIds = marked.Value!.Select(row => row.Files.Id).ToHashSet();
+        return ids.Select(id =>
+        {
+            var outcome = unfinished.Value!.TryGetValue(id, out var refusedChange) ? (Outcome)refusedChange
+                : recycled.TryGetValue(id, out var refusedFile) ? refusedFile : removed.GetValueOrDefault(id, Outcome.Done);
+            var finishedGone = !unfinished.Value!.ContainsKey(id) && (!markedIds.Contains(id) || finishedRemoved.Contains(id));
+            return new RemovedItem(outcome, finishedGone);
+        }).ToList();
     }
 
     /// <summary>The rows among <paramref name="ids"/> whose pending rename, save or revert cannot finish first, each with its refusal.</summary>
@@ -244,7 +260,49 @@ internal static class BatchRemoval
 
     /// <summary>Recycles the files of <paramref name="rows"/> still on disk: for each row, the outcomes of those files.</summary>
     private static Dictionary<long, List<Outcome<RecycledFile>>> RecycleInPlace(StoreContext store, IReadOnlyList<StoredFiles> rows) =>
-        RecycleFiles(store, [.. rows.SelectMany(row => row.Paths(store.Folder).Where(File.Exists).Select(path => (row.Id, path)))]);
+        RecycleInPlaceWithStatus(store, rows).Outcomes;
+
+    /// <summary>Recycles the files of <paramref name="rows"/> still on disk and reports which rows have no finished picture left on disk.</summary>
+    private static (Dictionary<long, List<Outcome<RecycledFile>>> Outcomes, HashSet<long> FinishedRemoved) RecycleInPlaceWithStatus(
+        StoreContext store, IReadOnlyList<StoredFiles> rows)
+    {
+        var files = new List<(long Id, string Path)>();
+        var finishedPresent = new HashSet<long>();
+        var finishedRemoved = new HashSet<long>();
+        foreach (var row in rows)
+        {
+            var paths = row.Paths(store.Folder);
+            if (File.Exists(paths[0]))
+            {
+                finishedPresent.Add(row.Id);
+                files.Add((row.Id, paths[0]));
+            }
+            else
+            {
+                finishedRemoved.Add(row.Id);
+            }
+
+            for (var i = 1; i < paths.Count; i++)
+            {
+                if (File.Exists(paths[i]))
+                {
+                    files.Add((row.Id, paths[i]));
+                }
+            }
+        }
+
+        var byRow = RecycleFiles(store, files);
+        foreach (var id in finishedPresent)
+        {
+            // paths[0] is always the finished picture when present, so its recycle outcome is byRow[id][0].
+            if (byRow.TryGetValue(id, out var list) && list.Count > 0 && list[0].Succeeded)
+            {
+                finishedRemoved.Add(id);
+            }
+        }
+
+        return (byRow, finishedRemoved);
+    }
 
     /// <summary>The first refusal of each row, by identity.</summary>
     private static Dictionary<long, Failure> FirstRefusals(Dictionary<long, List<Outcome<RecycledFile>>> recycled)

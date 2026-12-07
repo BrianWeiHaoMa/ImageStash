@@ -20,8 +20,20 @@ public static class SavedEdit
             (i, l, r, sha) => store.Save(i, l, r, sha, allowRevert: edit.Item.Edited, expectedRenderedRevision: expectedRenderedRevision));
 
     /// <summary>Makes a second item of <paramref name="item"/> carrying <paramref name="layers"/>, answered as Store answers its Save as new item.</summary>
-    public static Task<Outcome<StashItem>> SaveAsNew(StashStore store, StashItem item, ItemForEdit edit, LayerList layers, FinishedPictureRenderer renderer, TimeSpan heldFileRetry) =>
-        Saved(store, item, edit, layers, renderer, heldFileRetry, store.SaveAsNewItem);
+    public static async Task<Outcome<StashItem>> SaveAsNew(StashStore store, StashItem item, ItemForEdit edit, LayerList layers, FinishedPictureRenderer renderer, TimeSpan heldFileRetry) =>
+        (await SaveAsNewWithSource(store, item, edit, layers, renderer, heldFileRetry)).Copy;
+
+    /// <summary>As <see cref="SaveAsNew"/>, also reporting when <c>FinishBeforeChange</c> published a pending Save, Revert, or Rename on the source item.</summary>
+    internal static async Task<SaveAsNewItemResult> SaveAsNewWithSource(StashStore store, StashItem item, ItemForEdit edit, LayerList layers, FinishedPictureRenderer renderer, TimeSpan heldFileRetry)
+    {
+        SaveAsNewItemResult? result = null;
+        var saved = await Saved(store, item, edit, layers, renderer, heldFileRetry, async (i, l, r, sha) =>
+        {
+            result = await store.SaveAsNewItemWithSource(i, l, r, sha);
+            return result.Copy;
+        });
+        return result ?? new SaveAsNewItemResult(saved, null);
+    }
 
     private static async Task<Outcome<StashItem>> Saved(
         StashStore store, StashItem item, ItemForEdit edit, LayerList layers, FinishedPictureRenderer renderer, TimeSpan heldFileRetry,

@@ -241,8 +241,7 @@ public sealed class CaptureNotification(
         Changed?.Invoke();
         try
         {
-            Outcome<StashItem?> before = default!;
-            IReadOnlyList<Outcome> removed = default!;
+            RemovedItem? removed = null;
             await handoff.DuringItemMutation(id, async () =>
             {
                 if (listing.Replacements != replacements || !ReferenceEquals(listing.Store, store))
@@ -250,20 +249,20 @@ public sealed class CaptureNotification(
                     return;
                 }
 
-                // Its picture's path as the store has it now, a rename since the card was raised included.
-                before = await store.Item(id);
-                removed = await store.Remove([id]);
+                removed = (await store.RemoveWithStatus([id]))[0];
             });
             if (removed is null || listing.Replacements != replacements || !ReferenceEquals(listing.Store, store))
             {
                 return Outcome.Done;
             }
-            if (removed[0].Succeeded)
+            if (removed.Outcome.Succeeded)
             {
                 itemRemoved?.Invoke(id);
             }
 
-            if (removed[0].Succeeded || before is { Succeeded: true, Value: { } picture } && !File.Exists(picture.FilePath))
+            // Released DuringItemMutation before EmptyClipboardOf so HandoffPaste (oneWriteAtATime -> BeginActivePaste)
+            // never deadlocks against Capture Undo; driven strictly by Store's FinishedFileRemoved receipt (G16).
+            if (removed.FinishedFileRemoved)
             {
                 var emptied = await handoff.EmptyClipboardOf(id);
                 if (!emptied.Succeeded)
@@ -273,7 +272,7 @@ public sealed class CaptureNotification(
             }
 
             await listing.Refresh();
-            return removed[0];
+            return removed.Outcome;
         }
         finally
         {

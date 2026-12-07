@@ -448,6 +448,22 @@ public sealed class StashClipboardImageTests
     }
 
     [TestMethod]
+    public async Task StashingClipboardApngFlattensItToASingleFramePng()
+    {
+        using var stashing = await ListedStash.Open(SetClock.Ahead);
+        var apng = MediaFixtures.Bytes("animated.png");
+        stashing.Clipboard.ImageReading = Image(apng, null);
+
+        await stashing.StashClipboardImage.Stash();
+
+        var item = (await stashing.Stash.All()).Single();
+        var saved = File.ReadAllBytes(item.FilePath);
+        Assert.IsFalse(TruncationCheck.IsAnimatedPng(saved), "stashed clipboard APNG has no acTL chunk (G13)");
+        Assert.IsLessThan(0, saved.AsSpan().IndexOf("fdAT"u8), "stashed clipboard APNG has no fdAT chunk (G13)");
+        CollectionAssert.AreEqual(MediaFixtures.FirstFrame(MediaFixtures.Path("animated.png")).Pixels, MediaFixtures.FirstFrame(item.FilePath).Pixels);
+    }
+
+    [TestMethod]
     public void TheTrayEntryAndItsShortcutAloneRunTheAct()
     {
         var callers = ProductCalls.Methods()

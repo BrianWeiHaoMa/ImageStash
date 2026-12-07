@@ -73,6 +73,41 @@ internal static class TruncationCheck
 
     private static ReadOnlySpan<byte> PngSignature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
+    /// <summary>True when <paramref name="bytes"/> is a PNG carrying an APNG <c>acTL</c> chunk before its first <c>IDAT</c> chunk (F3, G13).</summary>
+    public static bool IsAnimatedPng(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length < PngSignature.Length || !bytes[..PngSignature.Length].SequenceEqual(PngSignature))
+        {
+            return false;
+        }
+
+        var offset = PngSignature.Length;
+        while (offset <= bytes.Length - 12)
+        {
+            var length = BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(offset, 4));
+            var type = bytes.Slice(offset + 4, 4);
+            if (type.SequenceEqual("acTL"u8))
+            {
+                return true;
+            }
+
+            if (type.SequenceEqual("IDAT"u8) || type.SequenceEqual("IEND"u8))
+            {
+                return false;
+            }
+
+            var next = (long)offset + 12L + length;
+            if (next > bytes.Length)
+            {
+                return false;
+            }
+
+            offset = (int)next;
+        }
+
+        return false;
+    }
+
     private static ReadOnlySpan<byte> JpegSignature => [0xFF, 0xD8, 0xFF];
 
     /// <summary>Chunk by chunk, each its length, type, data and CRC, to a whole IEND chunk.</summary>
