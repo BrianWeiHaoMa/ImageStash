@@ -14,6 +14,8 @@ public sealed class WindowsWindowOrder : IWindowOrder
 {
     private const uint GwHwndPrev = 3;
     private const uint GwOwner = 4;
+    private const int MaxZOrderSteps = 4096;
+    private const int MaxOwnerSteps = 256;
     private const int GwlExStyle = -20;
     private const long WsExTopmost = 0x00000008;
     private const uint DwmwaCloaked = 14;
@@ -31,17 +33,41 @@ public sealed class WindowsWindowOrder : IWindowOrder
             return null;
         }
 
-        for (var above = GetWindow(handle.Handle, GwHwndPrev); above != 0; above = GetWindow(above, GwHwndPrev))
+        return InFrontOf(
+            handle.Handle,
+            hwnd => GetWindow(hwnd, GwHwndPrev),
+            hwnd => GetWindow(hwnd, GwOwner),
+            Topmost,
+            Stands);
+    }
+
+    internal static nint? InFrontOf(
+        nint target,
+        Func<nint, nint> previousOf,
+        Func<nint, nint> ownerOf,
+        Func<nint, bool> isTopmost,
+        Func<nint, bool> stands)
+    {
+        if (target == 0)
         {
-            if (Topmost(above))
+            return null;
+        }
+
+        var visited = new HashSet<nint> { target };
+        var above = previousOf(target);
+        for (var steps = 0; above != 0 && steps < MaxZOrderSteps && visited.Add(above); steps++)
+        {
+            if (isTopmost(above))
             {
                 return null;
             }
 
-            if (Stands(above) && !Owns(handle.Handle, above))
+            if (stands(above) && !Owns(target, above, ownerOf))
             {
                 return above;
             }
+
+            above = previousOf(above);
         }
 
         return null;
@@ -103,14 +129,30 @@ public sealed class WindowsWindowOrder : IWindowOrder
     private static bool CanGoBehind(nint window, nint other) =>
         other != 0 && other != window && IsWindow(other) && Stands(other) && !Topmost(other) && !Owns(window, other) && !WindowsTarget.DesktopOrTaskbar(other);
 
-    private static bool Owns(nint owner, nint window)
+    private static bool Owns(nint owner, nint window) => Owns(owner, window, hwnd => GetWindow(hwnd, GwOwner));
+
+    internal static bool Owns(nint owner, nint window, Func<nint, nint> ownerOf)
     {
-        for (var up = GetWindow(window, GwOwner); up != 0; up = GetWindow(up, GwOwner))
+        if (owner == 0 || window == 0)
+        {
+            return false;
+        }
+
+        var visited = new HashSet<nint> { window };
+        var up = ownerOf(window);
+        for (var steps = 0; up != 0 && steps < MaxOwnerSteps; steps++)
         {
             if (up == owner)
             {
                 return true;
             }
+
+            if (!visited.Add(up))
+            {
+                return false;
+            }
+
+            up = ownerOf(up);
         }
 
         return false;

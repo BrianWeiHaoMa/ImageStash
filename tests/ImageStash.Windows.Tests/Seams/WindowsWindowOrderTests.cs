@@ -126,6 +126,82 @@ public sealed class WindowsWindowOrderTests
         }
     }
 
+    [TestMethod]
+    public void InFrontOfAndOwnsTerminateOnCyclicAndMutatingChainsWhilePreservingOwnedWindowExclusions()
+    {
+        const nint target = 0x100;
+        const nint ownedChild = 0x101;
+        const nint ownedGrandchild = 0x102;
+        const nint otherApp = 0x200;
+
+        // 1. Owned windows (direct and transitive) are skipped while the standing unowned window behind them is returned.
+        nint NormalPrev(nint hwnd) => hwnd switch
+        {
+            target => ownedGrandchild,
+            ownedGrandchild => ownedChild,
+            ownedChild => otherApp,
+            _ => 0,
+        };
+        nint NormalOwner(nint hwnd) => hwnd switch
+        {
+            ownedGrandchild => ownedChild,
+            ownedChild => target,
+            _ => 0,
+        };
+        Assert.AreEqual(otherApp, WindowsWindowOrder.InFrontOf(target, NormalPrev, NormalOwner, _ => false, _ => true));
+        Assert.IsTrue(WindowsWindowOrder.Owns(target, ownedGrandchild, NormalOwner));
+        Assert.IsFalse(WindowsWindowOrder.Owns(target, otherApp, NormalOwner));
+
+        // 2. Cyclic GW_HWNDPREV chain (target -> A -> B -> A) terminates cleanly with null.
+        const nint cyclicA = 0x301;
+        const nint cyclicB = 0x302;
+        var prevSteps = 0;
+        nint CyclicPrev(nint hwnd)
+        {
+            prevSteps++;
+            return hwnd switch
+            {
+                target => cyclicA,
+                cyclicA => cyclicB,
+                cyclicB => cyclicA,
+                _ => 0,
+            };
+        }
+        Assert.IsNull(WindowsWindowOrder.InFrontOf(target, CyclicPrev, _ => 0, _ => false, _ => false));
+        Assert.IsLessThan(10, prevSteps, "cyclic GW_HWNDPREV exits as soon as a handle repeats");
+
+        // 3. Unbounded mutating GW_HWNDPREV chain (never repeating) stops at the step cap.
+        nint nextSynthetic = 0x1000;
+        var mutatingSteps = 0;
+        nint MutatingPrev(nint _)
+        {
+            mutatingSteps++;
+            return ++nextSynthetic;
+        }
+        Assert.IsNull(WindowsWindowOrder.InFrontOf(target, MutatingPrev, _ => 0, _ => false, _ => false));
+        Assert.IsLessThanOrEqualTo(4097, mutatingSteps, "mutating z-order chain stops at step bound");
+
+        // 4. Cyclic and unbounded GW_OWNER chains terminate cleanly without hanging.
+        var ownerSteps = 0;
+        nint CyclicOwner(nint hwnd)
+        {
+            ownerSteps++;
+            return hwnd switch
+            {
+                0x401 => 0x402,
+                0x402 => 0x401,
+                _ => 0,
+            };
+        }
+        Assert.IsFalse(WindowsWindowOrder.Owns(target, 0x401, CyclicOwner));
+        Assert.IsLessThan(10, ownerSteps, "cyclic GW_OWNER exits as soon as a handle repeats");
+
+        nint nextOwner = 0x5000;
+        var unboundedOwnerSteps = 0;
+        Assert.IsFalse(WindowsWindowOrder.Owns(target, 0x401, _ => { unboundedOwnerSteps++; return ++nextOwner; }));
+        Assert.IsLessThanOrEqualTo(257, unboundedOwnerSteps, "unbounded owner chain stops at step bound");
+    }
+
     /// <summary>A window of the check's own, as ImageStash's would be, shown off every display without activation, owned by <paramref name="owner"/> when given.</summary>
     private static Avalonia.Controls.Window Shown(Avalonia.Controls.Window? owner = null)
     {

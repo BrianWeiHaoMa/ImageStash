@@ -201,6 +201,226 @@ public sealed class WindowsScreenTests
         }
     }
 
+    [TestMethod]
+    public void DrawPointerRetriesOnceOnInvalidCursorHandleAndOmitsStillInvalidCursorWithBalancedBitmapCleanup()
+    {
+        const int errorInvalidCursorHandle = 1402;
+        var area = new PixelRect(100, 100, 200, 150);
+
+        // 1. GetIconInfo 1402 on first attempt -> retries GetCursorInfo once and draws replacement cursor.
+        var cursorCalls = 0;
+        var drawnCursors = new List<(nint Cursor, int X, int Y)>();
+        var deleted = new List<nint>();
+        var retrySucceeds = new WindowsScreen.PointerProbes
+        {
+            GetCursorInfo = (out WindowsScreen.CursorInfo info, out int err) =>
+            {
+                cursorCalls++;
+                info = new WindowsScreen.CursorInfo
+                {
+                    Flags = CursorShowing,
+                    Cursor = cursorCalls == 1 ? 0x101 : 0x102,
+                    Position = new WindowsScreen.Point { X = 150, Y = 140 },
+                };
+                err = 0;
+                return true;
+            },
+            GetIconInfo = (nint icon, out WindowsScreen.IconInfo info, out int err) =>
+            {
+                if (icon == 0x101)
+                {
+                    info = default;
+                    err = errorInvalidCursorHandle;
+                    return false;
+                }
+
+                info = new WindowsScreen.IconInfo { XHotspot = 4, YHotspot = 6, Mask = 0xA1, Color = 0xA2 };
+                err = 0;
+                return true;
+            },
+            DrawIconEx = (nint _, int x, int y, nint icon, out int err) =>
+            {
+                drawnCursors.Add((icon, x, y));
+                err = 0;
+                return true;
+            },
+            DeleteObject = deleted.Add,
+        };
+
+        Assert.IsTrue(WindowsScreen.DrawPointer(1, area, retrySucceeds, out var error));
+        Assert.AreEqual(0, error);
+        Assert.AreEqual(2, cursorCalls, "retried GetCursorInfo once after 1402");
+        CollectionAssert.AreEqual(new[] { ((nint)0x102, 46, 34) }, drawnCursors);
+        CollectionAssert.AreEqual(new nint[] { 0xA1, 0xA2 }, deleted);
+
+        // 2. DrawIconEx 1402 on both attempts -> frees both attempts' bitmaps and omits pointer for this frame without failing Grab.
+        cursorCalls = 0;
+        deleted.Clear();
+        var persistent1402 = new WindowsScreen.PointerProbes
+        {
+            GetCursorInfo = (out WindowsScreen.CursorInfo info, out int err) =>
+            {
+                cursorCalls++;
+                info = new WindowsScreen.CursorInfo
+                {
+                    Flags = CursorShowing,
+                    Cursor = 0x200 + cursorCalls,
+                    Position = new WindowsScreen.Point { X = 150, Y = 140 },
+                };
+                err = 0;
+                return true;
+            },
+            GetIconInfo = (nint icon, out WindowsScreen.IconInfo info, out int err) =>
+            {
+                info = new WindowsScreen.IconInfo { Mask = icon + 0x1000, Color = icon + 0x2000 };
+                err = 0;
+                return true;
+            },
+            DrawIconEx = (nint _, int _, int _, nint _, out int err) =>
+            {
+                err = errorInvalidCursorHandle;
+                return false;
+            },
+            DeleteObject = deleted.Add,
+        };
+
+        Assert.IsTrue(WindowsScreen.DrawPointer(1, area, persistent1402, out error));
+        Assert.AreEqual(0, error);
+        Assert.AreEqual(2, cursorCalls, "retried once, then omitted pointer for that single frame");
+        CollectionAssert.AreEqual(new nint[] { 0x1201, 0x2201, 0x1202, 0x2202 }, deleted, "every acquired Mask/Color bitmap freed across retry");
+    }
+
+    [TestMethod]
+    public void DrawPointerSkipsFarCursorsDrawsBorderOverlappingCursorsAndFailsOnGenuineRefusals()
+    {
+        var area = new PixelRect(100, 100, 200, 150);
+
+        // 1. Far outside rectangle -> skips GetIconInfo entirely.
+        var iconCalls = 0;
+        var drawCalls = 0;
+        var farCursor = new WindowsScreen.PointerProbes
+        {
+            GetCursorInfo = (out WindowsScreen.CursorInfo info, out int err) =>
+            {
+                info = new WindowsScreen.CursorInfo
+                {
+                    Flags = CursorShowing,
+                    Cursor = 0x301,
+                    Position = new WindowsScreen.Point { X = area.Right + 300, Y = area.Y + 20 },
+                };
+                err = 0;
+                return true;
+            },
+            GetIconInfo = (nint _, out WindowsScreen.IconInfo info, out int err) =>
+            {
+                iconCalls++;
+                info = default;
+                err = 0;
+                return true;
+            },
+            DrawIconEx = (nint _, int _, int _, nint _, out int err) =>
+            {
+                drawCalls++;
+                err = 0;
+                return true;
+            },
+            DeleteObject = _ => { },
+        };
+
+        Assert.IsTrue(WindowsScreen.DrawPointer(1, area, farCursor, out var error));
+        Assert.AreEqual(0, error);
+        Assert.AreEqual(0, iconCalls, "far-outside cursor skips GetIconInfo");
+        Assert.AreEqual(0, drawCalls);
+
+        // 2. Hotspot just outside border (overlapping bitmap) -> calls GetIconInfo and DrawIconEx.
+        var borderDrawn = new List<(int X, int Y)>();
+        var borderDeleted = new List<nint>();
+        var borderCursor = new WindowsScreen.PointerProbes
+        {
+            GetCursorInfo = (out WindowsScreen.CursorInfo info, out int err) =>
+            {
+                info = new WindowsScreen.CursorInfo
+                {
+                    Flags = CursorShowing,
+                    Cursor = 0x302,
+                    Position = new WindowsScreen.Point { X = area.X - 8, Y = area.Y + 10 },
+                };
+                err = 0;
+                return true;
+            },
+            GetIconInfo = (nint _, out WindowsScreen.IconInfo info, out int err) =>
+            {
+                iconCalls++;
+                info = new WindowsScreen.IconInfo { XHotspot = 2, YHotspot = 2, Mask = 0xB1, Color = 0xB2 };
+                err = 0;
+                return true;
+            },
+            DrawIconEx = (nint _, int x, int y, nint _, out int err) =>
+            {
+                borderDrawn.Add((x, y));
+                err = 0;
+                return true;
+            },
+            DeleteObject = borderDeleted.Add,
+        };
+
+        Assert.IsTrue(WindowsScreen.DrawPointer(1, area, borderCursor, out error));
+        Assert.AreEqual(0, error);
+        Assert.AreEqual(1, iconCalls, "border-overlapping cursor still queries GetIconInfo");
+        CollectionAssert.AreEqual(new[] { (-10, 8) }, borderDrawn);
+        CollectionAssert.AreEqual(new nint[] { 0xB1, 0xB2 }, borderDeleted);
+
+        // 3. GetCursorInfo failure (e.g. ERROR_ACCESS_DENIED = 5) fails Grab.
+        var cursorDenied = new WindowsScreen.PointerProbes
+        {
+            GetCursorInfo = (out WindowsScreen.CursorInfo info, out int err) =>
+            {
+                info = default;
+                err = 5;
+                return false;
+            },
+            GetIconInfo = (nint _, out WindowsScreen.IconInfo info, out int err) => { info = default; err = 0; return true; },
+            DrawIconEx = (nint _, int _, int _, nint _, out int err) => { err = 0; return true; },
+            DeleteObject = _ => { },
+        };
+
+        Assert.IsFalse(WindowsScreen.DrawPointer(1, area, cursorDenied, out error));
+        Assert.AreEqual(5, error);
+
+        // 4. Non-1402 DrawIconEx failure fails Grab and still frees acquired bitmaps.
+        borderDeleted.Clear();
+        var non1402DrawFailure = new WindowsScreen.PointerProbes
+        {
+            GetCursorInfo = (out WindowsScreen.CursorInfo info, out int err) =>
+            {
+                info = new WindowsScreen.CursorInfo
+                {
+                    Flags = CursorShowing,
+                    Cursor = 0x303,
+                    Position = new WindowsScreen.Point { X = area.X + 20, Y = area.Y + 20 },
+                };
+                err = 0;
+                return true;
+            },
+            GetIconInfo = (nint _, out WindowsScreen.IconInfo info, out int err) =>
+            {
+                info = new WindowsScreen.IconInfo { Mask = 0xC1, Color = 0xC2 };
+                err = 0;
+                return true;
+            },
+            DrawIconEx = (nint _, int _, int _, nint _, out int err) =>
+            {
+                err = 8; // ERROR_NOT_ENOUGH_MEMORY
+                return false;
+            },
+            DeleteObject = borderDeleted.Add,
+        };
+
+        Assert.IsFalse(WindowsScreen.DrawPointer(1, area, non1402DrawFailure, out error));
+        Assert.AreEqual(8, error);
+        CollectionAssert.AreEqual(new nint[] { 0xC1, 0xC2 }, borderDeleted, "bitmaps freed on non-1402 DrawIconEx failure");
+    }
+
     /// <summary>The grab's points, in its own coordinates, where the flat window's colour is known and the grab differs from it.</summary>
     private static List<PixelPoint> Changed(PatternWindow flat, MediaFrame grab, PixelRect grabbed) =>
         Enumerable.Range(0, grabbed.Width * grabbed.Height)

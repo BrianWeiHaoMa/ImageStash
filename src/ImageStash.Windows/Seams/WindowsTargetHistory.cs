@@ -30,6 +30,9 @@ public sealed partial class WindowsTarget
         public Func<nint, TargetIdentity?>? IdentityOf { get; init; }
         public Func<bool>? CaughtUp { get; init; }
         public Func<int>? TickCount { get; init; }
+        public AppNameCache? AppNames { get; init; }
+        public Func<nint, string?>? ImagePathOf { get; init; }
+        public TimeSpan? DisposeJoinBound { get; init; }
     }
 
     private readonly record struct ReportEntry(long Sequence, int Time, nint Window, ForegroundReading? Reading);

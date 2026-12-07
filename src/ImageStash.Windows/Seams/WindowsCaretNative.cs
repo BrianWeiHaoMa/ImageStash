@@ -68,6 +68,12 @@ public static partial class WindowsCaret
     }
 
     [ComImport]
+    [Guid("e22ad333-b25f-460c-83d0-0581107395c9")]
+    private class CUIAutomation8
+    {
+    }
+
+    [ComImport]
     [Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IUIAutomation
@@ -84,6 +90,32 @@ public static partial class WindowsCaret
         [PreserveSig] int GetFocusedElementBuildCache(IntPtr cacheRequest, out IntPtr element);
         [PreserveSig] int CreateTreeWalker(IntPtr condition, out IntPtr walker);
         [PreserveSig] int GetControlViewWalker(out IUIAutomationTreeWalker? walker);
+    }
+
+    // IUIAutomation2 inherits all 55 IUIAutomation methods (vtable slots 3..57) before its own 6 methods (slots 58..63),
+    // verified against Windows SDK 10.0.22621.0 UIAutomationClient.h IUIAutomation2Vtbl.
+    [ComImport]
+    [Guid("34723aff-0c9d-49d0-9896-7ab52df8cd8a")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IUIAutomation2
+    {
+        void _IUIAutomationSlot03(); void _IUIAutomationSlot04(); void _IUIAutomationSlot05(); void _IUIAutomationSlot06(); void _IUIAutomationSlot07();
+        void _IUIAutomationSlot08(); void _IUIAutomationSlot09(); void _IUIAutomationSlot10(); void _IUIAutomationSlot11(); void _IUIAutomationSlot12();
+        void _IUIAutomationSlot13(); void _IUIAutomationSlot14(); void _IUIAutomationSlot15(); void _IUIAutomationSlot16(); void _IUIAutomationSlot17();
+        void _IUIAutomationSlot18(); void _IUIAutomationSlot19(); void _IUIAutomationSlot20(); void _IUIAutomationSlot21(); void _IUIAutomationSlot22();
+        void _IUIAutomationSlot23(); void _IUIAutomationSlot24(); void _IUIAutomationSlot25(); void _IUIAutomationSlot26(); void _IUIAutomationSlot27();
+        void _IUIAutomationSlot28(); void _IUIAutomationSlot29(); void _IUIAutomationSlot30(); void _IUIAutomationSlot31(); void _IUIAutomationSlot32();
+        void _IUIAutomationSlot33(); void _IUIAutomationSlot34(); void _IUIAutomationSlot35(); void _IUIAutomationSlot36(); void _IUIAutomationSlot37();
+        void _IUIAutomationSlot38(); void _IUIAutomationSlot39(); void _IUIAutomationSlot40(); void _IUIAutomationSlot41(); void _IUIAutomationSlot42();
+        void _IUIAutomationSlot43(); void _IUIAutomationSlot44(); void _IUIAutomationSlot45(); void _IUIAutomationSlot46(); void _IUIAutomationSlot47();
+        void _IUIAutomationSlot48(); void _IUIAutomationSlot49(); void _IUIAutomationSlot50(); void _IUIAutomationSlot51(); void _IUIAutomationSlot52();
+        void _IUIAutomationSlot53(); void _IUIAutomationSlot54(); void _IUIAutomationSlot55(); void _IUIAutomationSlot56(); void _IUIAutomationSlot57();
+        [PreserveSig] int GetAutoSetFocus(out int autoSetFocus);
+        [PreserveSig] int PutAutoSetFocus(int autoSetFocus);
+        [PreserveSig] int GetConnectionTimeout(out uint timeout);
+        [PreserveSig] int PutConnectionTimeout(uint timeout);
+        [PreserveSig] int GetTransactionTimeout(out uint timeout);
+        [PreserveSig] int PutTransactionTimeout(uint timeout);
     }
 
     [ComImport]

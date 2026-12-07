@@ -28,6 +28,63 @@ public sealed class WindowsScreen : IScreen
     private const uint CursorShowing = 0x1;
     private const uint CursorSuppressed = 0x2;
     private const uint DiNormal = 0x3;
+    private const int ErrorInvalidCursorHandle = 1402;
+    // Margin outside the grabbed rectangle within which a cursor's bitmap can still overlap the edge.
+    private const int PointerReachMargin = 256;
+
+    /// <summary>Optional native pointer hooks for deterministic seam tests.</summary>
+    internal sealed record PointerProbes
+    {
+        public delegate bool TryGetCursorInfo(out CursorInfo info, out int error);
+        public delegate bool TryGetIconInfo(nint icon, out IconInfo info, out int error);
+        public delegate bool TryDrawIconEx(nint deviceContext, int x, int y, nint icon, out int error);
+
+        public required TryGetCursorInfo GetCursorInfo { get; init; }
+        public required TryGetIconInfo GetIconInfo { get; init; }
+        public required TryDrawIconEx DrawIconEx { get; init; }
+        public required Action<nint> DeleteObject { get; init; }
+    }
+
+    private static readonly PointerProbes NativePointerProbes = new()
+    {
+        GetCursorInfo = (out CursorInfo info, out int error) =>
+        {
+            info = new CursorInfo { Size = (uint)Marshal.SizeOf<CursorInfo>() };
+            if (GetCursorInfo(ref info))
+            {
+                error = 0;
+                return true;
+            }
+
+            error = Marshal.GetLastPInvokeError();
+            return false;
+        },
+        GetIconInfo = (nint icon, out IconInfo info, out int error) =>
+        {
+            if (GetIconInfo(icon, out info))
+            {
+                error = 0;
+                return true;
+            }
+
+            error = Marshal.GetLastPInvokeError();
+            return false;
+        },
+        DrawIconEx = (nint deviceContext, int x, int y, nint icon, out int error) =>
+        {
+            // A 32-bit cursor is blended over the grab (DI_NORMAL). An animated one is drawn at its first frame: the shell
+            // reports no step it is showing (CURSORINFO), and DrawIconEx draws the step it is given.
+            if (DrawIconEx(deviceContext, x, y, icon, 0, 0, 0, 0, DiNormal))
+            {
+                error = 0;
+                return true;
+            }
+
+            error = Marshal.GetLastPInvokeError();
+            return false;
+        },
+        DeleteObject = item => DeleteObject(item),
+    };
 
     public IReadOnlyList<Display> Displays()
     {
@@ -94,9 +151,9 @@ public sealed class WindowsScreen : IScreen
                 return Refused(subject);
             }
 
-            if (withPointer && !DrawPointer(memory, rectangle))
+            if (withPointer && !DrawPointer(memory, rectangle, NativePointerProbes, out var pointerError))
             {
-                return Refused(subject);
+                return Refused(subject, pointerError);
             }
 
             // A blit or drawing GDI batched reports its failure only here.
@@ -155,47 +212,93 @@ public sealed class WindowsScreen : IScreen
     /// <summary>
     /// Draws the pointer as the shell shows it now into <paramref name="memory"/>, which holds the grab of
     /// <paramref name="rectangle"/>: at its screen position less the rectangle's origin and the cursor's hot spot, cut to
-    /// the bitmap by GDI. A pointer the shell is not showing (hidden, or suppressed for touch or pen) is none and draws
-    /// nothing. False when Windows refuses to read or draw it, its reason left as the last error.
+    /// the bitmap by GDI. A pointer the shell is not showing (hidden, or suppressed for touch or pen) or far outside
+    /// <paramref name="rectangle"/> is omitted. Because <c>GetCursorInfo</c> returns an unreferenced cross-process handle,
+    /// <c>ERROR_INVALID_CURSOR_HANDLE</c> (1402) from <c>GetIconInfo</c> or <c>DrawIconEx</c> retries <c>GetCursorInfo</c>
+    /// once and omits the pointer for this frame if still gone or 1402 instead of failing the grab (G15, G35). False when
+    /// Windows refuses <c>GetCursorInfo</c> or returns any other GDI error, setting <paramref name="error"/>.
     /// </summary>
-    private static bool DrawPointer(nint memory, PixelRect rectangle)
+    internal static bool DrawPointer(nint memory, PixelRect rectangle, PointerProbes probes, out int error)
     {
-        var cursor = new CursorInfo { Size = (uint)Marshal.SizeOf<CursorInfo>() };
-        if (!GetCursorInfo(ref cursor))
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            return false;
-        }
-
-        if ((cursor.Flags & CursorShowing) == 0 || (cursor.Flags & CursorSuppressed) != 0 || cursor.Cursor == 0)
-        {
-            return true;
-        }
-
-        if (!GetIconInfo(cursor.Cursor, out var icon))
-        {
-            return false;
-        }
-
-        try
-        {
-            // A 32-bit cursor is blended over the grab (DI_NORMAL). An animated one is drawn at its first frame: the shell
-            // reports no step it is showing (CURSORINFO), and DrawIconEx draws the step it is given.
-            return DrawIconEx(memory, cursor.Position.X - (int)icon.XHotspot - rectangle.X, cursor.Position.Y - (int)icon.YHotspot - rectangle.Y, cursor.Cursor, 0, 0, 0, 0, DiNormal);
-        }
-        finally
-        {
-            // GetIconInfo hands over copies of the cursor's two bitmaps, which are the caller's to delete.
-            if (icon.Mask != 0)
+            if (!probes.GetCursorInfo(out var cursor, out error))
             {
-                DeleteObject(icon.Mask);
+                return false;
             }
 
-            if (icon.Color != 0)
+            if ((cursor.Flags & CursorShowing) == 0 || (cursor.Flags & CursorSuppressed) != 0 || cursor.Cursor == 0)
             {
-                DeleteObject(icon.Color);
+                error = 0;
+                return true;
+            }
+
+            if (!NearRectangle(rectangle, cursor.Position.X, cursor.Position.Y))
+            {
+                error = 0;
+                return true;
+            }
+
+            if (!probes.GetIconInfo(cursor.Cursor, out var icon, out error))
+            {
+                if (error == ErrorInvalidCursorHandle)
+                {
+                    if (attempt == 0)
+                    {
+                        continue;
+                    }
+
+                    error = 0;
+                    return true;
+                }
+
+                return false;
+            }
+
+            try
+            {
+                if (probes.DrawIconEx(memory, cursor.Position.X - (int)icon.XHotspot - rectangle.X, cursor.Position.Y - (int)icon.YHotspot - rectangle.Y, cursor.Cursor, out error))
+                {
+                    return true;
+                }
+
+                if (error == ErrorInvalidCursorHandle)
+                {
+                    if (attempt == 0)
+                    {
+                        continue;
+                    }
+
+                    error = 0;
+                    return true;
+                }
+
+                return false;
+            }
+            finally
+            {
+                // GetIconInfo hands over copies of the cursor's two bitmaps, which are the caller's to delete.
+                if (icon.Mask != 0)
+                {
+                    probes.DeleteObject(icon.Mask);
+                }
+
+                if (icon.Color != 0)
+                {
+                    probes.DeleteObject(icon.Color);
+                }
             }
         }
+
+        error = 0;
+        return true;
     }
+
+    private static bool NearRectangle(PixelRect rectangle, int x, int y) =>
+        x >= (long)rectangle.X - PointerReachMargin
+        && x < (long)rectangle.Right + PointerReachMargin
+        && y >= (long)rectangle.Y - PointerReachMargin
+        && y < (long)rectangle.Bottom + PointerReachMargin;
 
     /// <summary>The window's title; a popup's, the title of the window it belongs to.</summary>
     private static string TitleOf(TopLevel window) => window switch
@@ -225,7 +328,9 @@ public sealed class WindowsScreen : IScreen
     private static string AreaWords(PixelRect rectangle) =>
         $"the screen area at {rectangle.X}, {rectangle.Y} ({rectangle.Width} × {rectangle.Height})";
 
-    private static Failure Refused(string subject) => new(GrabAction, subject, WindowsRefusal.ReasonFor(Marshal.GetLastPInvokeError()));
+    private static Failure Refused(string subject) => Refused(subject, Marshal.GetLastPInvokeError());
+
+    private static Failure Refused(string subject, int error) => new(GrabAction, subject, WindowsRefusal.ReasonFor(error));
 
     private delegate bool MonitorProcedure(nint monitor, nint deviceContext, nint rectangle, nint data);
 
@@ -247,13 +352,13 @@ public sealed class WindowsScreen : IScreen
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct Point
+    internal struct Point
     {
         public int X, Y;
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct CursorInfo
+    internal struct CursorInfo
     {
         public uint Size;
         public uint Flags;
@@ -262,7 +367,7 @@ public sealed class WindowsScreen : IScreen
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct IconInfo
+    internal struct IconInfo
     {
         public int IsIcon;
         public uint XHotspot;

@@ -56,6 +56,7 @@ public sealed partial class WindowsTarget : ITarget, IDisposable
     // How long a read of the window before ImageStash's waits for the hook's thread to take the reports queued for it:
     // the bound G1's caret lookup has, so a busy hook delays Enter by at most that.
     private static readonly TimeSpan CatchUpBound = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan DefaultDisposeJoinBound = TimeSpan.FromMilliseconds(500);
 
     private readonly uint ownProcess = (uint)Environment.ProcessId;
     private readonly Func<uint, uint?> integrityOf;
@@ -70,6 +71,9 @@ public sealed partial class WindowsTarget : ITarget, IDisposable
     private readonly Func<nint, TargetIdentity?> identityOf;
     private readonly Func<bool> caughtUpCheck;
     private readonly Func<int> tickCount;
+    private readonly AppNameCache appNames;
+    private readonly Func<nint, string?> imagePathOf;
+    private readonly TimeSpan disposeJoinBound;
     private readonly uint? ownIntegrity;
     private readonly WinEventProc? onForeground;
     private readonly Thread? thread;
@@ -109,6 +113,9 @@ public sealed partial class WindowsTarget : ITarget, IDisposable
         identityOf = probes?.IdentityOf ?? ReadIdentity;
         caughtUpCheck = probes?.CaughtUp ?? CaughtUp;
         tickCount = probes?.TickCount ?? (() => Environment.TickCount);
+        appNames = probes?.AppNames ?? SharedAppNames;
+        imagePathOf = probes?.ImagePathOf ?? ResolveWindowImagePath;
+        disposeJoinBound = probes?.DisposeJoinBound ?? DefaultDisposeJoinBound;
         ownIntegrity = integrityOf(ownProcess);
         if (startHook)
         {
@@ -293,7 +300,7 @@ public sealed partial class WindowsTarget : ITarget, IDisposable
             return null;
         }
 
-        return new ForegroundReading(false, new PasteTarget(window, AppNameOf(window)) { Identity = identityOf(window) });
+        return new ForegroundReading(false, new PasteTarget(window, AppNameOf(window, appNames, imagePathOf)) { Identity = identityOf(window) });
     }
 
     /// <summary>Whether <paramref name="window"/> is the shell's desktop or one of its taskbars (<see cref="DesktopAndTaskbar"/>).</summary>
@@ -301,19 +308,6 @@ public sealed partial class WindowsTarget : ITarget, IDisposable
     {
         GetWindowThreadProcessId(GetShellWindow(), out var shell);
         return GetWindowThreadProcessId(window, out var process) != 0 && process == shell && DesktopAndTaskbar.Contains(ClassName(window));
-    }
-
-    /// <summary>The app's name for <paramref name="window"/> (What crosses every boundary).</summary>
-    internal static string AppNameOf(nint window)
-    {
-        GetWindowThreadProcessId(window, out var process);
-        var path = HostedAppWindow.ImagePath(process);
-        if (HostedAppWindow.IsFrameHostPath(path))
-        {
-            path = HostedAppWindow.FindInFrame(window, process) is { } hosted ? HostedAppWindow.ImagePath(hosted.ProcessId) : null;
-        }
-
-        return path is null ? UnnamedApp : NameOf(path);
     }
 
     /// <summary>The integrity level's relative identifier of <paramref name="process"/>'s token, or null when it cannot be read (S6).</summary>
@@ -399,7 +393,7 @@ public sealed partial class WindowsTarget : ITarget, IDisposable
         var clock = Stopwatch.StartNew();
         lock (catchUpGate)
         {
-            while (caughtUp < ticket)
+            while (!disposed && caughtUp < ticket)
             {
                 var left = CatchUpBound - clock.Elapsed;
                 if (left <= TimeSpan.Zero)
@@ -410,7 +404,7 @@ public sealed partial class WindowsTarget : ITarget, IDisposable
                 Monitor.Wait(catchUpGate, left);
             }
 
-            return true;
+            return !disposed;
         }
     }
 
@@ -420,9 +414,15 @@ public sealed partial class WindowsTarget : ITarget, IDisposable
         // The queue exists once the thread has called a message function, before the hook or Dispose can post to it.
         PeekMessageW(out _, 0, 0, 0, PmNoRemove);
         var hook = SetWinEventHook(EventSystemForeground, EventSystemForeground, 0, onForeground!, 0, 0, WinEventOutOfContext);
-        // What was in front before the first report: the window ImageStash was started from.
-        Report(GetForegroundWindow(), Environment.TickCount);
-        ready.Set();
+        try
+        {
+            // What was in front before the first report: the window ImageStash was started from.
+            Report(getForegroundWindow(), tickCount());
+        }
+        finally
+        {
+            ready.Set();
+        }
         while (GetMessageW(out var message, 0, 0, 0) > 0)
         {
             if (message.Window == 0 && message.Id == WmCaughtUp)
@@ -449,23 +449,6 @@ public sealed partial class WindowsTarget : ITarget, IDisposable
         }
     }
 
-    private static string NameOf(string path)
-    {
-        try
-        {
-            if (FileVersionInfo.GetVersionInfo(path).FileDescription is { } description && !string.IsNullOrWhiteSpace(description))
-            {
-                return description.Trim();
-            }
-        }
-        catch (Exception error) when (error is FileNotFoundException or IOException or UnauthorizedAccessException)
-        {
-            // An executable whose version resource cannot be read is named by its file.
-        }
-
-        return Path.GetFileNameWithoutExtension(path);
-    }
-
     private static string ClassName(nint window)
     {
         var name = new StringBuilder(256);
@@ -486,130 +469,15 @@ public sealed partial class WindowsTarget : ITarget, IDisposable
         }
 
         disposed = true;
+        lock (catchUpGate)
+        {
+            Monitor.PulseAll(catchUpGate);
+        }
+
         if (thread is not null)
         {
             PostThreadMessageW(threadId, WmQuit, 0, 0);
-            thread.Join();
+            thread.Join(disposeJoinBound);
         }
     }
-
-    private delegate void WinEventProc(nint hook, uint eventType, nint window, int objectId, int childId, uint thread, uint time);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ThreadMessage
-    {
-        public nint Window;
-        public uint Id;
-        public nuint WParam;
-        public nint LParam;
-        public uint Time;
-        public int X;
-        public int Y;
-        public uint Private;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct KeyboardInput
-    {
-        public ushort VirtualKey;
-        public ushort ScanCode;
-        public uint Flags;
-        public uint Time;
-        public nuint ExtraInfo;
-    }
-
-    // INPUT's union is as large as its MOUSEINPUT member, eight bytes more than KEYBDINPUT on x64.
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Input
-    {
-        public uint Type;
-        public KeyboardInput Keyboard;
-        public ulong Rest;
-    }
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern short GetAsyncKeyState(int key);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern nint SetWinEventHook(uint eventMin, uint eventMax, nint module, WinEventProc callback, uint process, uint thread, uint flags);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool UnhookWinEvent(nint hook);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern int GetMessageW(out ThreadMessage message, nint window, uint first, uint last);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool PeekMessageW(out ThreadMessage message, nint window, uint first, uint last, uint remove);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool TranslateMessage(ref ThreadMessage message);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern nint DispatchMessageW(ref ThreadMessage message);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool PostThreadMessageW(uint thread, uint message, nuint wParam, nint lParam);
-
-    [DllImport("kernel32.dll", ExactSpelling = true)]
-    private static extern uint GetCurrentThreadId();
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern nint GetForegroundWindow();
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetForegroundWindow(nint window);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern nint GetShellWindow();
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool IsWindow(nint window);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool IsIconic(nint window);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ShowWindowAsync(nint window, int command);
-
-    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
-    private static extern int GetClassNameW(nint window, StringBuilder name, int capacity);
-
-    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
-    private static extern uint SendInput(uint count, Input[] inputs, int size);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern uint MapVirtualKeyW(uint code, uint mapType);
-
-    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
-    private static extern nint OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);
-
-    [DllImport("kernel32.dll", ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CloseHandle(nint handle);
-
-    [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool OpenProcessToken(nint process, uint access, out nint token);
-
-    [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetTokenInformation(nint token, int informationClass, nint information, int length, out int returnLength);
-
-    [DllImport("advapi32.dll", ExactSpelling = true)]
-    private static extern nint GetSidSubAuthorityCount(nint sid);
-
-    [DllImport("advapi32.dll", ExactSpelling = true)]
-    private static extern nint GetSidSubAuthority(nint sid, uint index);
 }

@@ -28,13 +28,14 @@ public sealed record CaretFound(PixelRect Rectangle, CaretStep Step);
 /// through UI Automation, the bounds of the focused text control's collapsed selection, then of that selection expanded
 /// to one character; else none. A step answers only for that window: the thread's caret and focus count only inside
 /// it, and UI Automation's focused element only while the window is in front and only from its process, so another
-/// window, of the same thread or one that took the focus since, lends no caret; and selected text is no caret. Each
-/// lookup runs on a thread of its own in the
-/// multithreaded apartment, never one that serves a window, so an app that does not answer holds only that thread: the
-/// lookup is abandoned at its bound, its late answer dropped, and the next lookup starts on a new thread.
+/// window, of the same thread or one that took the focus since, lends no caret; and selected text is no caret. Step 1
+/// (<c>GetGUIThreadInfo</c>) runs synchronously under <c>PerMonitorAwareV2</c> before acquiring an accessibility slot so
+/// Win32 carets resolve immediately even when stuck providers occupy the pool; Steps 2 and 3 run on a bounded pool of at
+/// most two multithreaded-apartment worker threads, each holding its slot until the worker exits.
 /// </summary>
 public static partial class WindowsCaret
 {
+    private static readonly TimeSpan DefaultUiAutomationBound = TimeSpan.FromMilliseconds(250);
     private const uint ObjectIdCaret = 0xFFFFFFF8;
     private const int ChildSelf = 0;
     private const int NativeWindowHandleProperty = 30020;
@@ -49,35 +50,27 @@ public static partial class WindowsCaret
     private const int EffectiveDpi = 0;
 
     /// <summary>The caret of the focused control in <paramref name="window"/> and the step that found it, or null when none is found within <paramref name="bound"/>.</summary>
-    public static async Task<CaretFound?> Find(nint window, TimeSpan bound)
-    {
-        var answer = new TaskCompletionSource<CaretFound?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var lookup = new Thread(() =>
-        {
-            // Every rectangle in physical pixels, whatever awareness the process itself declared (E1).
-            SetThreadDpiAwarenessContext(PerMonitorAwareV2);
-            answer.SetResult(Lookup(window));
-        })
-        { IsBackground = true, Name = "Caret lookup" };
-        lookup.SetApartmentState(ApartmentState.MTA);
-        lookup.Start();
-        try
-        {
-            return await answer.Task.WaitAsync(bound);
-        }
-        catch (TimeoutException)
-        {
-            return null;
-        }
-    }
+    public static Task<CaretFound?> Find(nint window, TimeSpan bound) =>
+        SharedPool.Find(window, bound, Step1WindowsCaret, Step2And3Accessibility);
 
     /// <summary>The chain itself, on the calling thread, unbounded.</summary>
     internal static CaretFound? Lookup(nint window)
     {
+        var first = Step1WindowsCaret(window);
+        if (first.Found is { } found)
+        {
+            return found;
+        }
+
+        return first.Accessibility is { } context ? Step2And3Accessibility(context, DefaultUiAutomationBound) : null;
+    }
+
+    private static Step1Result Step1WindowsCaret(nint window)
+    {
         var thread = GetWindowThreadProcessId(window, out var process);
         if (thread == 0)
         {
-            return null;
+            return default;
         }
 
         var root = GetAncestor(window, RootAncestor);
@@ -93,21 +86,21 @@ public static partial class WindowsCaret
         var known = GetGUIThreadInfo(thread, ref info);
         if (known && Within(info.Caret, root) && WindowsCaretOf(info) is { } windowsCaret)
         {
-            return new CaretFound(windowsCaret, CaretStep.WindowsCaret);
+            return new Step1Result(new CaretFound(windowsCaret, CaretStep.WindowsCaret), null);
         }
 
         var hostedInfo = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
         var hostedKnown = hosted is { } app && app.ThreadId != thread && GetGUIThreadInfo(app.ThreadId, ref hostedInfo);
         if (hostedKnown && Within(hostedInfo.Caret, root) && WindowsCaretOf(hostedInfo) is { } hostedCaret)
         {
-            return new CaretFound(hostedCaret, CaretStep.WindowsCaret);
+            return new Step1Result(new CaretFound(hostedCaret, CaretStep.WindowsCaret), null);
         }
 
         var frontInfo = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
         var frontKnown = inFront && GetGUIThreadInfo(0, ref frontInfo);
         if (frontKnown && Within(frontInfo.Caret, root) && WindowsCaretOf(frontInfo) is { } frontCaret)
         {
-            return new CaretFound(frontCaret, CaretStep.WindowsCaret);
+            return new Step1Result(new CaretFound(frontCaret, CaretStep.WindowsCaret), null);
         }
 
         // Candidate focused windows inside root, preferring the live foreground focus, then hosted CoreWindow, then
@@ -135,7 +128,14 @@ public static partial class WindowsCaret
 
         AddDistinct(focusedCandidates, window);
 
-        foreach (var candidate in focusedCandidates)
+        var primaryFocus = focusedCandidates[0];
+        GetWindowThreadProcessId(primaryFocus, out var focusedProcess);
+        return new Step1Result(null, new AccessibilityContext(root, process, focusedCandidates, focusedProcess));
+    }
+
+    private static CaretFound? Step2And3Accessibility(AccessibilityContext context, TimeSpan bound)
+    {
+        foreach (var candidate in context.FocusedCandidates)
         {
             if (Attempt(() => AccessibleCaretOf(candidate)) is { } accessible)
             {
@@ -143,9 +143,7 @@ public static partial class WindowsCaret
             }
         }
 
-        var primaryFocus = focusedCandidates[0];
-        GetWindowThreadProcessId(primaryFocus, out var focusedProcess);
-        return Attempt(() => SelectionCaretOf(root, process, focusedProcess));
+        return Attempt(() => SelectionCaretOf(context.Root, context.Process, context.FocusedProcess, bound));
     }
 
     private static void AddDistinct(List<nint> list, nint value)
@@ -216,7 +214,7 @@ public static partial class WindowsCaret
         }
         finally
         {
-            Marshal.FinalReleaseComObject(caret);
+            Marshal.ReleaseComObject(caret);
         }
     }
 
@@ -227,7 +225,10 @@ public static partial class WindowsCaret
     /// (including a cross-process UWP <c>CoreWindow</c> or WebView2 child) is contained under <paramref name="root"/>
     /// by <c>GA_ROOT</c>.
     /// </summary>
-    internal static CaretFound? SelectionCaretOf(nint root, uint process, uint focusedProcess)
+    internal static CaretFound? SelectionCaretOf(nint root, uint process, uint focusedProcess) =>
+        SelectionCaretOf(root, process, focusedProcess, DefaultUiAutomationBound);
+
+    internal static CaretFound? SelectionCaretOf(nint root, uint process, uint focusedProcess, TimeSpan bound)
     {
         var held = new List<object>();
         try
@@ -242,8 +243,9 @@ public static partial class WindowsCaret
                 return null;
             }
 
-            var automation = (IUIAutomation)new CUIAutomation();
+            var automation = CreateAutomation();
             held.Add(automation);
+            ConfigureTimeouts(automation, bound);
             if (automation.GetFocusedElement(out var element) < 0 || element is null)
             {
                 return null;
@@ -296,8 +298,48 @@ public static partial class WindowsCaret
         {
             for (var at = held.Count - 1; at >= 0; at--)
             {
-                Marshal.FinalReleaseComObject(held[at]);
+                Marshal.ReleaseComObject(held[at]);
             }
+        }
+    }
+
+    private static IUIAutomation CreateAutomation()
+    {
+        try
+        {
+            return (IUIAutomation)new CUIAutomation8();
+        }
+        catch (Exception)
+        {
+            return (IUIAutomation)new CUIAutomation();
+        }
+    }
+
+    internal static (bool Supported, uint ConnectionTimeoutMs, uint TransactionTimeoutMs) ConfigureTimeouts(object automation, TimeSpan bound)
+    {
+        if (automation is not IUIAutomation2 automation2)
+        {
+            return (false, 0, 0);
+        }
+
+        var timeoutMs = (uint)Math.Clamp((long)Math.Ceiling(bound.TotalMilliseconds), 1, uint.MaxValue);
+        automation2.PutConnectionTimeout(timeoutMs);
+        automation2.PutTransactionTimeout(timeoutMs);
+        automation2.GetConnectionTimeout(out var connection);
+        automation2.GetTransactionTimeout(out var transaction);
+        return (true, connection, transaction);
+    }
+
+    internal static (bool Supported, uint ConnectionTimeoutMs, uint TransactionTimeoutMs) ProbeUiAutomationTimeouts(TimeSpan bound)
+    {
+        var automation = CreateAutomation();
+        try
+        {
+            return ConfigureTimeouts(automation, bound);
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(automation);
         }
     }
 
