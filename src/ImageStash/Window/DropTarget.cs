@@ -27,7 +27,6 @@ public sealed class DropTarget
     private readonly TextBlock title;
     private readonly StackPanel lines;
     private IDataTransfer? draggedData;
-    private DropContents? dragged;
     private bool leaving;
 
     /// <param name="litTags">The tags of the lit chips, which the drop card names, since the new items will get them (G11).</param>
@@ -95,14 +94,14 @@ public sealed class DropTarget
             return;
         }
 
-        // Moving between the window's own controls leaves one and enters the next with the same drag: one drag, one read.
+        // Moving between the window's own controls leaves one and enters the next with the same drag: one drag, one inspect.
         leaving = false;
         if (!ReferenceEquals(e.DataTransfer, draggedData))
         {
             EndDrag();
             draggedData = e.DataTransfer;
-            dragged = drops.ReadDrop(e.DataTransfer);
-            Show(DropCard.Of(dragged, litTags()));
+            using var preview = drops.InspectDropNames(e.DataTransfer);
+            Show(DropCard.Of(preview, litTags()));
         }
 
         e.DragEffects = Accepting(e.DragEffects);
@@ -161,7 +160,5 @@ public sealed class DropTarget
         leaving = false;
         Card.IsVisible = false;
         draggedData = null;
-        dragged?.Dispose();
-        dragged = null;
     }
 }

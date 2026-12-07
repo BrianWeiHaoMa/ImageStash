@@ -9,9 +9,10 @@ namespace ImageStash.Window;
 /// An imported file whose name has no extension, which says nothing of what it holds, so the drop card counts it as one
 /// to check (F3, G11): what its first bytes begin as decides, read before anything of it reaches <c>.work\</c>. A file on
 /// this PC is looked at where it lies, read-only (R3), and then copied in; a browser's picture, whose contents open once,
-/// is opened once, the bytes read to look at it written first and then the rest (R2). It is staged under its format's
-/// first extension, <c>.jpg</c> for a JPEG, which the stored file keeps; one that begins as none of the four formats leaves
-/// nothing behind and is skipped as a file without an extension (G12).
+/// is opened, inspected, copied into <c>.work\</c>, and disposed inside one pool operation so apartment-bound virtual
+/// streams never hop back to the UI STA thread (R2). It is staged under its format's first extension, <c>.jpg</c> for a
+/// JPEG, which the stored file keeps; one that begins as none of the four formats leaves nothing behind and is skipped as
+/// a file without an extension (G12).
 /// </summary>
 internal static class FileWithoutExtension
 {
@@ -32,46 +33,73 @@ internal static class FileWithoutExtension
             return looked.Value is { } format ? await store.Stage(path, ImageFormatExtensions.Of(format)[0]) : null;
         }
 
-        Stream? unclosed = null;
-        try
+        // Open, header read, .work\ copy, and disposal stay inside one pool operation so an apartment-bound COM stream
+        // is never read or disposed on the UI STA thread. Any leftover discard notice is raised back on the UI thread.
+        var (result, leftOver) = await Task.Run(async () =>
         {
-            var head = new byte[FormatByContent.HeadLength];
-            // Opened and read on a pool thread, as every stream an import copies in is: a browser may be slow to send it.
-            var count = await Task.Run(async () =>
+            Stream? source = null;
+            string? workPath = null;
+            Failure? partialFailure = null;
+            try
             {
-                unclosed = await file.OpenRead!();
-                return await unclosed.ReadAtLeastAsync(head, head.Length, throwOnEndOfStream: false);
-            });
-            var source = unclosed!;
-            unclosed = null;
-            if (FormatByContent.Of(head.AsSpan(0, count)) is not { } format)
-            {
-                await source.DisposeAsync();
-                return null;
-            }
+                source = await file.OpenRead!().ConfigureAwait(false);
+                var head = new byte[FormatByContent.HeadLength];
+                var count = await source.ReadAtLeastAsync(head, head.Length, throwOnEndOfStream: false).ConfigureAwait(false);
+                if (FormatByContent.Of(head.AsSpan(0, count)) is not { } format)
+                {
+                    await CloseOwned(ref source).ConfigureAwait(false);
+                    return ((Outcome<string>?)null, (Failure?)null);
+                }
 
-            // The copy closes the stream with what it reads, a failure to close failing the copy as for any stream; a copy
-            // refused before it began, as while a Move is asked, never took it.
-            var taken = false;
-            var staged = await pictures.StageStream(store, file.Name, ImageFormatExtensions.Of(format)[0], () =>
-            {
-                taken = true;
-                return Task.FromResult<Stream>(new HeadThenRest(head[..count], source));
-            });
-            if (!taken)
-            {
-                await source.DisposeAsync();
-            }
+                var extension = ImageFormatExtensions.Of(format)[0];
+                var allocated = store.AllocateWorkPath(extension);
+                if (!allocated.Succeeded)
+                {
+                    await CloseOwned(ref source).ConfigureAwait(false);
+                    Outcome<string> refusal = allocated.Failure.Refused
+                        ? Failure.Refusal(PictureImport.Copy, file.Name, allocated.Failure.Reason)
+                        : new Failure(PictureImport.Copy, file.Name, allocated.Failure.Reason);
+                    return ((Outcome<string>?)refusal, (Failure?)null);
+                }
 
-            return staged;
-        }
-        catch (Exception e)
+                workPath = allocated.Value!;
+                await using (var target = new FileStream(workPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    await target.WriteAsync(head.AsMemory(0, count)).ConfigureAwait(false);
+                    await source.CopyToAsync(target).ConfigureAwait(false);
+                }
+
+                await CloseOwned(ref source).ConfigureAwait(false);
+                return ((Outcome<string>?)Outcome<string>.Of(workPath), (Failure?)null);
+            }
+            catch (Exception e)
+            {
+                // The stream is another program's and opens once, so there is nothing to retry (G35): opening, reading or
+                // closing it failed, this file's failure.
+                await CloseAfterFailure(source).ConfigureAwait(false);
+                if (workPath is not null && File.Exists(workPath) && (await store.Discard(workPath).ConfigureAwait(false)).Failure is { } partial)
+                {
+                    partialFailure = partial;
+                }
+
+                return ((Outcome<string>?)new Failure(PictureImport.Copy, file.Name, HeldFileRetry.ReasonFor(e)), partialFailure);
+            }
+        });
+
+        if (leftOver is not null)
         {
-            // The stream is another program's and opens once, so there is nothing to retry (G35): opening, reading or
-            // closing it failed, this file's failure.
-            await CloseAfterFailure(unclosed);
-            return new Failure(PictureImport.Copy, file.Name, HeldFileRetry.ReasonFor(e));
+            pictures.LeftOver(leftOver);
         }
+
+        return result;
+    }
+
+    /// <summary>Clears ownership before disposing so a throw during <see cref="IAsyncDisposable.DisposeAsync"/> never disposes twice.</summary>
+    private static ValueTask CloseOwned(ref Stream? source)
+    {
+        var toClose = source;
+        source = null;
+        return toClose is not null ? toClose.DisposeAsync() : ValueTask.CompletedTask;
     }
 
     /// <summary>A stream that broke while it was read, let go; a failure closing it adds nothing to the one already named.</summary>
@@ -81,72 +109,11 @@ internal static class FileWithoutExtension
         {
             if (broken is not null)
             {
-                await broken.DisposeAsync();
+                await broken.DisposeAsync().ConfigureAwait(false);
             }
         }
         catch (Exception)
         {
-        }
-    }
-
-    /// <summary>
-    /// The bytes already read from a stream that opens once, then the rest of that stream, read on from where they ended;
-    /// closing it closes that stream.
-    /// </summary>
-    private sealed class HeadThenRest(byte[] head, Stream rest) : Stream
-    {
-        private int given;
-
-        public override bool CanRead => true;
-
-        public override bool CanSeek => false;
-
-        public override bool CanWrite => false;
-
-        public override long Length => throw new NotSupportedException();
-
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
-
-        public override int Read(Span<byte> buffer) => given < head.Length ? FromHead(buffer) : rest.Read(buffer);
-
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
-            given < head.Length ? ValueTask.FromResult(FromHead(buffer.Span)) : rest.ReadAsync(buffer, cancellationToken);
-
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
-
-        public override void Flush()
-        {
-        }
-
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-            {
-                rest.Dispose();
-            }
-
-            base.Dispose(disposing);
-        }
-
-        private int FromHead(Span<byte> buffer)
-        {
-            var count = Math.Min(buffer.Length, head.Length - given);
-            head.AsSpan(given, count).CopyTo(buffer);
-            given += count;
-            return count;
         }
     }
 }

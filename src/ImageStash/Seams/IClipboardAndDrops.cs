@@ -13,10 +13,17 @@ namespace ImageStash.Seams;
 public interface IClipboardAndDrops
 {
     /// <summary>
-    /// What <paramref name="data"/>, dragged over or dropped onto the window, carries, without reading any file's
-    /// bytes: each file by its local path, or, for a file a browser or chat hands over without one, by its name with
-    /// a way to read it; each folder by its path; and, when it carries no file, whether it is only a link (N2). Called
-    /// on the UI thread while the drag event is handled; the result is disposed once its files have been read.
+    /// What <paramref name="data"/>, dragged over the window, carries, judged by names, folder flags, and link-only
+    /// status alone without fetching virtual file contents or starting an async transfer (G11, N2). Called on the UI
+    /// thread while <c>DragEnter</c> is handled.
+    /// </summary>
+    DropContents InspectDropNames(IDataTransfer data);
+
+    /// <summary>
+    /// What <paramref name="data"/>, dropped onto the window, carries: each file by its local path, or, for a file a
+    /// browser or chat hands over without one, by its name with a way to read it (or its per-file read failure); each
+    /// folder by its path; and, when it carries no file, whether it is only a link (N2). Called on the UI thread once
+    /// when <c>Drop</c> is handled; the result is disposed once its files have been read or the drop is refused.
     /// </summary>
     DropContents ReadDrop(IDataTransfer data);
 
@@ -142,9 +149,10 @@ public static class HeldClipboard
 
 /// <summary>
 /// A file or folder a drop carries, as the user knows it by <paramref name="Name"/>: at <paramref name="LocalPath"/>,
-/// or, without a path, readable once through <paramref name="OpenRead"/>.
+/// or, without a path, readable once through <paramref name="OpenRead"/>, or with <paramref name="ReadFailure"/> when
+/// the source failed to hand over its contents on drop (G12, G35).
 /// </summary>
-public sealed record DroppedItem(string Name, string? LocalPath, Func<Task<Stream>>? OpenRead, bool IsFolder);
+public sealed record DroppedItem(string Name, string? LocalPath, Func<Task<Stream>>? OpenRead, bool IsFolder, string? ReadFailure = null);
 
 /// <summary>
 /// What one drop carries: its files and folders in the order they came; whether it is only a link; and whether it

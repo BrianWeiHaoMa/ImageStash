@@ -33,8 +33,19 @@ public sealed class RecordingClipboard(TimeProvider clock) : IClipboardAndDrops
     /// <summary>Runs as each write completes, before it returns, so a check can look at the store at that moment.</summary>
     public Func<Task>? AtWrite { get; set; }
 
-    /// <summary>The checks hand an import its drop's contents directly.</summary>
-    public DropContents ReadDrop(IDataTransfer data) => throw new NotSupportedException("The checks build DropContents themselves.");
+    /// <summary>Optional handler for hover inspection in drop-target checks.</summary>
+    public Func<IDataTransfer, DropContents>? InspectDrop { get; set; }
+
+    /// <summary>Optional handler for drop acquisition in drop-target checks.</summary>
+    public Func<IDataTransfer, DropContents>? ReadDropHandler { get; set; }
+
+    /// <summary>The checks hand an import its drop's contents directly, or supply <see cref="InspectDrop"/>.</summary>
+    public DropContents InspectDropNames(IDataTransfer data) =>
+        InspectDrop is not null ? InspectDrop(data) : throw new NotSupportedException("The checks build DropContents themselves.");
+
+    /// <summary>The checks hand an import its drop's contents directly, or supply <see cref="ReadDropHandler"/>.</summary>
+    public DropContents ReadDrop(IDataTransfer data) =>
+        ReadDropHandler is not null ? ReadDropHandler(data) : throw new NotSupportedException("The checks build DropContents themselves.");
 
     /// <summary>When set, <see cref="Write"/> and <see cref="WriteAgain"/> check that each single-still <see cref="ClipboardContent.FileIdentity"/> still matches the file on disk.</summary>
     public bool VerifyFileIdentity { get; set; }

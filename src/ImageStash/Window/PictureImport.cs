@@ -123,6 +123,9 @@ public sealed class PictureImport(TimeSpan heldFileRetry, Action<Failure> named)
     internal Task<Outcome<string>> StageStream(StashStore store, string name, string extension, Func<Task<Stream>> openRead) =>
         store.WriteWork(extension, openRead, Copy, name, named);
 
+    /// <summary>Names a partial <c>.work\</c> file that could not be discarded after a failed stream copy (G35).</summary>
+    internal void LeftOver(Failure failure) => named(failure);
+
     /// <summary>The first frame of the picture at <paramref name="path"/>, at full size, encoded by Media's one PNG encoder (R4).</summary>
     private Outcome<byte[]> FirstFrameAsPng(string path, string name)
     {

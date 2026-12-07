@@ -22,7 +22,8 @@ namespace ImageStash.Windows.Seams;
 /// Win32 API by <see cref="Read"/> alone for the paste, files, else "PNG", else a bitmap, else text, and by
 /// <see cref="ReadImage"/> alone for Stash clipboard image, "PNG", else a bitmap, as How G13 holds says, each copying
 /// out only the format it takes (N9, R5). The write remembered for G26's refresh is in <c>WindowsClipboardRefresh.cs</c>, and
-/// the emptying a capture card's Undo asks in <c>WindowsClipboardEmptying.cs</c>.
+/// the emptying a capture card's Undo asks in <c>WindowsClipboardEmptying.cs</c>, and drop inspection and acquisition in
+/// <c>WindowsClipboardDrops.cs</c>.
 /// </summary>
 public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
 {
@@ -54,31 +55,6 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
     /// </summary>
     private static readonly Lock OneOpenAtATime = new();
     private static readonly Guid DataObjectId = new("0000010e-0000-0000-c000-000000000046");
-
-    public DropContents ReadDrop(IDataTransfer data)
-    {
-        if (!data.Contains(DataFormat.File))
-        {
-            // No file item is built for such a payload, so judging it fetches nothing (N2).
-            return new DropContents([], IsLink(data.TryGetText()), filesUnavailable: false, []);
-        }
-
-        // A virtual file stays readable after the drop returns, until it is disposed (Avalonia's OleVirtualFileData).
-        var storageItems = data.TryGetFiles() ?? [];
-        var items = new List<DroppedItem>(storageItems.Length);
-        foreach (var storageItem in storageItems)
-        {
-            var path = storageItem.TryGetLocalPath();
-            items.Add(storageItem switch
-            {
-                IStorageFolder => new DroppedItem(storageItem.Name, path, null, IsFolder: true),
-                IStorageFile file when path is null => new DroppedItem(storageItem.Name, null, file.OpenReadAsync, IsFolder: false),
-                _ => new DroppedItem(storageItem.Name, path, null, IsFolder: false),
-            });
-        }
-
-        return new DropContents(items, onlyLink: false, filesUnavailable: items.Count == 0, storageItems);
-    }
 
     public object? IdentifyFile(FileStream file) => FileIdentity(file.SafeFileHandle);
 
@@ -468,13 +444,14 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
     private static List<DroppedItem>? DroppedFiles()
     {
         var drop = GetClipboardData(CfHdrop);
-        if (drop == 0)
-        {
-            return null;
-        }
+        return drop == 0 ? null : ReadHdrop(drop);
+    }
 
+    /// <summary>One home for decoding an <c>HDROP</c> handle into <see cref="DroppedItem"/> entries (clipboard and drops).</summary>
+    private static List<DroppedItem> ReadHdrop(nint drop)
+    {
         var count = DragQueryFileW(drop, uint.MaxValue, null, 0);
-        var files = new List<DroppedItem>();
+        var files = new List<DroppedItem>((int)count);
         for (var i = 0u; i < count; i++)
         {
             var path = new StringBuilder((int)DragQueryFileW(drop, i, null, 0) + 1);

@@ -523,12 +523,19 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
     private async Task<ImportedFile> One(StashStore store, DroppedItem file, IReadOnlyList<string> litTags, bool listedInRecent)
     {
         var verdict = FormatByName.Judge(file.Name);
-        var staged = verdict switch
+        if (!verdict.Supported && !verdict.ToCheck)
         {
-            { ToCheck: true } => await FileWithoutExtension.Stage(store, file, pictures, heldFileRetry),
-            { Supported: false } => null,
-            _ => file.LocalPath is { } path ? await store.Stage(path) : await pictures.StageStream(store, file.Name, Path.GetExtension(file.Name), file.OpenRead!),
-        };
+            return new ImportedFile(file.Name, ImportResultKind.Skipped, Type: verdict.UnsupportedType);
+        }
+
+        if (file.ReadFailure is { } readFailure)
+        {
+            return new ImportedFile(file.Name, ImportResultKind.Failed, Failure: new Failure(PictureImport.Copy, file.Name, readFailure));
+        }
+
+        var staged = verdict.ToCheck
+            ? await FileWithoutExtension.Stage(store, file, pictures, heldFileRetry)
+            : file.LocalPath is { } path ? await store.Stage(path) : await pictures.StageStream(store, file.Name, Path.GetExtension(file.Name), file.OpenRead!);
         if (staged is null)
         {
             return new ImportedFile(file.Name, ImportResultKind.Skipped, Type: verdict.UnsupportedType);

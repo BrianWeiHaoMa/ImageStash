@@ -95,6 +95,8 @@ public sealed class PresetDrags : IClipboardAndDrops
     /// <summary>While set, the drag stays in progress until this completes, with its ending.</summary>
     public Task<Outcome<bool>>? Pending { get; set; }
 
+    public DropContents InspectDropNames(IDataTransfer data) => real.InspectDropNames(data);
+
     public DropContents ReadDrop(IDataTransfer data) => real.ReadDrop(data);
 
     public object? IdentifyFile(FileStream file) => real.IdentifyFile(file);
