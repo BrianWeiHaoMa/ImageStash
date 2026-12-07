@@ -31,9 +31,14 @@ public static class StashExport
         "ImageStash export " + localNow.ToString("yyyy-MM-dd HH.mm.ss", CultureInfo.InvariantCulture) + Extension;
 
     /// <summary>The whole export on the store's thread; a failure names the action and the archive's file name (G35).</summary>
-    internal static Outcome Export(StoreContext store, SettingsKeeper keeper, string archivePath, IProgress<TransferProgress>? progress)
+    internal static Outcome Export(StoreContext store, SettingsKeeper keeper, string archivePath, IProgress<TransferProgress>? progress, CancellationToken cancel = default)
     {
         var subject = StashArchive.Subject(archivePath);
+        if (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+        }
+
         if (store.MoveRefusal(Action, subject) is { } refused)
         {
             return refused;
@@ -46,9 +51,14 @@ public static class StashExport
         }
 
         var archive = judged.Value!;
-        if (FinishStoppedChanges(store) is { } unfinished)
+        if (FinishStoppedChanges(store, subject, cancel) is { } unfinished)
         {
             return unfinished;
+        }
+
+        if (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
         }
 
         var facts = store.Read(Action, () => (
@@ -81,24 +91,59 @@ public static class StashExport
             store.RetryDuration,
             () =>
             {
-                if (File.Exists(partial))
+                if (cancel.IsCancellationRequested)
                 {
-                    store.RetryHeldFile(Action, partial, () => File.Delete(partial));
-                    partial = Partial();
+                    return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
                 }
 
-                return Write(store, partial, manifest, TravellingSettings.Of(keeper.Current), files, subject, progress);
+                if (File.Exists(partial))
+                {
+                    var deleted = store.RetryHeldFile(Action, partial, () => File.Delete(partial), cancel: cancel);
+                    if (cancel.IsCancellationRequested)
+                    {
+                        return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+                    }
+
+                    if (deleted.Succeeded)
+                    {
+                        partial = Partial();
+                    }
+                }
+
+                return Write(store, partial, manifest, TravellingSettings.Of(keeper.Current), files, subject, progress, cancel);
             },
             attempt => attempt.Failure?.Reason == HeldFileRetry.HeldReason,
-            store.Thread.WaitAnsweringReads);
+            store.Thread.WaitAnsweringReads,
+            cancel);
+        if (written.Succeeded && cancel.IsCancellationRequested)
+        {
+            written = Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+        }
+
         if (written.Succeeded)
         {
-            written = store.RetryHeldFile(Action, archive, () => File.Move(partial, archive, overwrite: true), replaced: archive);
+            written = store.RetryHeldFile(
+                Action,
+                archive,
+                () =>
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    File.Move(partial, archive, overwrite: true);
+                },
+                replaced: archive,
+                cancel: cancel);
         }
 
         if (!written.Succeeded && File.Exists(partial))
         {
-            store.RetryHeldFile(Action, partial, () => File.Delete(partial));
+            if (cancel.IsCancellationRequested)
+            {
+                store.TryHeldFileOnce(Action, partial, () => File.Delete(partial));
+            }
+            else
+            {
+                store.RetryHeldFile(Action, partial, () => File.Delete(partial));
+            }
         }
 
         return written;
@@ -109,8 +154,13 @@ public static class StashExport
     // later change of the item's files does, and a row no query lists (an import or a Save as new item whose file never
     // reached the root) is removed as the next start would; the export is refused by name, naming the item, only while
     // one still cannot be (State: Export stash…, A live failure).
-    private static Failure? FinishStoppedChanges(StoreContext store)
+    private static Failure? FinishStoppedChanges(StoreContext store, string subject, CancellationToken cancel)
     {
+        if (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+        }
+
         var stopped = Stopped(store);
         if (!stopped.Succeeded)
         {
@@ -119,6 +169,11 @@ public static class StashExport
 
         foreach (var (files, name) in stopped.Value!)
         {
+            if (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+            }
+
             if (PendingStepRecovery.FinishBeforeChange(store, files, name, Action) is { } unfinished)
             {
                 return unfinished;
@@ -134,6 +189,11 @@ public static class StashExport
 
         foreach (var (files, name) in left.Value!)
         {
+            if (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+            }
+
             if (PendingStepRecovery.UndoUnlisted(store, files) is { } kept)
             {
                 return new Failure(Action, ItemQueries.Named(name, files.FinishedFile), kept.Reason);
@@ -194,10 +254,15 @@ public static class StashExport
     // The archive written at its partial path, one entry at a time, each source opened as a held file is retried and
     // copied in chunks between answered reads; anything refused names the archive (G35).
     private static Outcome Write(
-        StoreContext store, string partial, StashArchive.Manifest manifest, TravellingSettings settings, List<(string Source, string Entry)> files, string subject, IProgress<TransferProgress>? progress)
+        StoreContext store, string partial, StashArchive.Manifest manifest, TravellingSettings settings, List<(string Source, string Entry)> files, string subject, IProgress<TransferProgress>? progress, CancellationToken cancel)
     {
         try
         {
+            if (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+            }
+
             using var stream = new FileStream(partial, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
             using var zip = new ZipArchive(stream, ZipArchiveMode.Create);
             WriteJson(zip, StashArchive.ManifestEntry, manifest);
@@ -205,8 +270,13 @@ public static class StashExport
             progress?.Report(new TransferProgress(TransferPhase.Writing, 0, files.Count));
             for (var i = 0; i < files.Count; i++)
             {
+                if (cancel.IsCancellationRequested)
+                {
+                    return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+                }
+
                 var (source, name) = files[i];
-                var opened = store.RetryHeldFile(Action, source, () => new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+                var opened = store.RetryHeldFile(Action, source, () => new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete), cancel: cancel);
                 if (!opened.Succeeded)
                 {
                     return opened.Failure;
@@ -219,8 +289,24 @@ public static class StashExport
                 {
                     var chunk = new byte[Chunk];
                     int length;
-                    while ((length = from.Read(chunk)) > 0)
+                    while (true)
                     {
+                        if (cancel.IsCancellationRequested)
+                        {
+                            return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+                        }
+
+                        length = from.Read(chunk);
+                        if (length <= 0)
+                        {
+                            break;
+                        }
+
+                        if (cancel.IsCancellationRequested)
+                        {
+                            return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+                        }
+
                         to.Write(chunk, 0, length);
                         store.Thread.AnswerQueuedReads();
                     }
@@ -230,6 +316,10 @@ public static class StashExport
             }
 
             return Outcome.Done;
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

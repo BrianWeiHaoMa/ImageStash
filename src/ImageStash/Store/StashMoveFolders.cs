@@ -127,7 +127,8 @@ internal static class MoveFolders
         FileStep step,
         IProgress<MoveProgress>? progress,
         string? extraKeep = null,
-        Func<string, bool>? isVolumeRoot = null)
+        Func<string, bool>? isVolumeRoot = null,
+        CancellationToken cancel = default)
     {
         var subject = Subject(folder);
         if (!Directory.Exists(folder))
@@ -204,6 +205,11 @@ internal static class MoveFolders
         progress?.Report(new MoveProgress(MovePhase.Removing, 0, files.Count));
         for (var i = 0; i < files.Count; i++)
         {
+            if (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(action, subject, HeldFileRetry.CancelledReason);
+            }
+
             var file = files[i];
             var deleted = step(action, file, () =>
             {
@@ -222,6 +228,11 @@ internal static class MoveFolders
         var removeRoot = !partialCopy && keep is null && keepExtra is null && !(isVolumeRoot ?? IsVolumeRoot)(folder);
         foreach (var inner in removeRoot ? folders.Append(folder) : folders)
         {
+            if (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(action, subject, HeldFileRetry.CancelledReason);
+            }
+
             var removed = step(action, inner, () => Directory.Delete(inner));
             if (!removed.Succeeded)
             {

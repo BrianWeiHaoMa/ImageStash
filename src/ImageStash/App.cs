@@ -124,6 +124,8 @@ public sealed class App : Application
         this.keeper = keeper;
         desktop.Exit += (_, _) =>
         {
+            moving?.CancelForQuit();
+            transferring?.CancelForQuit();
             showRequests.Close(seams.OneInstance);
             if (quitGuard is not { Quitting: true })
             {
@@ -222,7 +224,9 @@ public sealed class App : Application
             () => window?.KeepForward(),
             keeper,
             failure => SettingsWriteFailed(failure, notices, settingsWindow is { HasClosed: false } open ? open.Page : null),
-            listing);
+            listing,
+            moving,
+            transferring);
         moving.WaitForTray(screenshot, recordClip, stashClipboardImage, captured, openWith, stacks);
         return listing;
     }
@@ -299,6 +303,8 @@ public sealed class App : Application
         // Stop OpenWith watchers before draining any store, and dispose late-arriving async opens off the UI thread.
         desktop.Exit += (_, _) =>
         {
+            moving?.CancelForQuit();
+            transferring?.CancelForQuit();
             showRequests.Close(seams.OneInstance);
             storeLifetime.Shutdown();
         };

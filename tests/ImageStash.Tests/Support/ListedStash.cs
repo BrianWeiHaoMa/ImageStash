@@ -154,6 +154,7 @@ public sealed class ListedStash : IDisposable
         Moving.WaitForWindow(Paste, Import, Handoff, Deletion, Renaming, Organising, Editing, ItemMenu, Notices);
         Listing.LetGoWhenWithdrawn(Editing.LetGo);
         Moving.WaitForTray(Screenshot, RecordClip, StashClipboardImage, CaptureNotification, OpenWith, Stacks);
+        Transferring = new Transferring(Listing, Notices, Settings, Dialogs, stash.RecycleBin, Handoff, OpenWith, Moving, ApplyTravelling, stash.Clock, TestStash.ShortRetry);
         var menu = tray?.Invoke(this);
         var notifications = told?.Invoke(this);
         Shortcuts = new GlobalShortcuts(Settings,
@@ -173,7 +174,6 @@ public sealed class ListedStash : IDisposable
 
         Shortcuts.Start();
         RecordClip.FollowShortcuts(Shortcuts);
-        Transferring = new Transferring(Listing, Notices, Settings, Dialogs, stash.RecycleBin, Handoff, OpenWith, Moving, ApplyTravelling, stash.Clock, TestStash.ShortRetry);
         WaysIn = new WaysInActs(
             () => WayInRunning = Paste.Paste(),
             () => WayInRunning = Screenshot.Take(),

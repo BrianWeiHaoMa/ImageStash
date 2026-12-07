@@ -20,6 +20,9 @@ public static class HeldFileRetry
     /// <summary>The reason a step on a file whose folder is not there fails with.</summary>
     public const string FolderMissingReason = "its folder does not exist";
 
+    /// <summary>The reason a step stopped because ImageStash is quitting (G3).</summary>
+    public const string CancelledReason = "ImageStash is quitting";
+
     private static readonly TimeSpan Spacing = TimeSpan.FromMilliseconds(100);
 
     /// <summary>
@@ -29,15 +32,24 @@ public static class HeldFileRetry
     /// Between two tries the caller's thread sleeps the spacing, or spends it in <paramref name="wait"/> (the store's
     /// thread answers reads there, G1); the duration is elapsed time either way.
     /// </summary>
-    public static Outcome<T> Run<T>(string action, string path, TimeSpan duration, Func<T> step, string? replaced = null, Action<TimeSpan>? wait = null)
+    public static Outcome<T> Run<T>(string action, string path, TimeSpan duration, Func<T> step, string? replaced = null, Action<TimeSpan>? wait = null, CancellationToken cancel = default)
     {
         var clock = Stopwatch.StartNew();
         var triedAfterRefusal = false;
         while (true)
         {
+            if (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(action, Path.GetFileName(path), CancelledReason);
+            }
+
             try
             {
                 return Outcome<T>.Of(step());
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(action, Path.GetFileName(path), CancelledReason);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -59,13 +71,18 @@ public static class HeldFileRetry
                 }
             }
 
-            (wait ?? Thread.Sleep)(Spacing);
+            if (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(action, Path.GetFileName(path), CancelledReason);
+            }
+
+            WaitSpacing(wait, cancel);
         }
     }
 
-    public static Outcome Run(string action, string path, TimeSpan duration, Action step, string? replaced = null, Action<TimeSpan>? wait = null)
+    public static Outcome Run(string action, string path, TimeSpan duration, Action step, string? replaced = null, Action<TimeSpan>? wait = null, CancellationToken cancel = default)
     {
-        var outcome = Run(action, path, duration, () => { step(); return true; }, replaced, wait);
+        var outcome = Run(action, path, duration, () => { step(); return true; }, replaced, wait, cancel);
         return outcome.Succeeded ? Outcome.Done : outcome.Failure;
     }
 
@@ -76,17 +93,38 @@ public static class HeldFileRetry
     /// or asleep. The duration starts once the first try has answered, since one try may itself take long (a batch of
     /// files, a render) and a file it found held is owed the whole duration (G35).
     /// </summary>
-    public static T RunWhileHeld<T>(TimeSpan duration, Func<T> attempt, Func<T, bool> held, Action<TimeSpan>? wait = null)
+    public static T RunWhileHeld<T>(TimeSpan duration, Func<T> attempt, Func<T, bool> held, Action<TimeSpan>? wait = null, CancellationToken cancel = default)
     {
         var answer = attempt();
         var clock = Stopwatch.StartNew();
-        while (held(answer) && clock.Elapsed < duration)
+        while (held(answer) && !cancel.IsCancellationRequested && clock.Elapsed < duration)
         {
-            (wait ?? Thread.Sleep)(Spacing);
+            WaitSpacing(wait, cancel);
+            if (cancel.IsCancellationRequested)
+            {
+                break;
+            }
+
             answer = attempt();
         }
 
         return answer;
+    }
+
+    private static void WaitSpacing(Action<TimeSpan>? wait, CancellationToken cancel)
+    {
+        if (wait is not null)
+        {
+            wait(Spacing);
+        }
+        else if (cancel.CanBeCanceled)
+        {
+            cancel.WaitHandle.WaitOne(Spacing);
+        }
+        else
+        {
+            Thread.Sleep(Spacing);
+        }
     }
 
     /// <summary>

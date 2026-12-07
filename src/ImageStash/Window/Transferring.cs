@@ -54,6 +54,7 @@ public sealed class Transferring
     private readonly Func<Settings, Outcome> applyImported;
     private readonly TimeProvider clock;
     private readonly TimeSpan heldFileRetry;
+    private readonly WholeStashQuitGate quitGate = new();
 
     // A picker is up, or the chosen file's summary is being read.
     private bool picking;
@@ -108,6 +109,15 @@ public sealed class Transferring
     /// <summary>The import offered for confirmation inside the Import row, until it is confirmed or cancelled; null while none is.</summary>
     public ImportOffer? Offer { get; private set; }
 
+    /// <summary>Monotonic identity of the Export stash… that has begun copying and not yet ended; null while idle or only waiting (G3, G8).</summary>
+    internal long? ActiveExportId => exporting ? quitGate.ActiveId : null;
+
+    /// <summary>Monotonic identity of the Import stash… that has begun copying and not yet ended; null while idle, offered, or only waiting (G3, G8).</summary>
+    internal long? ActiveImportId => importing ? quitGate.ActiveId : null;
+
+    /// <summary>Closes new export/import admission and cancels any waiting or in-flight transfer for shutdown (G3, G35, G36).</summary>
+    internal void CancelForQuit() => quitGate.CancelForQuit();
+
     /// <summary>
     /// Export stash… (G36): refused while the stash cannot take a change or another whole-stash act is asked; then the
     /// save picker owned by <paramref name="owner"/>, whose cancel changes nothing; then the wait and Store's export.
@@ -145,6 +155,11 @@ public sealed class Transferring
             return Outcome.Done;
         }
 
+        if (quitGate.Quitting)
+        {
+            return Failure.Refusal(StashExport.Action, Path.GetFileName(chosen), QuitGuard.QuittingReason);
+        }
+
         if (Offer is { } offer && SameFile(chosen, offer.Path))
         {
             return Named(Failure.Refusal(StashExport.Action, Path.GetFileName(chosen), OfferedFileReason));
@@ -156,17 +171,29 @@ public sealed class Transferring
             return Named(Failure.Refusal(StashExport.Action, Path.GetFileName(chosen), listing.CannotStartReason!));
         }
 
+        var cancel = quitGate.BeginRun();
         Begin(StashExport.InProgress, export: true, ExportingWords(chosen));
         try
         {
-            await moving.WaitUntilNothingIsInTheWay(words => SetBusy($"Waiting for {words} before exporting your stash…"));
+            if (!await moving.WaitUntilNothingIsInTheWay(words => SetBusy($"Waiting for {words} before exporting your stash…"), cancel)
+                || quitGate.Quitting || cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(StashExport.Action, Path.GetFileName(chosen), QuitGuard.QuittingReason);
+            }
+
             // In the same turn as the last reading found nothing in the way: from here the export is Store's (State: Move).
             listing.WholeStashActBegun = true;
+            quitGate.MarkBegun();
             SetBusy(ExportingWords(chosen));
-            var written = await Reporting(progress => store.Export(keeper, chosen, progress), told => ExportProgress(chosen, told));
+            var written = await Reporting(progress => store.Export(keeper, chosen, progress, cancel), told => ExportProgress(chosen, told));
             if (!written.Succeeded)
             {
-                return Named(written.Failure);
+                return quitGate.Quitting || cancel.IsCancellationRequested ? written.Failure : Named(written.Failure);
+            }
+
+            if (quitGate.Quitting || cancel.IsCancellationRequested)
+            {
+                return Outcome.Done;
             }
 
             exported = ExportedWords(chosen);
@@ -176,10 +203,13 @@ public sealed class Transferring
         finally
         {
             End();
-            // Whatever was put off meanwhile asks again, Open with…'s copies among them.
-            _ = listing.Refresh();
-            // An offer left standing (Export first) shows the stash as it is now, a capture made while the picker was up counted.
-            _ = RecountOffer();
+            if (!quitGate.Quitting)
+            {
+                // Whatever was put off meanwhile asks again, Open with…'s copies among them.
+                _ = listing.Refresh();
+                // An offer left standing (Export first) shows the stash as it is now, a capture made while the picker was up counted.
+                _ = RecountOffer();
+            }
         }
     }
 
@@ -217,7 +247,17 @@ public sealed class Transferring
                 return Outcome.Done;
             }
 
+            if (quitGate.Quitting)
+            {
+                return Failure.Refusal(StashImport.Action, Path.GetFileName(chosen), QuitGuard.QuittingReason);
+            }
+
             var summary = await Task.Run(() => StashImport.Inspect(chosen, heldFileRetry));
+            if (quitGate.Quitting)
+            {
+                return Failure.Refusal(StashImport.Action, Path.GetFileName(chosen), QuitGuard.QuittingReason);
+            }
+
             if (!summary.Succeeded)
             {
                 return Named(summary.Failure);
@@ -230,6 +270,11 @@ public sealed class Transferring
             }
 
             var current = await store.Count();
+            if (quitGate.Quitting)
+            {
+                return Failure.Refusal(StashImport.Action, Path.GetFileName(chosen), QuitGuard.QuittingReason);
+            }
+
             if (!current.Succeeded)
             {
                 return Named(new Failure(StashImport.Action, Path.GetFileName(chosen), current.Failure.Reason));
@@ -274,6 +319,7 @@ public sealed class Transferring
             return Named(Failure.Refusal(StashImport.Action, subject, CannotBeginReason!));
         }
 
+        var cancel = quitGate.BeginRun();
         Begin(StashImport.InProgress, export: false, ImportingWords(subject));
         var begun = false;
         try
@@ -281,6 +327,12 @@ public sealed class Transferring
             // Refuse an archive that is no longer a valid export before waiting (so hidden Undo notices are not expired
             // for an invalid archive, G16, G36), then wait for in-flight Undos/changes before the decisive recount.
             var inspected = await Task.Run(() => StashImport.Inspect(offer.Path, heldFileRetry));
+            if (quitGate.Quitting || cancel.IsCancellationRequested)
+            {
+                Offer = null;
+                return Failure.Refusal(StashImport.Action, subject, QuitGuard.QuittingReason);
+            }
+
             if (!inspected.Succeeded)
             {
                 Offer = null;
@@ -289,7 +341,11 @@ public sealed class Transferring
 
             Offer = null;
             void Waiting(string words) => SetBusy($"Waiting for {words} before importing {subject}…");
-            await moving.WaitUntilNothingIsInTheWay(Waiting);
+            if (!await moving.WaitUntilNothingIsInTheWay(Waiting, cancel) || quitGate.Quitting || cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(StashImport.Action, subject, QuitGuard.QuittingReason);
+            }
+
             // Replace never runs under counts the offer does not show (G36: "says how many items it holds"): checked once
             // in-flight Undos and changes have settled and before the copy begins so a handoff meanwhile still runs; the
             // wait again for one begun meanwhile.
@@ -298,12 +354,27 @@ public sealed class Transferring
                 return changedMeanwhile;
             }
 
-            await moving.WaitUntilNothingIsInTheWay(Waiting);
+            if (!await moving.WaitUntilNothingIsInTheWay(Waiting, cancel) || quitGate.Quitting || cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(StashImport.Action, subject, QuitGuard.QuittingReason);
+            }
+
             listing.WholeStashActBegun = true;
+            quitGate.MarkBegun();
             begun = true;
             SetBusy(ImportingWords(subject));
             await listing.Withdraw();
-            var replaced = await Reporting(progress => store.ImportConfirmed(keeper, offer.Path, new ImportExpectation(offer.Fingerprint, offer.CurrentItems), progress), told => ImportProgress(subject, told));
+            if (quitGate.Quitting || cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(StashImport.Action, subject, QuitGuard.QuittingReason);
+            }
+
+            var replaced = await Reporting(progress => store.ImportConfirmed(keeper, offer.Path, new ImportExpectation(offer.Fingerprint, offer.CurrentItems), progress, cancel), told => ImportProgress(subject, told));
+            if (quitGate.Quitting || cancel.IsCancellationRequested)
+            {
+                return replaced.Succeeded ? Outcome.Done : replaced.Failure!;
+            }
+
             if (replaced.Succeeded && replaced.Value!.OfferChanged)
             {
                 await listing.StashOpened(store);
@@ -332,6 +403,11 @@ public sealed class Transferring
             }
 
             var opened = await moving.OpenAgain(store, folder, answered: () => { });
+            if (quitGate.Quitting || cancel.IsCancellationRequested)
+            {
+                return opened.Succeeded ? Outcome.Done : opened.Failure;
+            }
+
             if (!opened.Succeeded)
             {
                 return opened.Failure;
@@ -344,7 +420,7 @@ public sealed class Transferring
         finally
         {
             End();
-            if (!begun)
+            if (!begun && !quitGate.Quitting)
             {
                 // Turned away before the import began: whatever was put off meanwhile asks again, as after an export.
                 _ = listing.Refresh();
@@ -358,9 +434,8 @@ public sealed class Transferring
     /// <summary>What an import that has ended in success says, once the imported stash is listed (R9).</summary>
     public static string ImportedWords(string archiveName) => $"Imported your stash from {archiveName}.";
 
-    /// <summary>The same file, as Windows compares paths, ignoring case.</summary>
-    private static bool SameFile(string one, string other) =>
-        string.Equals(Path.GetFullPath(one), Path.GetFullPath(other), StringComparison.OrdinalIgnoreCase);
+    /// <summary>The same file, as Windows compares paths, ignoring case and extended-path prefixes.</summary>
+    private static bool SameFile(string one, string other) => MoveFolders.Same(one, other);
 
     /// <summary>
     /// The whole stash counted and the offered file read again: while either holds another number of items than the offer
@@ -370,6 +445,11 @@ public sealed class Transferring
     private async Task<Outcome?> Recounted(StashStore store, ImportOffer offer)
     {
         var current = await store.Count();
+        if (quitGate.Quitting)
+        {
+            return Failure.Refusal(StashImport.Action, Path.GetFileName(offer.Path), QuitGuard.QuittingReason);
+        }
+
         if (!current.Succeeded)
         {
             Offer = offer;
@@ -377,6 +457,11 @@ public sealed class Transferring
         }
 
         var summary = await Task.Run(() => StashImport.Inspect(offer.Path, heldFileRetry));
+        if (quitGate.Quitting)
+        {
+            return Failure.Refusal(StashImport.Action, Path.GetFileName(offer.Path), QuitGuard.QuittingReason);
+        }
+
         if (!summary.Succeeded)
         {
             Offer = null;
@@ -409,8 +494,8 @@ public sealed class Transferring
         }
     }
 
-    /// <summary>Why neither may begin now: one is asked or being chosen, or the stash cannot take a change; null when one may.</summary>
-    private string? CannotBeginReason => asked ?? (picking ? ChoosingReason : null) ?? listing.CannotStartReason;
+    /// <summary>Why neither may begin now: quitting, one is asked or being chosen, or the stash cannot take a change; null when one may.</summary>
+    private string? CannotBeginReason => (quitGate.Quitting ? QuitGuard.QuittingReason : null) ?? asked ?? (picking ? ChoosingReason : null) ?? listing.CannotStartReason;
 
     /// <summary>
     /// A step after the import's record was refused (State: Import stash…): named, then the start's finishing run once,
@@ -483,10 +568,15 @@ public sealed class Transferring
 
     private void End()
     {
+        quitGate.EndRun();
         asked = null;
         exporting = importing = false;
         listing.WholeStashActAsked = null;
-        listing.WholeStashActBegun = false;
+        if (!listing.Quitting)
+        {
+            listing.WholeStashActBegun = false;
+        }
+
         SetBusy(null);
     }
 

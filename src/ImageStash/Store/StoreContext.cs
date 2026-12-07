@@ -156,16 +156,16 @@ internal sealed record StoreContext(
     /// <see cref="RetryDuration"/>, as <see cref="HeldFileRetry.Run{T}"/> does (G35); on the store's thread the reads
     /// queued meanwhile are answered between attempts instead of a sleep (G1), and changes stay queued.
     /// </summary>
-    public Outcome<T> RetryHeldFile<T>(string action, string path, Func<T> step, string? replaced = null)
+    public Outcome<T> RetryHeldFile<T>(string action, string path, Func<T> step, string? replaced = null, CancellationToken cancel = default)
     {
         RefuseInsideTransaction();
-        return Stepped(HeldFileRetry.Run(action, path, RetryDuration, step, replaced, Wait()), path, replaced);
+        return Stepped(HeldFileRetry.Run(action, path, RetryDuration, step, replaced, Wait(), cancel), path, replaced);
     }
 
-    public Outcome RetryHeldFile(string action, string path, Action step, string? replaced = null)
+    public Outcome RetryHeldFile(string action, string path, Action step, string? replaced = null, CancellationToken cancel = default)
     {
         RefuseInsideTransaction();
-        return Stepped(HeldFileRetry.Run(action, path, RetryDuration, step, replaced, Wait()), path, replaced);
+        return Stepped(HeldFileRetry.Run(action, path, RetryDuration, step, replaced, Wait(), cancel), path, replaced);
     }
 
     /// <summary>One attempt at <paramref name="step"/>, for a step that leaves a held file to the next start's clearing.</summary>
@@ -187,10 +187,10 @@ internal sealed record StoreContext(
     /// <see cref="RetryDuration"/> from its first answer (<see cref="HeldFileRetry.RunWhileHeld{T}"/>), the queued reads
     /// answered between attempts as <see cref="RetryHeldFile{T}"/> answers them.
     /// </summary>
-    public T RetryWhileHeld<T>(Func<T> attempt, Func<T, bool> held)
+    public T RetryWhileHeld<T>(Func<T> attempt, Func<T, bool> held, CancellationToken cancel = default)
     {
         RefuseInsideTransaction();
-        return HeldFileRetry.RunWhileHeld(RetryDuration, attempt, held, Wait());
+        return HeldFileRetry.RunWhileHeld(RetryDuration, attempt, held, Wait(), cancel);
     }
 
     /// <summary>
@@ -198,9 +198,9 @@ internal sealed record StoreContext(
     /// asked again through <see cref="RetryWhileHeld{T}"/>, so the store's thread answers reads meanwhile (G1, G35): one
     /// outcome per path, in order.
     /// </summary>
-    public IReadOnlyList<Outcome<RecycledFile>> Recycle(IReadOnlyList<string> paths)
+    public IReadOnlyList<Outcome<RecycledFile>> Recycle(IReadOnlyList<string> paths, CancellationToken cancel = default)
     {
-        var recycled = EachWhileHeld(paths, asked => RecycleBin.Recycle(asked, TimeSpan.Zero));
+        var recycled = EachWhileHeld(paths, asked => RecycleBin.Recycle(asked, TimeSpan.Zero), cancel);
         // A file removed for good is gone from the root as a recycled one is, so it counts alike, identity or none (G8).
         if (Thread.IsCurrent && paths.Where((path, i) => recycled[i].Succeeded).Any(Folder.IsRootOrOriginalsFile))
         {
@@ -300,7 +300,7 @@ internal sealed record StoreContext(
 
     // A seam call given several files asks again only for those it answered held: each other keeps the answer its first
     // attempt gave, since a file recycled or an entry removed would be answered missing if asked again.
-    private IReadOnlyList<TOutcome> EachWhileHeld<TOutcome>(IReadOnlyList<string> inputs, Func<IReadOnlyList<string>, IReadOnlyList<TOutcome>> call)
+    private IReadOnlyList<TOutcome> EachWhileHeld<TOutcome>(IReadOnlyList<string> inputs, Func<IReadOnlyList<string>, IReadOnlyList<TOutcome>> call, CancellationToken cancel = default)
         where TOutcome : Outcome
     {
         if (inputs.Count == 0)
@@ -321,7 +321,8 @@ internal sealed record StoreContext(
                 asking = [.. asking.Where(i => IsHeld(answers[i]))];
                 return answers;
             },
-            _ => asking.Count > 0);
+            _ => asking.Count > 0,
+            cancel);
     }
 
     // The seam and Media answer a file another program holds with this reason (IRecycleBin; HeldFileRetry), and only that is asked again.

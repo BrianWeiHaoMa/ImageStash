@@ -79,7 +79,9 @@ public sealed class StashWithTray : IDisposable
                     () => walked!.QuitKeepForwards++,
                     parts.Settings,
                     failure => App.SettingsWriteFailed(failure, parts.Notices, openPage: null),
-                    parts.Listing);
+                    parts.Listing,
+                    parts.Moving,
+                    parts.Transferring);
                 walkedQuit = quit;
                 return new TrayMenu(tray,
                     SummonFromTray,

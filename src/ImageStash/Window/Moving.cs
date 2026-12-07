@@ -38,6 +38,7 @@ public sealed class Moving
     private readonly Func<string, Task<StoreOpening>> openStash;
     private readonly Func<Task> nextTurn;
     private readonly List<Func<string?>> waits = [];
+    private readonly WholeStashQuitGate quitGate = new();
     private TaskCompletionSource? woken;
     private bool picking;
 
@@ -81,6 +82,12 @@ public sealed class Moving
 
     /// <summary>Where the last Move asked carried the stash, once it has said so; null from the next asking, and after any other end.</summary>
     public string? MovedTo { get; private set; }
+
+    /// <summary>Monotonic identity of the Move that has begun copying and not yet ended; null while idle or only waiting (G3, G8).</summary>
+    internal long? ActiveMoveId => quitGate.ActiveId;
+
+    /// <summary>Closes new Move admission and cancels any waiting or in-flight Move copy for shutdown (G3, G30, G35).</summary>
+    internal void CancelForQuit() => quitGate.CancelForQuit();
 
     /// <summary>
     /// Registers what Move must wait for: <paramref name="inProgress"/> answers it in words, or null when nothing; it is
@@ -159,6 +166,11 @@ public sealed class Moving
     public async Task<Outcome> MoveTo(TopLevel owner)
     {
         using var acting = UserAct.Begin(StashMove.Action);
+        if (quitGate.Quitting)
+        {
+            return Failure.Refusal(StashMove.Action, StashSubject, QuitGuard.QuittingReason);
+        }
+
         if (Asked || picking || running)
         {
             return Failure.Refusal(StashMove.Action, StashSubject, MoveReasons.InProgress);
@@ -190,12 +202,18 @@ public sealed class Moving
             return Outcome.Done;
         }
 
+        if (quitGate.Quitting)
+        {
+            return Failure.Refusal(StashMove.Action, MoveFolders.Subject(chosen), QuitGuard.QuittingReason);
+        }
+
         // The stash may have stopped being open while the picker was up.
         if (listing.Store is not { } store || listing.CannotStartReason is not null)
         {
             return Named(Failure.Refusal(StashMove.Action, MoveFolders.Subject(chosen), listing.CannotStartReason ?? listing.NotOpenReason!));
         }
 
+        var cancel = quitGate.BeginRun();
         running = true;
         Asked = true;
         MovedTo = null;
@@ -204,7 +222,7 @@ public sealed class Moving
         SetBusy($"Moving your stash to {chosen}…");
         try
         {
-            return await Run(store, chosen);
+            return await Run(store, chosen, cancel);
         }
         finally
         {
@@ -214,12 +232,18 @@ public sealed class Moving
     }
 
     /// <summary>The wait, Store's Move, and the switch to the folder it answers.</summary>
-    private async Task<Outcome> Run(StashStore store, string chosen)
+    private async Task<Outcome> Run(StashStore store, string chosen, CancellationToken cancel)
     {
-        await WaitUntilNothingIsInTheWay(words => SetBusy($"Waiting for {words} before moving your stash…"));
+        if (!await WaitUntilNothingIsInTheWay(words => SetBusy($"Waiting for {words} before moving your stash…"), cancel)
+            || quitGate.Quitting || cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(StashMove.Action, MoveFolders.Subject(chosen), QuitGuard.QuittingReason);
+        }
+
         // In the same turn as the last reading found nothing in the way: from here the copy is Store's, and a handoff, a
         // copy or a drag out, which would hand over files the copy is about to leave behind, is refused (State: Move).
         listing.WholeStashActBegun = true;
+        quitGate.MarkBegun();
         SetBusy($"Moving your stash to {chosen}…");
         var live = true;
         // Told on the UI thread, where a report posted after the Move has answered is no longer shown.
@@ -233,7 +257,7 @@ public sealed class Moving
         Outcome<string> moved;
         try
         {
-            moved = await store.Move(keeper, chosen, progress);
+            moved = await store.Move(keeper, chosen, progress, cancel);
         }
         finally
         {
@@ -244,11 +268,27 @@ public sealed class Moving
         {
             // Nothing changed: the old folder is still the stash, and whatever waited asks again.
             End();
+            if (quitGate.Quitting || cancel.IsCancellationRequested)
+            {
+                return moved.Failure!;
+            }
+
             _ = listing.Refresh();
             return Named(moved.Failure!);
         }
 
+        if (quitGate.Quitting || cancel.IsCancellationRequested)
+        {
+            End();
+            return moved.Succeeded ? Outcome.Done : moved.Failure!;
+        }
+
         var opened = await OpenAgain(store, folder, answered: End);
+        if (quitGate.Quitting || cancel.IsCancellationRequested)
+        {
+            return opened.Succeeded ? Outcome.Done : opened.Failure;
+        }
+
         if (opened.Succeeded)
         {
             await handoff.RefreshAfterMove();
@@ -325,20 +365,38 @@ public sealed class Moving
     /// in words for the act's busy state: Move's own wait, and an export's and an import's (State: Export stash…, Import
     /// stash…), never two at once, since each refuses to begin while another is asked.
     /// </summary>
-    internal async Task WaitUntilNothingIsInTheWay(Action<string> waiting)
+    internal async Task<bool> WaitUntilNothingIsInTheWay(Action<string> waiting, CancellationToken cancel = default)
     {
         while (true)
         {
+            if (cancel.IsCancellationRequested)
+            {
+                woken = null;
+                return false;
+            }
+
             var wake = woken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var cancelWake = cancel.Register(() => wake.TrySetResult());
             await nextTurn();
+            if (cancel.IsCancellationRequested)
+            {
+                woken = null;
+                return false;
+            }
+
             if (InTheWay() is not { } words)
             {
                 woken = null;
-                return;
+                return true;
             }
 
             waiting(words);
-            await Task.WhenAny(wake.Task, Task.Delay(ReadAgainEvery));
+            await Task.WhenAny(wake.Task, Task.Delay(ReadAgainEvery, cancel));
+            if (cancel.IsCancellationRequested)
+            {
+                woken = null;
+                return false;
+            }
         }
     }
 
@@ -381,6 +439,7 @@ public sealed class Moving
     /// <summary>The Move has ended: changes may begin again, and the page shows the settings' folder.</summary>
     private void End()
     {
+        quitGate.EndRun();
         if (!Asked)
         {
             return;
@@ -389,7 +448,11 @@ public sealed class Moving
         Asked = false;
         From = null;
         listing.WholeStashActAsked = null;
-        listing.WholeStashActBegun = false;
+        if (!listing.Quitting)
+        {
+            listing.WholeStashActBegun = false;
+        }
+
         SetBusy(null);
     }
 

@@ -513,7 +513,7 @@ public sealed class StashStore : IDisposable
     /// then the one at the answered path. A failure before the switch changes nothing; one after it fails after the
     /// commit, carrying that path. <paramref name="progress"/> is told on the store's thread.
     /// </summary>
-    public async Task<Outcome<string>> Move(SettingsKeeper keeper, string destination, IProgress<MoveProgress>? progress = null)
+    public async Task<Outcome<string>> Move(SettingsKeeper keeper, string destination, IProgress<MoveProgress>? progress = null, CancellationToken cancel = default)
     {
         if (Begin(WholeStash.Move) is { } running)
         {
@@ -524,8 +524,10 @@ public sealed class StashStore : IDisposable
         {
             return await OnceAdoptionsHaveRun(
                 null,
-                () => StashMove.Move(store, keeper, destination, progress),
-                () => Failure.Refusal(StashMove.Action, MoveFolders.Subject(destination), StoreThread.ClosedReason));
+                () => StashMove.Move(store, keeper, destination, progress, cancel),
+                () => Failure.Refusal(StashMove.Action, MoveFolders.Subject(destination), StoreThread.ClosedReason),
+                cancel: cancel,
+                whenCancelled: () => Failure.Refusal(StashMove.Action, MoveFolders.Subject(destination), HeldFileRetry.CancelledReason));
         }
         finally
         {
@@ -540,7 +542,7 @@ public sealed class StashStore : IDisposable
     /// change asked meanwhile runs after it. Runs once no Open with… adoption or Undo is running, as a Move does.
     /// <paramref name="progress"/> is told on the store's thread.
     /// </summary>
-    public async Task<Outcome> Export(SettingsKeeper keeper, string archivePath, IProgress<TransferProgress>? progress = null)
+    public async Task<Outcome> Export(SettingsKeeper keeper, string archivePath, IProgress<TransferProgress>? progress = null, CancellationToken cancel = default)
     {
         if (Begin(WholeStash.Export) is { } running)
         {
@@ -551,8 +553,10 @@ public sealed class StashStore : IDisposable
         {
             return await OnceAdoptionsHaveRun(
                 null,
-                () => StashExport.Export(store, keeper, archivePath, progress),
-                () => Failure.Refusal(StashExport.Action, StashArchive.Subject(archivePath), StoreThread.ClosedReason));
+                () => StashExport.Export(store, keeper, archivePath, progress, cancel),
+                () => Failure.Refusal(StashExport.Action, StashArchive.Subject(archivePath), StoreThread.ClosedReason),
+                cancel: cancel,
+                whenCancelled: () => Failure.Refusal(StashExport.Action, StashArchive.Subject(archivePath), HeldFileRetry.CancelledReason));
         }
         finally
         {
@@ -568,9 +572,9 @@ public sealed class StashStore : IDisposable
     /// after a failure carrying it only once <see cref="StashImport.FinishAtStart"/> has finished the import
     /// (<see cref="Settings.ImportPending"/> null). <paramref name="progress"/> is told on the store's thread.
     /// </summary>
-    public async Task<Outcome<string>> Import(SettingsKeeper keeper, string archivePath, IProgress<TransferProgress>? progress = null)
+    public async Task<Outcome<string>> Import(SettingsKeeper keeper, string archivePath, IProgress<TransferProgress>? progress = null, CancellationToken cancel = default)
     {
-        var outcome = await RunImport(keeper, archivePath, expected: null, progress);
+        var outcome = await RunImport(keeper, archivePath, expected: null, progress, cancel);
         return outcome.Succeeded
             ? Outcome<string>.Of(outcome.Value!.ReplacedFolder!)
             : outcome.Value?.ReplacedFolder is { } folder
@@ -579,10 +583,10 @@ public sealed class StashStore : IDisposable
     }
 
     /// <summary>As <see cref="Import"/>, binding <paramref name="expected"/> to the single open archive stream and current stash count.</summary>
-    public Task<Outcome<ImportAttempt>> ImportConfirmed(SettingsKeeper keeper, string archivePath, ImportExpectation expected, IProgress<TransferProgress>? progress = null) =>
-        RunImport(keeper, archivePath, expected, progress);
+    public Task<Outcome<ImportAttempt>> ImportConfirmed(SettingsKeeper keeper, string archivePath, ImportExpectation expected, IProgress<TransferProgress>? progress = null, CancellationToken cancel = default) =>
+        RunImport(keeper, archivePath, expected, progress, cancel);
 
-    private async Task<Outcome<ImportAttempt>> RunImport(SettingsKeeper keeper, string archivePath, ImportExpectation? expected, IProgress<TransferProgress>? progress)
+    private async Task<Outcome<ImportAttempt>> RunImport(SettingsKeeper keeper, string archivePath, ImportExpectation? expected, IProgress<TransferProgress>? progress, CancellationToken cancel = default)
     {
         if (Begin(WholeStash.Import) is { } running)
         {
@@ -593,8 +597,10 @@ public sealed class StashStore : IDisposable
         {
             return await OnceAdoptionsHaveRun(
                 null,
-                () => StashImport.Import(store, keeper, archivePath, expected, progress),
-                () => Failure.Refusal(StashImport.Action, StashArchive.Subject(archivePath), StoreThread.ClosedReason));
+                () => StashImport.Import(store, keeper, archivePath, expected, progress, cancel),
+                () => Failure.Refusal(StashImport.Action, StashArchive.Subject(archivePath), StoreThread.ClosedReason),
+                cancel: cancel,
+                whenCancelled: () => Failure.Refusal(StashImport.Action, StashArchive.Subject(archivePath), HeldFileRetry.CancelledReason));
         }
         finally
         {
@@ -616,10 +622,15 @@ public sealed class StashStore : IDisposable
     // A call whose caller opens or hands out the files it answers, or that moves them all: queued as a change, and asked
     // again once the Open with… adoptions and Undos of these items (null: of any item) running when it came up have ended
     // (RunningAdoptions), since other calls run between their own (G20, G8, State: Move).
-    private async Task<T> OnceAdoptionsHaveRun<T>(IReadOnlyList<long>? ids, Func<T> read, Func<T> whenClosed, Func<bool>? waitWhen = null)
+    private async Task<T> OnceAdoptionsHaveRun<T>(IReadOnlyList<long>? ids, Func<T> read, Func<T> whenClosed, Func<bool>? waitWhen = null, CancellationToken cancel = default, Func<T>? whenCancelled = null)
     {
         while (true)
         {
+            if (cancel.IsCancellationRequested)
+            {
+                return (whenCancelled ?? whenClosed)();
+            }
+
             var (running, answer) = await thread.RunOrClosed(
                 () => (ids is null ? store.RunningAdoptions.OfAny() : store.RunningAdoptions.Of(ids)) is { } changes && (waitWhen is null || waitWhen())
                     ? (changes, default(T))
@@ -630,7 +641,14 @@ public sealed class StashStore : IDisposable
                 return answer!;
             }
 
-            await running;
+            try
+            {
+                await running.WaitAsync(cancel);
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+            {
+                return (whenCancelled ?? whenClosed)();
+            }
         }
     }
 

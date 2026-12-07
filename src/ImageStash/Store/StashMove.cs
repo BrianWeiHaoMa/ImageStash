@@ -73,8 +73,13 @@ public static class StashMove
     /// Move left (a partial copy, an old folder still to remove) is finished first, as a start finishes it, so its record
     /// is never written over; while it cannot be, this Move is refused with its failure.
     /// </summary>
-    internal static Outcome<string> Move(StoreContext store, SettingsKeeper keeper, string destination, IProgress<MoveProgress>? progress)
+    internal static Outcome<string> Move(StoreContext store, SettingsKeeper keeper, string destination, IProgress<MoveProgress>? progress, CancellationToken cancel = default)
     {
+        if (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(Action, Subject(destination), HeldFileRetry.CancelledReason);
+        }
+
         if (store.MoveRefusal(Action, Subject(destination)) is { } moving)
         {
             return moving;
@@ -82,10 +87,15 @@ public static class StashMove
 
         var old = Full(store.Folder.Root);
         Outcome Wait(Task<Outcome> written) => WaitAnsweringReads(store, written);
-        Outcome Step(string action, string path, Action step) => store.RetryHeldFile(action, path, step);
+        Outcome Step(string action, string path, Action step) => store.RetryHeldFile(action, path, step, cancel: cancel);
         if (FinishLeftOver(keeper, old, Step, Wait).FirstOrDefault() is { } leftOver)
         {
             return leftOver;
+        }
+
+        if (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(Action, Subject(destination), HeldFileRetry.CancelledReason);
         }
 
         var judged = Judge(store, destination);
@@ -95,6 +105,11 @@ public static class StashMove
         }
 
         var chosen = judged.Value!;
+        if (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(Action, Subject(chosen), HeldFileRetry.CancelledReason);
+        }
+
         // Recorded and landed before anything is written into the chosen folder (the markers below, then the copy), so a
         // kill at any moment leaves the record the next start empties that folder by (State: Move, G28).
         var recorded = Wait(keeper.ChangeNow(s => s with { MoveCopyInProgress = chosen }));
@@ -103,8 +118,17 @@ public static class StashMove
             return recorded.Failure;
         }
 
+        if (cancel.IsCancellationRequested)
+        {
+            Clear(keeper, s => s with { MoveCopyInProgress = null }, Wait);
+            return Failure.Refusal(Action, Subject(chosen), HeldFileRetry.CancelledReason);
+        }
+
         store.MoveStage = MoveStage.Copying;
-        var (spelled, markerLeft) = JudgeSpellings(store, chosen, Step);
+        // Marker cleanup must still attempt deletion if Quit cancels mid-probe so MoveCopyInProgress can be cleared cleanly.
+        Outcome MarkerStep(string action, string path, Action step) =>
+            cancel.IsCancellationRequested ? store.TryHeldFileOnce(action, path, step) : store.RetryHeldFile(action, path, step);
+        var (spelled, markerLeft) = JudgeSpellings(store, chosen, MarkerStep);
         if (!spelled.Succeeded)
         {
             // Nothing was copied into chosen yet; clear MoveCopyInProgress directly unless marker deletion itself failed.
@@ -118,23 +142,28 @@ public static class StashMove
         }
 
         var spelledInOld = spelled.Value;
-        var copied = Copy(store, old, chosen, spelledInOld, progress);
+        var copied = Copy(store, old, chosen, spelledInOld, progress, cancel);
         if (!copied.Succeeded)
         {
-            return Abandon(store, keeper, chosen, old, copied.Failure);
+            return Abandon(store, keeper, chosen, old, copied.Failure, quitting: cancel.IsCancellationRequested);
+        }
+
+        if (cancel.IsCancellationRequested)
+        {
+            return Abandon(store, keeper, chosen, old, Failure.Refusal(Action, Subject(chosen), HeldFileRetry.CancelledReason), quitting: true);
         }
 
         // One write: the new location, no copy in progress, and the old folder pending removal (State: Move).
         var switched = Wait(keeper.ChangeNow(s => s with { StashFolder = chosen, MoveCopyInProgress = null, PreviousStashFolderPendingRemoval = old }));
         if (!switched.Succeeded)
         {
-            return Abandon(store, keeper, chosen, old, switched.Failure);
+            return Abandon(store, keeper, chosen, old, switched.Failure, quitting: cancel.IsCancellationRequested);
         }
 
         // From here this store is not the record: nothing it was asked runs, and the store file can go.
         store.MoveStage = MoveStage.Switched;
         store.Connection.Dispose();
-        var removed = Empty(Action, old, chosen, partialCopy: false, Step, progress);
+        var removed = Empty(Action, old, chosen, partialCopy: false, Step, progress, cancel: cancel);
         if (!removed.Succeeded)
         {
             return Outcome<string>.FailAfterCommit(removed.Failure, chosen);
@@ -342,8 +371,13 @@ public static class StashMove
 
     // The store file first, whole because no transaction runs beside it on this thread, then every other file of the old
     // folder, the chosen folder skipped when it lies inside; the queued reads answered between chunks (G1).
-    private static Outcome Copy(StoreContext store, string old, string chosen, string? spelledInOld, IProgress<MoveProgress>? progress)
+    private static Outcome Copy(StoreContext store, string old, string chosen, string? spelledInOld, IProgress<MoveProgress>? progress, CancellationToken cancel)
     {
+        if (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(Action, Subject(chosen), HeldFileRetry.CancelledReason);
+        }
+
         var skip = spelledInOld ?? chosen;
         List<string> files;
         List<string> folders;
@@ -362,6 +396,11 @@ public static class StashMove
         {
             foreach (var folder in folders)
             {
+                if (cancel.IsCancellationRequested)
+                {
+                    return Failure.Refusal(Action, Subject(chosen), HeldFileRetry.CancelledReason);
+                }
+
                 Directory.CreateDirectory(Path.Combine(chosen, Path.GetRelativePath(old, folder)));
             }
         }
@@ -372,9 +411,14 @@ public static class StashMove
 
         for (var i = 0; i < files.Count; i++)
         {
+            if (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(Action, Subject(chosen), HeldFileRetry.CancelledReason);
+            }
+
             var file = files[i];
             var target = Path.Combine(chosen, Path.GetRelativePath(old, file));
-            var copied = store.RetryHeldFile(Action, file, () => CopyFile(store, file, target));
+            var copied = store.RetryHeldFile(Action, file, () => CopyFile(store, file, target, cancel), cancel: cancel);
             if (!copied.Succeeded)
             {
                 return copied;
@@ -388,14 +432,23 @@ public static class StashMove
 
     // One file in chunks, the queued reads answered between them; a try again after a held file starts the copy afresh.
     // The source is shared for writing too, as the store's own connection holds the store file so.
-    private static void CopyFile(StoreContext store, string source, string target)
+    private static void CopyFile(StoreContext store, string source, string target, CancellationToken cancel)
     {
+        cancel.ThrowIfCancellationRequested();
         using var from = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var to = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None);
         var chunk = new byte[CopyChunk];
         int read;
-        while ((read = from.Read(chunk)) > 0)
+        while (true)
         {
+            cancel.ThrowIfCancellationRequested();
+            read = from.Read(chunk);
+            if (read <= 0)
+            {
+                break;
+            }
+
+            cancel.ThrowIfCancellationRequested();
             to.Write(chunk, 0, read);
             store.Thread.AnswerQueuedReads();
         }
@@ -404,9 +457,12 @@ public static class StashMove
     // A copy or a switch that failed: the partial copy deleted, the chosen folder left as it was found, the record of the
     // copy cleared, and this store the stash again (G30). A partial copy that cannot be deleted keeps its record, so the
     // next start, or the next Move, deletes it.
-    private static Outcome<string> Abandon(StoreContext store, SettingsKeeper keeper, string chosen, string old, Failure failure)
+    private static Outcome<string> Abandon(StoreContext store, SettingsKeeper keeper, string chosen, string old, Failure failure, bool quitting = false)
     {
-        var deleted = Empty(Action, chosen, old, partialCopy: true, (action, path, step) => store.RetryHeldFile(action, path, step), progress: null);
+        FileStep cleanupStep = quitting
+            ? (action, path, step) => store.TryHeldFileOnce(action, path, step)
+            : (action, path, step) => store.RetryHeldFile(action, path, step);
+        var deleted = Empty(Action, chosen, old, partialCopy: true, cleanupStep, progress: null);
         if (deleted.Succeeded)
         {
             Clear(keeper, s => s with { MoveCopyInProgress = null }, written => WaitAnsweringReads(store, written));

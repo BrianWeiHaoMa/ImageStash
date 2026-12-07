@@ -127,6 +127,11 @@ internal static class StashArchive
             var fingerprint = computeFingerprint ? HashAndRewind(stream, afterChunk) : "";
             return Outcome<ReadArchive>.Of(new ReadArchive(zip, manifest, TravellingSettings.Of(settings), files, fingerprint));
         }
+        catch (OperationCanceledException)
+        {
+            zip.Dispose();
+            throw;
+        }
         catch (InvalidDataException e)
         {
             // A damaged or truncated metadata entry inside a ZIP is refused as damaged, never a crash (G35).

@@ -64,16 +64,28 @@ internal static class StashImportFolders
     /// probes the path as a file, which a folder never answers, so it would give up after two tries. Any other refusal fails
     /// at once. A failure names <paramref name="action"/> and the folder, held when a file inside it still is.
     /// </summary>
-    public static Outcome RetryFolderStep(string action, string folder, TimeSpan duration, Action step, Action<TimeSpan>? wait = null)
+    public static Outcome RetryFolderStep(string action, string folder, TimeSpan duration, Action step, Action<TimeSpan>? wait = null, CancellationToken cancel = default)
     {
+        if (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(action, Subject(folder), HeldFileRetry.CancelledReason);
+        }
+
         Exception? refused = null;
+        var succeeded = false;
         HeldFileRetry.RunWhileHeld(
             duration,
             () =>
             {
+                if (cancel.IsCancellationRequested)
+                {
+                    return false;
+                }
+
                 try
                 {
                     step();
+                    succeeded = true;
                     refused = null;
                     return false;
                 }
@@ -84,8 +96,16 @@ internal static class StashImportFolders
                 }
             },
             mayBeHeld => mayBeHeld,
-            wait);
-        return refused is null ? Outcome.Done : new Failure(action, Subject(folder), HeldFileRetry.HoldsAnOpenFile(folder) ? HeldFileRetry.HeldReason : HeldFileRetry.ReasonFor(refused));
+            wait,
+            cancel);
+        if (succeeded)
+        {
+            return Outcome.Done;
+        }
+
+        return cancel.IsCancellationRequested
+            ? Failure.Refusal(action, Subject(folder), HeldFileRetry.CancelledReason)
+            : new Failure(action, Subject(folder), HeldFileRetry.HoldsAnOpenFile(folder) ? HeldFileRetry.HeldReason : HeldFileRetry.ReasonFor(refused!));
     }
 
     /// <summary>
@@ -97,8 +117,12 @@ internal static class StashImportFolders
     /// names; a failure leaves the record for the next start. A record that names no folders of this stash's import is
     /// forgotten, naming it, with nothing touched.
     /// </summary>
-    public static Outcome Finish(string action, SettingsKeeper keeper, ImportPending record, string stash, Steps steps, IProgress<TransferProgress>? progress = null)
+    public static Outcome Finish(string action, SettingsKeeper keeper, ImportPending record, string stash, Steps steps, IProgress<TransferProgress>? progress = null, CancellationToken cancel = default)
     {
+        if (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(action, Subject(stash), HeldFileRetry.CancelledReason);
+        }
         // The seam and the settings writer name their own action; a step of the import is named as the import (G35).
         Outcome Named(Outcome step) => step.Succeeded ? step : new Failure(action, step.Failure.Subject, step.Failure.Reason);
         Outcome Write(Func<Settings, Settings> change) => Named(steps.Wait(keeper.ChangeNow(change)));
@@ -158,6 +182,11 @@ internal static class StashImportFolders
         }
 
         progress?.Report(new TransferProgress(TransferPhase.Replacing, 2, 3));
+        if (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(action, Subject(stash), HeldFileRetry.CancelledReason);
+        }
+
         if (Directory.Exists(replaced))
         {
             var recycled = Named(steps.Recycle(replaced));

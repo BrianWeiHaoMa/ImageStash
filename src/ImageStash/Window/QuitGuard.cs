@@ -5,17 +5,18 @@ namespace ImageStash.Window;
 
 /// <summary>
 /// Quit ImageStash in the tray menu (G3, G16, F4): quits at once unless an edit holds unsaved changes (text still being
-/// typed counted, a blank new text draft not), a recording has been started and its clip is not yet in the stash, or an
-/// import is still adding files. Otherwise nothing quits: the stash window comes forward as from the tray with one
-/// notice naming each of them (the edit by its picture's name) and offering <see cref="QuitAnywayLabel"/>, which runs
-/// the app's one quit at once without asking again. When dirty settings remain, flushes them before shutdown while
-/// blocking re-entry and newly started protected acts and delivering any flush failure synchronously on the live UI thread.
+/// typed counted, a blank new text draft not), a recording has been started and its clip is not yet in the stash, an
+/// import is still adding files, or a Move…, Export stash… or Import stash… has begun copying and not ended. Otherwise
+/// nothing quits: the stash window comes forward as from the tray with one notice naming each of them (the edit by its
+/// picture's name) and offering <see cref="QuitAnywayLabel"/>, which runs the app's one quit at once without asking again
+/// unless new guarded work started since the notice was raised. On confirmed Quit, closes transfer admission, cancels
+/// waiting or in-progress whole-stash transfers, and flushes any dirty settings before shutdown.
 /// </summary>
 public sealed class QuitGuard
 {
     public const string Action = "Quit ImageStash";
     public const string QuitAnywayLabel = "Quit anyway";
-    public const string QuittingReason = "ImageStash is quitting";
+    public const string QuittingReason = Files.HeldFileRetry.CancelledReason;
 
     private readonly Notices notices;
     private readonly Editing editing;
@@ -27,6 +28,8 @@ public sealed class QuitGuard
     private readonly SettingsKeeper? keeper;
     private readonly Action<Failure>? onFlushFailure;
     private readonly Listing? listing;
+    private readonly Moving? moving;
+    private readonly Transferring? transferring;
     private bool quitting;
     private bool asked;
     private Task? flushing;
@@ -41,7 +44,9 @@ public sealed class QuitGuard
         Action? keepForward = null,
         SettingsKeeper? keeper = null,
         Action<Failure>? onFlushFailure = null,
-        Listing? listing = null)
+        Listing? listing = null,
+        Moving? moving = null,
+        Transferring? transferring = null)
     {
         this.notices = notices;
         this.editing = editing;
@@ -53,6 +58,8 @@ public sealed class QuitGuard
         this.keeper = keeper;
         this.onFlushFailure = onFlushFailure;
         this.listing = listing;
+        this.moving = moving;
+        this.transferring = transferring;
     }
 
     /// <summary>True once Quit has been accepted (either flushing dirty settings or shutting down).</summary>
@@ -128,16 +135,22 @@ public sealed class QuitGuard
     private GuardedWork CaptureWork() => new(
         editing.Session is { WouldLoseChanges: true } session ? (session, session.Item.Id, session.DirtyGeneration) : null,
         recordClip.ActiveRecordingId,
-        import.AddingBatchId);
+        import.AddingBatchId,
+        moving?.ActiveMoveId,
+        transferring?.ActiveExportId,
+        transferring?.ActiveImportId);
 
     private static bool HasNewWork(GuardedWork confirmed, GuardedWork current) =>
         (current.Edit is not null && current.Edit != confirmed.Edit)
         || (current.RecordingId is not null && current.RecordingId != confirmed.RecordingId)
-        || (current.ImportBatchId is not null && current.ImportBatchId != confirmed.ImportBatchId);
+        || (current.ImportBatchId is not null && current.ImportBatchId != confirmed.ImportBatchId)
+        || (current.MoveId is not null && current.MoveId != confirmed.MoveId)
+        || (current.ExportId is not null && current.ExportId != confirmed.ExportId)
+        || (current.StashImportId is not null && current.StashImportId != confirmed.StashImportId);
 
     private static List<string> Unfinished(GuardedWork work)
     {
-        var list = new List<string>(3);
+        var list = new List<string>(6);
         if (work.Edit is { } edit)
         {
             list.Add($"your unsaved edit of {Notices.Describe([edit.Session.Item])}");
@@ -153,10 +166,31 @@ public sealed class QuitGuard
             list.Add("an import in progress");
         }
 
+        if (work.MoveId is not null)
+        {
+            list.Add("moving your stash");
+        }
+
+        if (work.ExportId is not null)
+        {
+            list.Add("exporting your stash");
+        }
+
+        if (work.StashImportId is not null)
+        {
+            list.Add("importing your stash");
+        }
+
         return list;
     }
 
-    private sealed record GuardedWork((EditorSession Session, long ItemId, long DirtyGeneration)? Edit, long? RecordingId, long? ImportBatchId);
+    private sealed record GuardedWork(
+        (EditorSession Session, long ItemId, long DirtyGeneration)? Edit,
+        long? RecordingId,
+        long? ImportBatchId,
+        long? MoveId,
+        long? ExportId,
+        long? StashImportId);
 
     private static string Words(IReadOnlyList<string> unfinished)
     {
@@ -176,16 +210,18 @@ public sealed class QuitGuard
         }
 
         quitting = true;
-        if (keeper is null || !keeper.HasPendingWrite)
-        {
-            quit();
-            return;
-        }
-
         if (listing is not null)
         {
             listing.Quitting = true;
             listing.WholeStashActBegun = true;
+        }
+
+        moving?.CancelForQuit();
+        transferring?.CancelForQuit();
+        if (keeper is null || !keeper.HasPendingWrite)
+        {
+            quit();
+            return;
         }
 
         flushing = FlushAndQuit();

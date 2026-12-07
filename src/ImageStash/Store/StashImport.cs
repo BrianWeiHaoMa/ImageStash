@@ -101,9 +101,14 @@ public static class StashImport
     /// with <see cref="Settings.ImportPending"/>.
     /// </summary>
     internal static Outcome<ImportAttempt> Import(
-        StoreContext store, SettingsKeeper keeper, string archivePath, ImportExpectation? expected, IProgress<TransferProgress>? progress)
+        StoreContext store, SettingsKeeper keeper, string archivePath, ImportExpectation? expected, IProgress<TransferProgress>? progress, CancellationToken cancel = default)
     {
         var subject = StashArchive.Subject(archivePath);
+        if (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+        }
+
         if (store.MoveRefusal(Action, subject) is { } refused)
         {
             return refused;
@@ -131,7 +136,18 @@ public static class StashImport
             return Failure.Refusal(Action, subject, AtADriveRoot);
         }
 
-        var read = ReadWhileHeld(archive, subject, store.RetryDuration, store.Thread.WaitAnsweringReads, computeFingerprint: expected is not null, store.Thread.AnswerQueuedReads);
+        var read = ReadWhileHeld(
+            archive,
+            subject,
+            store.RetryDuration,
+            store.Thread.WaitAnsweringReads,
+            computeFingerprint: expected is not null,
+            afterChunk: () =>
+            {
+                cancel.ThrowIfCancellationRequested();
+                store.Thread.AnswerQueuedReads();
+            },
+            cancel: cancel);
         if (!read.Succeeded)
         {
             return read.Failure;
@@ -140,6 +156,11 @@ public static class StashImport
         ImportPending record;
         using (var archiveRead = read.Value!)
         {
+            if (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+            }
+
             if (expected is not null)
             {
                 var current = store.Read(Action, () => (int)StashItem.CountListed(store));
@@ -154,7 +175,7 @@ public static class StashImport
                 }
             }
 
-            var staged = StageCandidate(store, stash, archiveRead, subject, progress);
+            var staged = StageCandidate(store, stash, archiveRead, subject, progress, cancel);
             if (!staged.Succeeded)
             {
                 return staged.Failure;
@@ -163,13 +184,19 @@ public static class StashImport
             record = staged.Value!;
         }
 
+        if (cancel.IsCancellationRequested)
+        {
+            Discard(store, record.ExtractedFolder, quitting: true);
+            return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+        }
+
         // Clean leftover Move folders only after the archive is fully validated and staged, protecting both the live
         // stash and the candidate sibling, and clear completed Move fields atomically in the ImportPending write (G36).
         var (leftOverFailures, clearCopy, clearRemoval) = StashMove.CleanLeftOver(
-            keeper, stash, (action, path, step) => store.RetryHeldFile(action, path, step), extraKeep: record.ExtractedFolder);
+            keeper, stash, (action, path, step) => store.RetryHeldFile(action, path, step, cancel: cancel), extraKeep: record.ExtractedFolder);
         if (leftOverFailures.FirstOrDefault() is { } unfinished)
         {
-            Discard(store, record.ExtractedFolder);
+            Discard(store, record.ExtractedFolder, quitting: cancel.IsCancellationRequested);
             if (clearCopy || clearRemoval)
             {
                 StashMove.ClearLeftOverFields(keeper, clearCopy, clearRemoval, written => StashMove.WaitAnsweringReads(store, written));
@@ -178,12 +205,23 @@ public static class StashImport
             return unfinished;
         }
 
+        if (cancel.IsCancellationRequested)
+        {
+            Discard(store, record.ExtractedFolder, quitting: true);
+            if (clearCopy || clearRemoval)
+            {
+                StashMove.ClearLeftOverFields(keeper, clearCopy, clearRemoval, written => StashMove.WaitAnsweringReads(store, written));
+            }
+
+            return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+        }
+
         // The point of no return, landed before the stash is touched: from here the next start finishes the import.
         var recorded = StashMove.WaitAnsweringReads(store, keeper.ChangeNow(s =>
             StashMove.ApplyClearedFields(s, clearCopy, clearRemoval) with { ImportPending = record }));
         if (!recorded.Succeeded)
         {
-            Discard(store, record.ExtractedFolder);
+            Discard(store, record.ExtractedFolder, quitting: cancel.IsCancellationRequested);
             return recorded.Failure;
         }
 
@@ -191,11 +229,11 @@ public static class StashImport
         store.ImportSpent = true;
         store.Connection.Dispose();
         var steps = new StashImportFolders.Steps(
-            (action, folder, step) => StashImportFolders.RetryFolderStep(action, folder, store.RetryDuration, step, store.Thread.WaitAnsweringReads),
-            folder => store.Recycle([folder])[0],
+            (action, folder, step) => StashImportFolders.RetryFolderStep(action, folder, store.RetryDuration, step, store.Thread.WaitAnsweringReads, cancel),
+            folder => store.Recycle([folder], cancel)[0],
             written => StashMove.WaitAnsweringReads(store, written),
-            (action, file, step) => store.RetryHeldFile(action, file, step));
-        var finished = StashImportFolders.Finish(Action, keeper, record, stash, steps, progress);
+            (action, file, step) => store.RetryHeldFile(action, file, step, cancel: cancel));
+        var finished = StashImportFolders.Finish(Action, keeper, record, stash, steps, progress, cancel);
         var attempt = ImportAttempt.Replaced(store.Folder.Root);
         return finished.Succeeded ? Outcome<ImportAttempt>.Of(attempt) : Outcome<ImportAttempt>.FailAfterCommit(finished.Failure, attempt);
     }
@@ -208,7 +246,7 @@ public static class StashImport
     /// nothing else.
     /// </summary>
     internal static Outcome<ImportPending> StageCandidate(
-        StoreContext store, string stash, ReadArchive archive, string subject, IProgress<TransferProgress>? progress)
+        StoreContext store, string stash, ReadArchive archive, string subject, IProgress<TransferProgress>? progress, CancellationToken cancel = default)
     {
         var record = StashImportFolders.Record(stash, archive.Settings);
         // An archive another program takes hold of part way through is extracted again, from an empty folder, for the
@@ -217,14 +255,20 @@ public static class StashImport
             store.RetryDuration,
             () =>
             {
+                if (cancel.IsCancellationRequested)
+                {
+                    return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+                }
+
                 Discard(store, record.ExtractedFolder);
-                return Stage(store, archive, record, subject, progress);
+                return Stage(store, archive, record, subject, progress, cancel);
             },
             attempt => attempt.Failure?.Reason == HeldFileRetry.HeldReason,
-            store.Thread.WaitAnsweringReads);
+            store.Thread.WaitAnsweringReads,
+            cancel);
         if (!staged.Succeeded)
         {
-            Discard(store, record.ExtractedFolder);
+            Discard(store, record.ExtractedFolder, quitting: cancel.IsCancellationRequested);
             return staged.Failure;
         }
 
@@ -234,16 +278,26 @@ public static class StashImport
     // The archive's files extracted into the record's folder with IEEE CRC-32 and byte-length verification, the queued
     // reads answered between chunks (G1); its store opened, migrated and validated there (G31); then the marker written.
     // Failures name the import and the archive.
-    private static Outcome Stage(StoreContext store, ReadArchive archive, ImportPending record, string subject, IProgress<TransferProgress>? progress)
+    private static Outcome Stage(StoreContext store, ReadArchive archive, ImportPending record, string subject, IProgress<TransferProgress>? progress, CancellationToken cancel)
     {
         var folder = record.ExtractedFolder;
         try
         {
+            if (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+            }
+
             Directory.CreateDirectory(folder);
             var chunk = new byte[Chunk];
             progress?.Report(new TransferProgress(TransferPhase.Extracting, 0, archive.Files.Count));
             for (var i = 0; i < archive.Files.Count; i++)
             {
+                if (cancel.IsCancellationRequested)
+                {
+                    return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+                }
+
                 var (entry, path) = archive.Files[i];
                 var target = Path.Combine(folder, path);
                 // Every entry's name was checked to be a root file, a file of originals\ or the store; this is the last word.
@@ -255,7 +309,15 @@ public static class StashImport
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 using (var to = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    if (!ArchiveEntryIntegrity.CopyVerified(entry, to, chunk, store.Thread.AnswerQueuedReads))
+                    if (!ArchiveEntryIntegrity.CopyVerified(
+                        entry,
+                        to,
+                        chunk,
+                        () =>
+                        {
+                            cancel.ThrowIfCancellationRequested();
+                            store.Thread.AnswerQueuedReads();
+                        }))
                     {
                         return Failure.Refusal(Action, subject, TransferReasons.Damaged);
                     }
@@ -263,6 +325,10 @@ public static class StashImport
 
                 progress?.Report(new TransferProgress(TransferPhase.Extracting, i + 1, archive.Files.Count));
             }
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
         }
         catch (InvalidDataException e)
         {
@@ -274,6 +340,11 @@ public static class StashImport
             return new Failure(Action, subject, HeldFileRetry.IsHeldRefusal(e) ? HeldFileRetry.HeldReason : HeldFileRetry.ReasonFor(e));
         }
 
+        if (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+        }
+
         var staging = new StashFolder(folder);
         var staged = StoreOpen.OpenStaged(store, staging, TransferReasons.NotAnExport, StagedStore.Read);
         if (!staged.Succeeded)
@@ -281,22 +352,32 @@ public static class StashImport
             return staged.Failure with { Action = Action, Subject = subject };
         }
 
+        if (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+        }
+
         if (!staged.Value!.AgreesWith(staging, archive.Manifest.Items))
         {
             return Failure.Refusal(Action, subject, TransferReasons.NotAnExport);
         }
 
+        if (cancel.IsCancellationRequested)
+        {
+            return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+        }
+
         var marker = Path.Combine(folder, record.Marker);
-        return store.RetryHeldFile(Action, marker, () => File.WriteAllBytes(marker, []));
+        return store.RetryHeldFile(Action, marker, () => File.WriteAllBytes(marker, []), cancel: cancel);
     }
 
     // The extracted folder of an import that did not reach its record, which only this import made: deleted whole, or,
     // while a file in it is still held, left to the next start's sweep.
-    private static void Discard(StoreContext store, string folder)
+    private static void Discard(StoreContext store, string folder, bool quitting = false)
     {
         if (Directory.Exists(folder))
         {
-            StashImportFolders.RetryFolderStep(Action, folder, store.RetryDuration, () => Directory.Delete(folder, recursive: true), store.Thread.WaitAnsweringReads);
+            StashImportFolders.RetryFolderStep(Action, folder, quitting ? TimeSpan.Zero : store.RetryDuration, () => Directory.Delete(folder, recursive: true), store.Thread.WaitAnsweringReads);
         }
     }
 
@@ -304,16 +385,34 @@ public static class StashImport
 
     // The archive opened and read, again from a fresh open while another program holds it (its open or any read of it
     // refused), for at most the held-file duration; then the refusal names it as held (G35, E3).
-    private static Outcome<ReadArchive> ReadWhileHeld(string path, string subject, TimeSpan duration, Action<TimeSpan>? wait, bool computeFingerprint = true, Action? afterChunk = null) =>
+    private static Outcome<ReadArchive> ReadWhileHeld(string path, string subject, TimeSpan duration, Action<TimeSpan>? wait, bool computeFingerprint = true, Action? afterChunk = null, CancellationToken cancel = default) =>
         HeldFileRetry.RunWhileHeld(
             duration,
             () =>
             {
-                var opened = HeldFileRetry.Run(Action, path, TimeSpan.Zero, () => OpenArchive(path));
-                return opened.Succeeded ? StashArchive.Read(opened.Value!, Action, subject, computeFingerprint, afterChunk) : (Outcome<ReadArchive>)opened.Failure;
+                if (cancel.IsCancellationRequested)
+                {
+                    return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+                }
+
+                var opened = HeldFileRetry.Run(Action, path, TimeSpan.Zero, () => OpenArchive(path), cancel: cancel);
+                if (!opened.Succeeded)
+                {
+                    return (Outcome<ReadArchive>)opened.Failure;
+                }
+
+                try
+                {
+                    return StashArchive.Read(opened.Value!, Action, subject, computeFingerprint, afterChunk);
+                }
+                catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+                {
+                    return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+                }
             },
             read => read.Failure?.Reason == HeldFileRetry.HeldReason,
-            wait);
+            wait,
+            cancel);
 
     /// <summary>
     /// What the extracted store records, read once in the staging folder after its Open with… sessions are let go: how
