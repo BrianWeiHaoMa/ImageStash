@@ -283,12 +283,29 @@ public sealed class OtherProgramHoldingTheClipboard : IDisposable
         Add-Type -TypeDefinition @'
         using System;
         using System.Runtime.InteropServices;
+        using System.Text;
         public static class ClipboardHolder {
             [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
             public static extern IntPtr CreateWindowExW(uint ex, string cls, string title, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr parameter);
             [DllImport("user32.dll", SetLastError = true)] public static extern bool OpenClipboard(IntPtr owner);
             [DllImport("user32.dll", SetLastError = true)] public static extern bool CloseClipboard();
+            [DllImport("user32.dll", SetLastError = true)] public static extern bool EmptyClipboard();
+            [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetClipboardData(uint format, IntPtr memory);
+            [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr GlobalAlloc(uint flags, UIntPtr size);
+            [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr GlobalLock(IntPtr memory);
+            [DllImport("kernel32.dll", SetLastError = true)] public static extern bool GlobalUnlock(IntPtr memory);
             [DllImport("user32.dll", SetLastError = true)] public static extern bool DestroyWindow(IntPtr window);
+            public static bool ReplaceWithText(string text) {
+                if (!EmptyClipboard()) return false;
+                var bytes = Encoding.Unicode.GetBytes(text + "\0");
+                var memory = GlobalAlloc(0x0002, (UIntPtr)bytes.Length);
+                if (memory == IntPtr.Zero) return false;
+                var pointer = GlobalLock(memory);
+                if (pointer == IntPtr.Zero) return false;
+                Marshal.Copy(bytes, 0, pointer, bytes.Length);
+                GlobalUnlock(memory);
+                return SetClipboardData(13, memory) != IntPtr.Zero;
+            }
         }
         '@
         $window = [ClipboardHolder]::CreateWindowExW(0, 'STATIC', 'ImageStash check: clipboard holder', 0, 0, 0, 0, 0, [IntPtr]::new(-3), [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -300,7 +317,14 @@ public sealed class OtherProgramHoldingTheClipboard : IDisposable
         }
         if (-not $opened) { 'not opened'; [void][ClipboardHolder]::DestroyWindow($window); exit 1 }
         [Console]::Out.WriteLine('held'); [Console]::Out.Flush()
-        [void][Console]::In.ReadLine()
+        while ($true) {
+            $command = [Console]::In.ReadLine()
+            if ($null -eq $command -or $command -eq '' -or $command -eq 'release') { break }
+            if ($command.StartsWith('replace:')) {
+                if (-not [ClipboardHolder]::ReplaceWithText($command.Substring(8))) { 'replace-failed'; exit 1 }
+                [Console]::Out.WriteLine('replaced'); [Console]::Out.Flush()
+            }
+        }
         [void][ClipboardHolder]::CloseClipboard()
         [void][ClipboardHolder]::DestroyWindow($window)
         [Console]::Out.WriteLine('released'); [Console]::Out.Flush()
@@ -334,6 +358,14 @@ public sealed class OtherProgramHoldingTheClipboard : IDisposable
         }
 
         return holder;
+    }
+
+    /// <summary>Replaces the clipboard with <paramref name="text"/> while keeping it held open until <see cref="Release"/>.</summary>
+    public void ReplaceWithText(string text)
+    {
+        holder.StandardInput.WriteLine($"replace:{text}");
+        holder.StandardInput.Flush();
+        Assert.AreEqual("replaced", holder.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
     }
 
     /// <summary>Lets go of the clipboard and waits until the holder has closed it.</summary>

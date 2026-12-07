@@ -21,12 +21,13 @@ public sealed partial class WindowsClipboardAndDrops
     public Task<Outcome<bool>> WriteAgain(long savedItem, ClipboardContent content, TimeSpan heldClipboardRetry)
     {
         var last = remembered;
-        if (last is null || !last.Items.Contains(savedItem))
+        if (last is null || !last.Items.Contains(savedItem) || !StillHolds(last))
         {
             return Task.FromResult(Outcome<bool>.Of(false));
         }
 
-        // Judged under the write's own open, so no other program's write can come between the check and the write.
+        // Checked before Open, during its retry loop, and again under the write's own open so an already-replaced
+        // clipboard never waits or fails while no concurrent write can slip between the check and the write (G26, S14).
         return Task.Run(() => WriteNow(last.Window, content, heldClipboardRetry, onlyWhile: () => StillHolds(last)));
     }
 

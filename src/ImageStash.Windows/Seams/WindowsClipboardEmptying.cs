@@ -19,7 +19,7 @@ public sealed partial class WindowsClipboardAndDrops
     public Task<Outcome<bool>> Empty(long removedItem, TimeSpan heldClipboardRetry)
     {
         var last = remembered;
-        if (last is null || !last.Items.Contains(removedItem))
+        if (last is null || !last.Items.Contains(removedItem) || !StillHolds(last))
         {
             return Task.FromResult(Outcome<bool>.Of(false));
         }
@@ -29,10 +29,15 @@ public sealed partial class WindowsClipboardAndDrops
 
     private Outcome<bool> EmptyNow(RememberedWrite last, TimeSpan heldClipboardRetry)
     {
-        var opened = Open(last.Window, heldClipboardRetry, EmptyAction);
+        var opened = Open(last.Window, heldClipboardRetry, EmptyAction, onlyWhile: () => StillHolds(last));
         if (!opened.Succeeded)
         {
             return opened.Failure;
+        }
+
+        if (!opened.Value)
+        {
+            return Outcome<bool>.Of(false);
         }
 
         try

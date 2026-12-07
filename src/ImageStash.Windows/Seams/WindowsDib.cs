@@ -18,11 +18,11 @@ public static class WindowsDib
     private const uint BiRle4 = 2;
     private const uint BiBitfields = 3;
 
-    public static Outcome<MediaFrame> Convert(byte[] dib)
+    public static Outcome<MediaFrame> Convert(byte[] dib, bool? fromSynthesizedBitmap = null)
     {
         try
         {
-            return ConvertNow(dib);
+            return ConvertNow(dib, fromSynthesizedBitmap);
         }
         catch (OutOfMemoryException)
         {
@@ -30,7 +30,7 @@ public static class WindowsDib
         }
     }
 
-    private static Outcome<MediaFrame> ConvertNow(byte[] dib)
+    private static Outcome<MediaFrame> ConvertNow(byte[] dib, bool? fromSynthesizedBitmap)
     {
         if (dib.Length < 40)
         {
@@ -104,7 +104,9 @@ public static class WindowsDib
         // Every depth may carry a color table of biClrUsed entries; up to 8 bits one of 2^bits is the default.
         var tableEntries = colorsUsed != 0 ? colorsUsed : bits <= 8 ? 1L << bits : 0;
         long start = headerSize;
-        if (compression == BiBitfields && (headerSize == 40 || HoldsMasksTable(dib, headerSize, red, green, blue, tableEntries * 4 + rowBytes)))
+        var hasMasksTable = compression == BiBitfields && headerSize >= 108
+            && HoldsMasksTable(dib, headerSize, red, green, blue, sizeImage, rowBytes, tableEntries * 4 + rowBytes, fromSynthesizedBitmap);
+        if ((compression == BiBitfields && headerSize == 40) || hasMasksTable)
         {
             start += 12;
         }
@@ -121,15 +123,30 @@ public static class WindowsDib
             return Unreadable("its stated size cannot hold its rows");
         }
 
+        if (sizeImage != 0 && start + sizeImage > dib.Length)
+        {
+            return Unreadable("it ends before its stated size");
+        }
+
         var palette = bits <= 8 ? Palette(dib, tableStart, (int)Math.Min(tableEntries, 1L << bits), bits) : [];
         var pixels = new byte[width * rows * 4];
         if (compression is BiRle8 or BiRle4)
         {
-            RunLengthDecoded(dib, (int)start, bits, width, rows, palette, pixels);
+            var end = sizeImage != 0 ? (int)(start + sizeImage) : dib.Length;
+            var decoded = RunLengthDecoded(dib, (int)start, end, bits, width, rows, palette, pixels);
+            if (!decoded.Succeeded)
+            {
+                return decoded.Failure;
+            }
         }
         else
         {
-            var alpha = declaredAlpha != 0 ? Channel.Of(declaredAlpha) : bits == 32 ? UnclaimedAlpha(dib, start, stride, width, rows, red | green | blue) : null;
+            var explicitZeroAlpha = headerSize >= 108 && compression == BiBitfields && declaredAlpha == 0 && fromSynthesizedBitmap != true && !hasMasksTable;
+            var alpha = declaredAlpha != 0
+                ? Channel.Of(declaredAlpha)
+                : bits == 32 && !explicitZeroAlpha
+                    ? UnclaimedAlpha(dib, start, stride, width, rows, red | green | blue)
+                    : null;
             Uncompressed(dib, (int)start, stride, bits, width, rows, height < 0, (Channel.Of(red), Channel.Of(green), Channel.Of(blue)), alpha, palette, pixels);
             if (alpha is not null && IsPremultiplied(pixels))
             {
@@ -174,13 +191,18 @@ public static class WindowsDib
     /// BI_RLE8 or BI_RLE4 (Bitmap Compression): runs of one index, or of two alternating ones at 4 bits; escapes for the
     /// end of a line, the end of the bitmap, a move right and up, and a word-aligned run of indexes as they are; rows
     /// bottom-up. A pixel no run reaches stays transparent, as browsers show such a bitmap; a run past the bitmap's edge
-    /// is cut there, and data that stops early ends the picture.
+    /// is cut there, and a stream truncated mid-command or ending without an end-of-bitmap marker is refused (G35).
     /// </summary>
-    private static void RunLengthDecoded(byte[] dib, int start, int bits, int width, int rows, byte[] palette, byte[] pixels)
+    private static Outcome RunLengthDecoded(byte[] dib, int start, int end, int bits, int width, int rows, byte[] palette, byte[] pixels)
     {
         var (x, y, at) = (0, 0, start);
-        while (at + 1 < dib.Length && y < rows)
+        while (at < end)
         {
+            if (end - at < 2)
+            {
+                return Unreadable("its run-length data is truncated");
+            }
+
             int count = dib[at], value = dib[at + 1];
             at += 2;
             // The column stops at the edge, where a run is cut, so no line, however long, counts it past an int (G35).
@@ -197,30 +219,38 @@ public static class WindowsDib
             switch (value)
             {
                 case 0:
-                    (x, y) = (0, y + 1);
+                    (x, y) = (0, Math.Min(y + 1, rows));
                     break;
                 case 1:
-                    return;
+                    return Outcome.Done;
                 case 2:
-                    if (at + 1 >= dib.Length)
+                    if (end - at < 2)
                     {
-                        return;
+                        return Unreadable("its run-length data ends inside a move");
                     }
 
-                    (x, y, at) = (Math.Min(x + dib[at], width), y + dib[at + 1], at + 2);
+                    (x, y, at) = (Math.Min(x + dib[at], width), Math.Min(y + dib[at + 1], rows), at + 2);
                     break;
                 default:
                     var length = bits == 8 ? value : (value + 1) / 2;
-                    for (var i = 0; i < value && x < width && at + (bits == 8 ? i : i / 2) < dib.Length; i++)
+                    var padded = length + (length % 2);
+                    if (padded > end - at)
+                    {
+                        return Unreadable("its run-length data ends inside an absolute run");
+                    }
+
+                    for (var i = 0; i < value && x < width; i++)
                     {
                         var packed = dib[at + (bits == 8 ? i : i / 2)];
                         Put(bits == 8 ? packed : i % 2 == 0 ? packed >> 4 : packed & 0x0F, x++, y);
                     }
 
-                    at += length + (length % 2);
+                    at += padded;
                     break;
             }
         }
+
+        return Unreadable("its run-length data ends before the end of the bitmap");
 
         void Put(int index, int column, int row)
         {
@@ -234,13 +264,25 @@ public static class WindowsDib
     /// <summary>
     /// Whether the 12 bytes after a V4 or V5 header repeat its three masks and the block has room for them besides
     /// what follows: the CF_DIBV5 Windows makes from a CF_BITMAP carries them there again before its rows (probed). A
-    /// profile starting where the rows end without them says there are none, as a packed DIB's profile follows its
-    /// bits (BITMAPV5HEADER), whatever its first pixels hold.
+    /// directly-placed V4/V5 DIB never carries this duplicate table, nor does a packed DIB whose stated image size
+    /// already equals its rows without synthesis provenance, or whose profile starts where the rows end without them.
     /// </summary>
-    private static bool HoldsMasksTable(byte[] dib, uint headerSize, uint red, uint green, uint blue, long after) =>
-        dib.Length >= headerSize + 12 + after
-        && WindowsDibColorSpace.ProfileStart(dib, headerSize) != headerSize + after
-        && (U32(dib, (int)headerSize), U32(dib, (int)headerSize + 4), U32(dib, (int)headerSize + 8)) == (red, green, blue);
+    private static bool HoldsMasksTable(byte[] dib, uint headerSize, uint red, uint green, uint blue, uint sizeImage, long rowBytes, long after, bool? fromSynthesizedBitmap)
+    {
+        if (fromSynthesizedBitmap == false)
+        {
+            return false;
+        }
+
+        if (fromSynthesizedBitmap is null && sizeImage != 0 && sizeImage == rowBytes)
+        {
+            return false;
+        }
+
+        return dib.Length >= headerSize + 12 + after
+            && WindowsDibColorSpace.ProfileStart(dib, headerSize) != headerSize + after
+            && (U32(dib, (int)headerSize), U32(dib, (int)headerSize + 4), U32(dib, (int)headerSize + 8)) == (red, green, blue);
+    }
 
     /// <summary>The color table as BGRA, opaque, 2^bits entries; an index past the table's own entries is black.</summary>
     private static byte[] Palette(byte[] dib, long tableStart, int entries, int bits)

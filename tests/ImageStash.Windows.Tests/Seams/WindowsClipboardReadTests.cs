@@ -1,7 +1,10 @@
 using System.Diagnostics;
+using ImageStash.Media;
 using ImageStash.Seams;
 using ImageStash.Windows.Seams;
 using ImageStash.Windows.Tests.Support;
+using SkiaSharp;
+using OwnedSeam = ImageStash.Windows.Tests.Seams.WindowsClipboardRefreshTests.OwnedSeam;
 
 namespace ImageStash.Windows.Tests.Seams;
 
@@ -122,6 +125,69 @@ public sealed class WindowsClipboardReadTests
 
         Assert.AreEqual((2, 2), (image.Width, image.Height));
         CollectionAssert.AreEqual(pixels, image.Pixels);
+    }
+
+    [TestMethod]
+    public async Task ExplicitDibV5WithZeroAlphaAndTrailingSlackReadsUnshiftedAndOpaqueWhileSynthesizedBitmapKeepsAlpha()
+    {
+        // Explicit CF_DIBV5 precedes synthesized CF_BITMAP in EnumClipboardFormats: first 3 pixels equal RGB masks,
+        // 4th pixel has nonzero 4th byte (0x80), plus 12 trailing zero slack bytes.
+        byte[] rowAndSlack =
+        [
+            0x00, 0x00, 0xFF, 0x00,
+            0x00, 0xFF, 0x00, 0x00,
+            0xFF, 0x00, 0x00, 0x00,
+            0xFF, 0xFF, 0xFF, 0x80,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        var explicitDib = Dib(124, 4, 1, 3, [0x00FF0000, 0x0000FF00, 0x000000FF, 0], rowAndSlack);
+        BitConverter.GetBytes(0u).CopyTo(explicitDib, 20);
+        TestClipboard.Put((TestClipboard.CfDibV5, explicitDib));
+
+        var explicitImage = Succeeded(await Read(ShortRetry)).Image!;
+        Assert.AreEqual((4, 1), (explicitImage.Width, explicitImage.Height));
+        CollectionAssert.AreEqual(
+            new byte[]
+            {
+                0x00, 0x00, 0xFF, 0xFF,
+                0x00, 0xFF, 0x00, 0xFF,
+                0xFF, 0x00, 0x00, 0xFF,
+                0xFF, 0xFF, 0xFF, 0xFF,
+            },
+            explicitImage.Pixels,
+            "explicit CF_DIBV5 with bV5AlphaMask == 0 keeps all 4 pixels unshifted and opaque");
+
+        // Real CF_BITMAP-only clipboard placement enumerates CF_BITMAP before synthesized CF_DIB/CF_DIBV5.
+        byte[] synthesizedPixels = [0xD3, 0xD3, 0xD3, 0x00, 0xE9, 0x69, 0x69, 0x80, 0x00, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+        TestClipboard.PutBitmap(2, 2, synthesizedPixels);
+
+        var synthesizedImage = Succeeded(await Read(ShortRetry)).Image!;
+        Assert.AreEqual((2, 2), (synthesizedImage.Width, synthesizedImage.Height));
+        CollectionAssert.AreEqual(synthesizedPixels, synthesizedImage.Pixels, "synthesized CF_BITMAP keeps its alpha bytes");
+    }
+
+    [TestMethod]
+    public async Task DarkStraightAlphaRoundTripsExactThroughClipboardPng()
+    {
+        using var files = new CopiedFiles();
+        using var seam = await OwnedSeam.Open();
+        byte[] pixel = [0x30, 0x20, 0x10, 0x80];
+        using var image = SKImage.FromPixelCopy(new SKImageInfo(1, 1, SKColorType.Bgra8888, SKAlphaType.Unpremul), pixel);
+        using var encoded = image.Encode(SKEncodedImageFormat.Png, 100);
+        var png = encoded.ToArray();
+        var file = files.Path("dark.png");
+        File.WriteAllBytes(file, png);
+
+        Assert.IsTrue((await seam.Write(new ClipboardContent([file], png, new MediaFrame(1, 1, 0, pixel), [1]))).Succeeded);
+
+        var reading = SucceededImage(await ReadImage(ShortRetry))!;
+        Assert.IsNotNull(reading.Png, "PNG-preferring read takes the PNG format");
+        using var codec = SKCodec.Create(new MemoryStream(reading.Png));
+        Assert.IsNotNull(codec);
+        using var bitmap = new SKBitmap(new SKImageInfo(1, 1, SKColorType.Bgra8888, SKAlphaType.Unpremul));
+        Assert.AreEqual(SKCodecResult.Success, codec.GetPixels(bitmap.Info, bitmap.GetPixels()));
+
+        CollectionAssert.AreEqual(pixel, bitmap.Bytes, "dark straight-alpha BGRA (0x30, 0x20, 0x10, 0x80) round-trips exact");
     }
 
     [TestMethod]

@@ -440,7 +440,7 @@ public sealed class WindowsDibTests
     /// A BITMAPINFOHEADER (40), BITMAPV4HEADER (108) or BITMAPV5HEADER (124); a V4 or V5 one carries
     /// <paramref name="masks"/> (red, green, blue, alpha) and, for a V5, LCS_sRGB.
     /// </summary>
-    private static byte[] Header(int size, int width, int height, ushort bits, uint compression, uint sizeImage = 0, uint colorsUsed = 0, uint[]? masks = null)
+    internal static byte[] Header(int size, int width, int height, ushort bits, uint compression, uint sizeImage = 0, uint colorsUsed = 0, uint[]? masks = null)
     {
         var header = new byte[size];
         BitConverter.GetBytes(size).CopyTo(header, 0);
@@ -505,9 +505,9 @@ public sealed class WindowsDibTests
         return icc;
     }
 
-    private static byte[] Dwords(params uint[] values) => [.. values.SelectMany(BitConverter.GetBytes)];
+    internal static byte[] Dwords(params uint[] values) => [.. values.SelectMany(BitConverter.GetBytes)];
 
     private static byte[] Words(params ushort[] values) => [.. values.SelectMany(BitConverter.GetBytes)];
 
-    private static byte[] Concat(params byte[][] parts) => [.. parts.SelectMany(part => part)];
+    internal static byte[] Concat(params byte[][] parts) => [.. parts.SelectMany(part => part)];
 }

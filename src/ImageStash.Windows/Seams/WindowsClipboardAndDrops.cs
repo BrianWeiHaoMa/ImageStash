@@ -298,10 +298,15 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
             i == 0 && content.FilePaths.Count == 1 && content.FileIdentity is (ulong volume, UInt128 id)
                 ? ((ulong Volume, UInt128 Id)?)(volume, id)
                 : FileIdentity(path)).ToList();
-        var opened = Open(window, heldClipboardRetry, Action);
+        var opened = Open(window, heldClipboardRetry, Action, onlyWhile);
         if (!opened.Succeeded)
         {
             return opened.Failure;
+        }
+
+        if (!opened.Value)
+        {
+            return Outcome<bool>.Of(false);
         }
 
         var written = false;
@@ -378,7 +383,7 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
             return opened.Failure;
         }
 
-        (IReadOnlyList<DroppedItem> Files, byte[]? Png, byte[]? Dib, bool OnlyLink, string? Text) copied;
+        (IReadOnlyList<DroppedItem> Files, byte[]? Png, byte[]? Dib, bool FromSynthesizedBitmap, bool OnlyLink, string? Text) copied;
         try
         {
             copied = CopyOut(pngFormat, imageOnly);
@@ -397,7 +402,7 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
             return Outcome<ClipboardReading>.Of(new ClipboardReading(copied.Files, copied.Png, null, copied.OnlyLink, copied.Text));
         }
 
-        var frame = WindowsDib.Convert(dib);
+        var frame = WindowsDib.Convert(dib, copied.FromSynthesizedBitmap);
         return frame.Succeeded ? Outcome<ClipboardReading>.Of(new ClipboardReading([], null, frame.Value, false)) : frame.Failure with { Action = action };
     }
 
@@ -407,7 +412,7 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
     /// its conversions after it, or CF_DIB as Windows makes it from a CF_BITMAP; else its text and whether that is a link (N2).
     /// With <paramref name="imageOnly"/>, neither CF_HDROP nor the text is asked for: the "PNG" bytes, else the bitmap.
     /// </summary>
-    private static (IReadOnlyList<DroppedItem> Files, byte[]? Png, byte[]? Dib, bool OnlyLink, string? Text) CopyOut(uint? pngFormat, bool imageOnly)
+    private static (IReadOnlyList<DroppedItem> Files, byte[]? Png, byte[]? Dib, bool FromSynthesizedBitmap, bool OnlyLink, string? Text) CopyOut(uint? pngFormat, bool imageOnly)
     {
         var formats = new List<uint>();
         for (var format = EnumClipboardFormats(0); format != 0; format = EnumClipboardFormats(format))
@@ -417,27 +422,34 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
 
         if (!imageOnly && formats.Contains(CfHdrop) && DroppedFiles() is { Count: > 0 } files)
         {
-            return (files, null, null, false, null);
+            return (files, null, null, false, false, null);
         }
 
         if (pngFormat is { } png && formats.Contains(png) && Copy(png) is { } pngBytes)
         {
-            return ([], pngBytes, null, false, null);
+            return ([], pngBytes, null, false, false, null);
         }
 
         var bitmap = formats.FirstOrDefault(format => format is CfDibV5 or CfDib);
+        var fromSynthesizedBitmap = false;
         if (bitmap == 0 && formats.Contains(CfBitmap))
         {
             bitmap = CfDib;
+            fromSynthesizedBitmap = true;
+        }
+        else if (bitmap != 0)
+        {
+            var bitmapIndex = formats.IndexOf(CfBitmap);
+            fromSynthesizedBitmap = bitmapIndex >= 0 && bitmapIndex < formats.IndexOf(bitmap);
         }
 
         if (bitmap != 0 && Copy(bitmap) is { } dib)
         {
-            return ([], null, dib, false, null);
+            return ([], null, dib, fromSynthesizedBitmap, false, null);
         }
 
         var text = !imageOnly && formats.Contains(CfUnicodeText) ? Text() : null;
-        return ([], null, null, IsLink(text), text);
+        return ([], null, null, false, IsLink(text), text);
     }
 
     /// <summary>CF_HDROP's paths in their order, each a file or a folder as it is now; null when Windows hands over none.</summary>
@@ -511,20 +523,38 @@ public sealed partial class WindowsClipboardAndDrops : IClipboardAndDrops
     /// <summary>
     /// Opens the clipboard for this thread once no other open of ImageStash's holds it, again every 50 ms while it is
     /// refused, for at most <paramref name="retry"/>: another program holding it open refuses it with "access denied"
-    /// (probed). Once it has opened, the caller closes it with <see cref="Close"/>.
+    /// (probed). With <paramref name="onlyWhile"/>, returns <c>false</c> immediately without waiting or failing once
+    /// that predicate ceases to hold. Once it has opened (<c>true</c>), the caller closes it with <see cref="Close"/>.
     /// </summary>
-    private static Outcome Open(nint window, TimeSpan retry, string action)
+    private static Outcome<bool> Open(nint window, TimeSpan retry, string action, Func<bool>? onlyWhile = null)
     {
+        if (onlyWhile is not null && !onlyWhile())
+        {
+            return Outcome<bool>.Of(false);
+        }
+
         OneOpenAtATime.Enter();
         var clock = Stopwatch.StartNew();
         while (true)
         {
+            if (onlyWhile is not null && !onlyWhile())
+            {
+                OneOpenAtATime.Exit();
+                return Outcome<bool>.Of(false);
+            }
+
             if (OpenClipboard(window))
             {
-                return Outcome.Done;
+                return Outcome<bool>.Of(true);
             }
 
             var error = Marshal.GetLastPInvokeError();
+            if (onlyWhile is not null && !onlyWhile())
+            {
+                OneOpenAtATime.Exit();
+                return Outcome<bool>.Of(false);
+            }
+
             var left = retry - clock.Elapsed;
             if (left <= TimeSpan.Zero)
             {

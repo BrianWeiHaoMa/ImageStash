@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Avalonia.Threading;
 using ImageStash.Media;
 using ImageStash.Seams;
@@ -118,6 +119,57 @@ public sealed class WindowsClipboardRefreshTests
         Assert.AreEqual("Couldn't copy (the clipboard): gone.png no longer exists.", refused.Failure?.Sentence, "refused as Write refuses it");
         CollectionAssert.AreEqual(new[] { one }, TestClipboard.Read().Files.ToList(), "nothing emptied: the check runs before the clipboard is replaced");
         Assert.IsTrue((await seam.Real.WriteAgain(1, new ClipboardContent([files.Path("three.png")], null, null, [1]), ShortRetry)).Value, "and the write it held stays remembered");
+    }
+
+    [TestMethod]
+    public async Task AClipboardAlreadyReplacedAndHeldOpenReturnsFalseImmediatelyWithoutWaitingOrFailing()
+    {
+        using var files = new CopiedFiles();
+        using var seam = await OwnedSeam.Open();
+        Assert.IsTrue((await seam.Write(new ClipboardContent([files.Path("one.png")], null, null, [1]))).Succeeded);
+        TestClipboard.SetClipboard("elsewhere");
+
+        Outcome<bool> again;
+        var clock = new Stopwatch();
+        using (var holder = OtherProgramHoldingTheClipboard.Start())
+        {
+            clock.Start();
+            again = await seam.Real.WriteAgain(1, new ClipboardContent([files.Path("two.png")], null, null, [1]), TimeSpan.FromSeconds(5));
+            clock.Stop();
+            holder.Release();
+        }
+
+        Assert.IsTrue(again.Succeeded, again.Failure?.Sentence);
+        Assert.IsFalse(again.Value, "G26, S14: replaced clipboard returns false without failing");
+        Assert.IsLessThan(500, clock.ElapsedMilliseconds, "precheck returns immediately without entering Open's retry loop");
+        Assert.AreEqual("elsewhere", TestClipboard.Text());
+    }
+
+    [TestMethod]
+    public async Task AClipboardReplacedMidRetryWhileStillHeldReturnsFalseWithoutTimingOutAsFailure()
+    {
+        using var files = new CopiedFiles();
+        using var seam = await OwnedSeam.Open();
+        Assert.IsTrue((await seam.Write(new ClipboardContent([files.Path("one.png")], null, null, [1]))).Succeeded);
+
+        Outcome<bool> again;
+        var clock = new Stopwatch();
+        using (var holder = OtherProgramHoldingTheClipboard.Start())
+        {
+            clock.Start();
+            var refreshing = seam.Real.WriteAgain(1, new ClipboardContent([files.Path("two.png")], null, null, [1]), TimeSpan.FromSeconds(5));
+            await Task.Delay(150);
+            Assert.IsFalse(refreshing.IsCompleted, "still retrying while the clipboard holds ImageStash's write");
+            holder.ReplaceWithText("replaced mid-retry");
+            again = await refreshing;
+            clock.Stop();
+            holder.Release();
+        }
+
+        Assert.IsTrue(again.Succeeded, again.Failure?.Sentence);
+        Assert.IsFalse(again.Value, "G26, S14: mid-retry replacement returns false instead of held-clipboard failure");
+        Assert.IsLessThan(2000, clock.ElapsedMilliseconds, "stops retrying once another app replaces the clipboard");
+        Assert.AreEqual("replaced mid-retry", TestClipboard.Text());
     }
 
     /// <summary>A 3×2 opaque still of one grey, its PNG and its frame in the boundary pixel contract.</summary>

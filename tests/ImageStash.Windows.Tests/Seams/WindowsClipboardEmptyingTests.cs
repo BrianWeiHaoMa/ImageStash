@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using ImageStash.Seams;
 using ImageStash.Windows.Tests.Support;
 using OwnedSeam = ImageStash.Windows.Tests.Seams.WindowsClipboardRefreshTests.OwnedSeam;
@@ -80,5 +81,56 @@ public sealed class WindowsClipboardEmptyingTests
         Assert.AreEqual($"Couldn't clear the clipboard (the clipboard): {HeldClipboard.Reason}.", held.Failure?.Sentence, "E3, G35");
         CollectionAssert.AreEqual(new[] { one }, TestClipboard.Read().Files.ToList());
         Assert.IsTrue((await seam.Real.Empty(1, ShortRetry)).Value, "the write stays remembered, and empties once let go");
+    }
+
+    [TestMethod]
+    public async Task AClipboardAlreadyReplacedAndHeldOpenReturnsFalseImmediatelyWithoutWaitingOrFailing()
+    {
+        using var files = new CopiedFiles();
+        using var seam = await OwnedSeam.Open();
+        Assert.IsTrue((await seam.Write(new ClipboardContent([files.Path("one.png")], null, null, [1]))).Succeeded);
+        TestClipboard.SetClipboard("elsewhere");
+
+        Outcome<bool> emptied;
+        var clock = new Stopwatch();
+        using (var holder = OtherProgramHoldingTheClipboard.Start())
+        {
+            clock.Start();
+            emptied = await seam.Real.Empty(1, TimeSpan.FromSeconds(5));
+            clock.Stop();
+            holder.Release();
+        }
+
+        Assert.IsTrue(emptied.Succeeded, emptied.Failure?.Sentence);
+        Assert.IsFalse(emptied.Value, "G16, S14: replaced clipboard returns false without failing");
+        Assert.IsLessThan(500, clock.ElapsedMilliseconds, "precheck returns immediately without entering Open's retry loop");
+        Assert.AreEqual("elsewhere", TestClipboard.Text());
+    }
+
+    [TestMethod]
+    public async Task AClipboardReplacedMidRetryWhileStillHeldReturnsFalseWithoutTimingOutAsFailure()
+    {
+        using var files = new CopiedFiles();
+        using var seam = await OwnedSeam.Open();
+        Assert.IsTrue((await seam.Write(new ClipboardContent([files.Path("one.png")], null, null, [1]))).Succeeded);
+
+        Outcome<bool> emptied;
+        var clock = new Stopwatch();
+        using (var holder = OtherProgramHoldingTheClipboard.Start())
+        {
+            clock.Start();
+            var clearing = seam.Real.Empty(1, TimeSpan.FromSeconds(5));
+            await Task.Delay(150);
+            Assert.IsFalse(clearing.IsCompleted, "still retrying while the clipboard holds ImageStash's write");
+            holder.ReplaceWithText("replaced mid-retry");
+            emptied = await clearing;
+            clock.Stop();
+            holder.Release();
+        }
+
+        Assert.IsTrue(emptied.Succeeded, emptied.Failure?.Sentence);
+        Assert.IsFalse(emptied.Value, "G16, S14: mid-retry replacement returns false instead of held-clipboard failure");
+        Assert.IsLessThan(2000, clock.ElapsedMilliseconds, "stops retrying once another app replaces the clipboard");
+        Assert.AreEqual("replaced mid-retry", TestClipboard.Text());
     }
 }
