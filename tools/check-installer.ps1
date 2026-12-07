@@ -200,11 +200,11 @@ function LeftToTheCopy([string] $log) {
     ($operations.Count -gt 0) -and ($touching.Count -eq 0)
 }
 
-# The MSI's custom actions apart from its start: the Util extension's close of a running copy, the bounded exit-wait
-# step, and its reboot check. Any other could write outside what the log's operations show, so the check above holds
-# only while these are all.
+# The MSI's custom actions apart from its start: the immediate close-and-wait of a running copy and the property step
+# that feeds it. Any other could write outside what the log's operations show, so the check above holds only while these
+# are all.
 function OnlyKnownCustomActions([string] $msi) {
-    $unknown = @(MsiRows $msi 'SELECT Action FROM CustomAction' | ForEach-Object { $_[0] } | Where-Object { $_ -notmatch '^(StartImageStash|SetWaitImageStashClosed|WaitImageStashClosed|Wix4CloseApplications_\w+|Wix4CloseApplicationsDeferred_\w+|Wix4CheckRebootRequired_\w+)$' })
+    $unknown = @(MsiRows $msi 'SELECT Action FROM CustomAction' | ForEach-Object { $_[0] } | Where-Object { $_ -notmatch '^(StartImageStash|SetWixQuietExecCmdLine|CloseImageStash)$' })
     if ($unknown.Count -eq 0) { '' } else { $unknown -join ', ' }
 }
 
@@ -213,19 +213,16 @@ function StartSkipped([string] $log) {
     [bool] (Select-String -LiteralPath $log -SimpleMatch 'Skipping action: StartImageStash (condition is false)' -Quiet)
 }
 
-# Windows Installer's own log: the MSI's step that ends a running copy (G3 with E3: an admitted kill) and waits for its
-# process handles to finish exiting both complete before the first file operation, so they are there should Restart
-# Manager not have ended the copy already at InstallValidate.
+# Windows Installer's own log: the MSI's immediate step that ends a running copy (G3 with E3: an admitted kill) and
+# waits for its process handles to finish exiting completes before the first file operation.
 function CloseStepBeforeFiles([string] $log) {
     $lines = Get-Content -LiteralPath $log
-    $ended = @($lines | Select-String -SimpleMatch 'ActionStart(Name=Wix4CloseApplicationsDeferred' | Select-Object -First 1)
-    $waitStart = @($lines | Select-String -SimpleMatch 'ActionStart(Name=WaitImageStashClosed' | Select-Object -First 1)
-    $waitDone = @($lines | Select-String -Pattern '^WixQuietExec:\s+WaitImageStashClosed: exited \(\d+ ms\)$' | Select-Object -First 1)
+    $closeStart = @($lines | Select-String -Pattern 'Action start \S+: CloseImageStash\.' | Select-Object -First 1)
+    $closeDone = @($lines | Select-String -Pattern '^WixQuietExec:\s+CloseImageStash: exited \(\d+ ms\)$' | Select-Object -First 1)
     $files = @($lines | Select-String -Pattern 'Executing op: File(Remove|Copy)\(' | Select-Object -First 1)
-    ($ended.Count -eq 1) -and
-        ($waitStart.Count -eq 1) -and ($ended[0].LineNumber -lt $waitStart[0].LineNumber) -and
-        ($waitDone.Count -eq 1) -and ($waitStart[0].LineNumber -lt $waitDone[0].LineNumber) -and
-        ($files.Count -eq 1) -and ($waitDone[0].LineNumber -lt $files[0].LineNumber)
+    ($closeStart.Count -eq 1) -and
+        ($closeDone.Count -eq 1) -and ($closeStart[0].LineNumber -lt $closeDone[0].LineNumber) -and
+        ($files.Count -eq 1) -and ($closeDone[0].LineNumber -lt $files[0].LineNumber)
 }
 
 function AnyCopies { @(Get-Process -Name ImageStash.Windows -ErrorAction SilentlyContinue) }
@@ -377,7 +374,7 @@ try {
     Check ($registration -eq "ImageStash $($from.Version) by Brian Wei Hao Ma, assignment 0") "Windows Installer registers it once, for this user alone (assignment 0), as Apps lists it (F1, F10): $registration"
     Check (LeftToTheCopy $log) "its log names no operation on $appData or the Run value: the install leaves both to the copy it starts (F6, F1)"
     $unknown = OnlyKnownCustomActions $from.Msi
-    Check ($unknown -eq '') "its only custom actions are its start, the close-and-wait of a running copy and the reboot check, none writing elsewhere (F6, F1): $unknown"
+    Check ($unknown -eq '') "its only custom actions are its start and the close-and-wait of a running copy, none writing elsewhere (F6, F1): $unknown"
 
     # G3, G2, F1, G32: the install itself starts the installed copy, a first run, pinned, which makes the settings, the
     # stash and the Run value; this script starts nothing.
