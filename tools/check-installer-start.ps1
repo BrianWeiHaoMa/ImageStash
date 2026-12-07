@@ -1,15 +1,18 @@
 <#
 .SYNOPSIS
-Judges, without installing it, the step the MSI -Msi takes to start ImageStash once it has installed, upgraded or
-repaired it (G3, F1), from the package's own tables: one custom action runs the installed ImageStash.Windows.exe from
-the install folder with no argument, so the start is a launch by hand; it is immediate and not marked to run without
-impersonation, so it runs as the signed-in user; it is asynchronous with its result ignored, so the install neither
-waits for ImageStash, which never exits, nor fails when it cannot start it; it is sequenced after InstallFinalize and
-after the earlier version's removal (RemoveExistingProducts), once the new files are in place and nothing of the
-earlier version is left to end the copy it starts; and its condition, as Windows Installer itself evaluates it, holds for a first install, an
-upgrade, a repair and a run over the installed version, and for no removal, an uninstall or this version's removal
-inside a later upgrade, naming no property but REMOVE. Prints an ok or FAIL line per judgement and exits with the
-number that failed. The release check's assets phase runs it on each MSI it builds; it needs no desktop.
+Judges, without installing it, the MSI -Msi from the package's own tables (G3, F1, N8, G31, E1, E3):
+- Start step: one custom action runs the installed ImageStash.Windows.exe from the install folder with no argument, so
+  the start is a launch by hand; it is immediate and impersonates, asynchronous with its result ignored, sequenced after
+  InstallFinalize and RemoveExistingProducts, and its condition holds for install, upgrade, repair and same-product run
+  and for no removal, naming no property but REMOVE.
+- Rollback-safe upgrade and same-version replacement: MajorUpgrade enables AllowSameVersionUpgrades (VersionMaxInclusive
+  on WIX_UPGRADE_DETECTED, downgrade still refused) and sequences RemoveExistingProducts inside the rollback transaction
+  (InstallInitialize < close-and-wait < RemoveExistingProducts < RemoveFiles < InstallFiles < InstallFinalize < StartImageStash).
+- Close-and-wait: Wix4CloseApplications and WaitImageStashClosed run unconditionally after InstallInitialize and before
+  RemoveExistingProducts, RemoveFiles and InstallFiles, waiting boundedly for ImageStash.Windows handles in the current
+  session to exit without touching %LOCALAPPDATA%\ImageStash or the Run key.
+Prints an ok or FAIL line per judgement and exits with the number that failed. The release check's assets phase runs it
+on each MSI it builds; it needs no desktop.
 
 .EXAMPLE
 powershell.exe -NoProfile -File tools/check-installer-start.ps1 -Msi $env:TEMP\ImageStash-assets\ImageStash-0.2.2-win-x64.msi
@@ -95,6 +98,76 @@ function JudgeStart([string] $package) {
     Check (($named -join ',') -ceq 'REMOVE') "${name}: the condition names no property but REMOVE, so nothing else can skip the start (G3): $($named -join ', ')"
 }
 
-JudgeStart (Resolve-Path -LiteralPath $Msi).ProviderPath
+# Rollback-safe upgrade sequence, AllowSameVersionUpgrades Upgrade table attributes, and close-and-wait ordering.
+function JudgeUpgradeAndClose([string] $package) {
+    $name = Split-Path $package -Leaf
+    $version = MsiProperty $package 'ProductVersion'
+    $versionMaxInclusive = 0x0200
+    $versionMinInclusive = 0x0100
+    $onlyDetect = 0x0002
+
+    $upgrades = @(MsiRows $package 'SELECT VersionMin, VersionMax, Attributes, ActionProperty FROM Upgrade')
+    $up = @($upgrades | Where-Object { $_[3] -eq 'WIX_UPGRADE_DETECTED' })
+    $down = @($upgrades | Where-Object { $_[3] -eq 'WIX_DOWNGRADE_DETECTED' })
+    Check (($up.Count -eq 1) -and ($up[0][1] -eq $version) -and (([int] $up[0][2] -band $versionMaxInclusive) -ne 0) -and (([int] $up[0][2] -band $onlyDetect) -eq 0)) "${name}: Upgrade table enables AllowSameVersionUpgrades (VersionMaxInclusive, not OnlyDetect) for WIX_UPGRADE_DETECTED at $version (F1, N8, G31): $(@($up | ForEach-Object { "$($_[1])/$($_[2])" }) -join ', ')"
+    Check (($down.Count -eq 1) -and ($down[0][0] -eq $version) -and (([int] $down[0][2] -band $onlyDetect) -ne 0) -and (([int] $down[0][2] -band $versionMinInclusive) -eq 0)) "${name}: Upgrade table still blocks downgrades below $version without blocking same-version upgrades (F1, G31): $(@($down | ForEach-Object { "$($_[0])/$($_[2])" }) -join ', ')"
+    $launchConds = @(MsiRows $package 'SELECT Condition, Description FROM LaunchCondition' | Where-Object { $_[0] -match 'WIX_DOWNGRADE_DETECTED' })
+    Check ($launchConds.Count -eq 1) "${name}: LaunchCondition enforces WIX_DOWNGRADE_DETECTED refusal (F1, G31): $(@($launchConds | ForEach-Object { $_[0] }) -join ', ')"
+
+    $actions = @(MsiRows $package 'SELECT Action, Type, Source, Target FROM CustomAction')
+    $closeAction = @($actions | Where-Object { $_[0] -match '^Wix4CloseApplications_\w+$' })
+    $setWait = @($actions | Where-Object { $_[0] -eq 'SetWaitImageStashClosed' })
+    $waitAction = @($actions | Where-Object { $_[0] -eq 'WaitImageStashClosed' })
+    Check ($closeAction.Count -eq 1) "${name}: one Wix4CloseApplications action closes running copies: $(@($closeAction | ForEach-Object { $_[0] }) -join ', ')"
+    Check (($waitAction.Count -eq 1) -and (([int] $waitAction[0][1] -band 0x3F) -eq 1) -and (([int] $waitAction[0][1] -band $inScript) -ne 0) -and (([int] $waitAction[0][1] -band $noImpersonate) -eq 0) -and (([int] $waitAction[0][1] -band $continue) -eq 0) -and ($waitAction[0][2] -match '^Wix4UtilCA_\w+$') -and ($waitAction[0][3] -ceq 'WixQuietExec')) "${name}: WaitImageStashClosed is a deferred, impersonating, checked WixQuietExec action (F1, G3, E3): $(@($waitAction | ForEach-Object { "$($_[1])/$($_[2])/$($_[3])" }) -join ', ')"
+    Check (($setWait.Count -eq 1) -and ([int] $setWait[0][1] -eq 51) -and ($setWait[0][2] -ceq 'WaitImageStashClosed') -and ($setWait[0][3] -ceq '"[SystemFolder]WindowsPowerShell\v1.0\powershell.exe" [WaitImageStashClosedArgs]')) "${name}: SetWaitImageStashClosed configures WaitImageStashClosed from WaitImageStashClosedArgs without naming ImageStash.Windows.exe: $(@($setWait | ForEach-Object { "$($_[1])/$($_[2])/$($_[3])" }) -join ', ')"
+    $waitArgs = MsiProperty $package 'WaitImageStashClosedArgs'
+    $argsOk = ($null -ne $waitArgs) -and
+        $waitArgs.Contains('ImageStash.Windows') -and
+        (-not $waitArgs.Contains('ImageStash.Windows.exe')) -and
+        $waitArgs.Contains('SessionId') -and
+        $waitArgs.Contains('WaitForExit') -and
+        $waitArgs.Contains('5000') -and
+        $waitArgs.Contains('WaitImageStashClosed: exited') -and
+        $waitArgs.Contains('WaitImageStashClosed: timed out') -and
+        $waitArgs.Contains('exit 1') -and
+        ($waitArgs -notmatch 'LOCALAPPDATA|CurrentVersion\\Run')
+    Check $argsOk "${name}: WaitImageStashClosedArgs waits boundedly (5 s) for ImageStash.Windows handles in the user's session, fails on timeout, and touches neither LOCALAPPDATA nor Run (E1, G3, G29, E3)"
+
+    $sequence = @(MsiRows $package 'SELECT Action, Condition, Sequence FROM InstallExecuteSequence')
+    $seqOf = @{}
+    $condOf = @{}
+    foreach ($row in $sequence) {
+        $seqOf[$row[0]] = [int] $row[2]
+        $condOf[$row[0]] = "$($row[1])"
+    }
+    $closeName = if ($closeAction.Count -eq 1) { $closeAction[0][0] } else { '' }
+    $ordered = $closeName -and
+        $seqOf.ContainsKey('InstallInitialize') -and
+        $seqOf.ContainsKey($closeName) -and
+        $seqOf.ContainsKey('SetWaitImageStashClosed') -and
+        $seqOf.ContainsKey('WaitImageStashClosed') -and
+        $seqOf.ContainsKey('RemoveExistingProducts') -and
+        $seqOf.ContainsKey('RemoveFiles') -and
+        $seqOf.ContainsKey('InstallFiles') -and
+        $seqOf.ContainsKey('InstallFinalize') -and
+        $seqOf.ContainsKey('StartImageStash') -and
+        ($seqOf['InstallInitialize'] -lt $seqOf[$closeName]) -and
+        ($seqOf[$closeName] -lt $seqOf['SetWaitImageStashClosed']) -and
+        ($seqOf['SetWaitImageStashClosed'] -lt $seqOf['WaitImageStashClosed']) -and
+        ($seqOf['WaitImageStashClosed'] -lt $seqOf['RemoveExistingProducts']) -and
+        ($seqOf['RemoveExistingProducts'] -lt $seqOf['RemoveFiles']) -and
+        ($seqOf['RemoveFiles'] -lt $seqOf['InstallFiles']) -and
+        ($seqOf['InstallFiles'] -lt $seqOf['InstallFinalize']) -and
+        ($seqOf['InstallFinalize'] -lt $seqOf['StartImageStash'])
+    $summary = "InstallInitialize=$($seqOf['InstallInitialize']) < $closeName=$($seqOf[$closeName]) < SetWaitImageStashClosed=$($seqOf['SetWaitImageStashClosed']) < WaitImageStashClosed=$($seqOf['WaitImageStashClosed']) < RemoveExistingProducts=$($seqOf['RemoveExistingProducts']) < RemoveFiles=$($seqOf['RemoveFiles']) < InstallFiles=$($seqOf['InstallFiles']) < InstallFinalize=$($seqOf['InstallFinalize']) < StartImageStash=$($seqOf['StartImageStash'])"
+    Check $ordered "${name}: InstallExecuteSequence orders InstallInitialize < close-and-wait < RemoveExistingProducts < RemoveFiles < InstallFiles < InstallFinalize < StartImageStash (F1, G3, G31, E3): $summary"
+    $unconditional = $closeName -and (-not $condOf[$closeName]) -and (-not $condOf['SetWaitImageStashClosed']) -and (-not $condOf['WaitImageStashClosed'])
+    Check $unconditional "${name}: close-and-wait steps run unconditionally across upgrade, repair, and uninstall (G3, E3): close='$($condOf[$closeName])', setWait='$($condOf['SetWaitImageStashClosed'])', wait='$($condOf['WaitImageStashClosed'])'"
+}
+
+$resolvedMsi = (Resolve-Path -LiteralPath $Msi).ProviderPath
+JudgeStart $resolvedMsi
+JudgeUpgradeAndClose $resolvedMsi
 if ($failed -gt 0) { Write-Host "$failed check(s) failed." } else { Write-Host 'Every check held.' }
 exit $failed

@@ -24,14 +24,11 @@ commit -EarlierCommit names, have that build fill a stash and save settings, and
 and cleans up everything it made. Exits 0 when every check held.
 
 Runs against the signed-in user's real %LOCALAPPDATA%\ImageStash, Run key, clipboard and Recycle Bin; it refuses to
-start while ImageStash runs, and puts back what it found there, except the clipboard, which keeps the copy. While that
-folder exists it skips the first-run checks, the stash folder that cannot be created, the 5,000-picture stash, and the
-paste phases, captures, edits and adoptions that would record a use in the user's stash, add an item to it or replace
-an item's picture, the Settings phase, which would change the user's settings, and the Move and earlier-build phases,
-which would move or replace the user's stash, printing a line beginning "skipped:" for each, and still exits 0 when
-every check it ran held. Without -EarlierCommit, a commit this repository holds whose store is at a lower version than
-this build's (any from before store version 6), the earlier-build phase is skipped too. Pass -EarlierCaption with
-an editor-capable commit to save a caption there and find and paste it after the upgrade.
+start while ImageStash runs or while %LOCALAPPDATA%\ImageStash exists, so a person's stash and settings are never
+opened or modified, and removes everything it created when it finishes, restoring the Run value it found (except the
+clipboard, which keeps the copy). Without -EarlierCommit, a commit this repository holds whose store is at a lower
+version than this build's (any from before store version 6), the earlier-build phase is skipped. Pass -EarlierCaption
+with an editor-capable commit to save a caption there and find and paste it after the upgrade.
 
 .EXAMPLE
 powershell.exe -NoProfile -File tools/check-published.ps1
@@ -45,6 +42,14 @@ $publish = Join-Path $work 'publish'
 $copy = Join-Path $work 'copy'
 $exe = Join-Path $copy 'ImageStash.Windows.exe'
 $appData = Join-Path $env:LOCALAPPDATA 'ImageStash'
+if (Get-Process -Name ImageStash.Windows -ErrorAction SilentlyContinue) {
+    Write-Host 'refused: ImageStash is running; quit it from its tray menu, then run this check again.'
+    exit 1
+}
+if (Test-Path -LiteralPath $appData) {
+    Write-Host "refused: $appData exists, and this check runs ImageStash over it; move it aside, then run this check again."
+    exit 1
+}
 $settingsFile = Join-Path $appData 'settings.json'
 $stash = Join-Path $appData 'stash'
 $storeFile = Join-Path $stash 'stash.db'
@@ -201,35 +206,7 @@ function Snapshot {
         ForEach-Object { '{0}|{1}|{2}' -f $_.FullName, $_.LastWriteTimeUtc.Ticks, $_.Length } | Out-String
 }
 
-if (Get-Process -Name ImageStash.Windows -ErrorAction SilentlyContinue) {
-    Write-Host 'ImageStash is running; quit it from its tray menu, then run this check again.'
-    exit 1
-}
-
-$createdAppData = -not (Test-Path $appData)
-$foundInAppData = @()
-if (-not $createdAppData) {
-    $foundInAppData = @(Get-ChildItem -Path $appData -Recurse -Force | ForEach-Object { $_.FullName })
-}
 $runBefore = StoredRunValue
-
-# What start must do with the Run value: the default turns it on; a user's existing settings may turn it off, and
-# settings that cannot be read leave it alone, so nothing about it is checked then.
-$expectRun = $true
-if (Test-Path $settingsFile) {
-    try {
-        $expectRun = (Get-Content -Raw -Path $settingsFile | ConvertFrom-Json).startWithWindows -ne $false
-    }
-    catch {
-        $expectRun = $null
-    }
-}
-
-function RunAsExpected {
-    if ($null -eq $expectRun) { return $true }
-    if ($expectRun) { return (RunValue) -eq $expectedRun }
-    return $null -eq (RunValue)
-}
 
 try {
     & (Join-Path $PSScriptRoot 'publish.ps1') -Output $publish | Out-Host
@@ -241,46 +218,23 @@ try {
     $first = Start-Process -FilePath $exe -PassThru
     Write-Host "launched a copy of the folder: $exe"
     $expectedRun = [StashWindows]::RunData($exe)
-    $settled = WaitFor { (Test-Path $settingsFile) -and (RunAsExpected) } 20
-    if ($null -eq $expectRun) {
-        Write-Host "skipped: $settingsFile could not be read, so ImageStash leaves the Run value as it is"
-    }
-    elseif ($expectRun) {
-        Check $settled "the Run value ImageStash names the copy's executable, then the argument that marks the start at sign-in (F1, G3, S8): $(RunValue)"
-    }
-    else {
-        Check $settled 'the Run value ImageStash is absent, as the existing settings turn Start with Windows off'
-    }
+    $settled = WaitFor { (Test-Path $settingsFile) -and ((RunValue) -eq $expectedRun) } 20
+    Check $settled "the Run value ImageStash names the copy's executable, then the argument that marks the start at sign-in (F1, G3, S8): $(RunValue)"
     Start-Sleep -Seconds 1
     Check (-not $first.HasExited) 'the first launch keeps running'
-    if ($createdAppData) {
-        Check (WaitFor { [StashWindows]::Showing($first.Id) -eq 'pinned' } 20) "on a first run with an empty stash the first launch shows one window, the stash window pinned with a title bar, and no other (G2, F4): '$([StashWindows]::Showing($first.Id))'"
-    }
-    else {
-        Write-Host "skipped: folder existed ($appData), so whether this is a first run is the user's; showing: '$([StashWindows]::Showing($first.Id))'"
-    }
+    Check (WaitFor { [StashWindows]::Showing($first.Id) -eq 'pinned' } 20) "on a first run with an empty stash the first launch shows one window, the stash window pinned with a title bar, and no other (G2, F4): '$([StashWindows]::Showing($first.Id))'"
 
-    if ($createdAppData) {
-        $settings = Get-Content -Raw -Path $settingsFile | ConvertFrom-Json
-        $defaults = ($settings.version -eq 1) -and
-            ($settings.shortcuts.open -eq 'Ctrl+Alt+Space') -and ($settings.shortcuts.screenshot -eq 'Ctrl+PrtScn') -and
-            ($settings.shortcuts.record -eq 'Ctrl+Shift+PrtScn') -and ($settings.shortcuts.stashClipboardImage -eq 'Win+Alt+V') -and
-            ($settings.alsoCopyCapture -eq $true) -and ($settings.recordingMaxSeconds -eq 30) -and ($settings.recordPointer -eq $true) -and
-            ($null -eq $settings.stashFolder) -and ($settings.startWithWindows -eq $true) -and ($settings.theme -eq 'system')
-        Check $defaults "$settingsFile holds G32's defaults"
-    }
-    else {
-        Write-Host "skipped: folder existed ($appData), so its settings are the user's, not the defaults"
-    }
+    $settings = Get-Content -Raw -Path $settingsFile | ConvertFrom-Json
+    $defaults = ($settings.version -eq 1) -and
+        ($settings.shortcuts.open -eq 'Ctrl+Alt+Space') -and ($settings.shortcuts.screenshot -eq 'Ctrl+PrtScn') -and
+        ($settings.shortcuts.record -eq 'Ctrl+Shift+PrtScn') -and ($settings.shortcuts.stashClipboardImage -eq 'Win+Alt+V') -and
+        ($settings.alsoCopyCapture -eq $true) -and ($settings.recordingMaxSeconds -eq 30) -and ($settings.recordPointer -eq $true) -and
+        ($null -eq $settings.stashFolder) -and ($settings.startWithWindows -eq $true) -and ($settings.theme -eq 'system')
+    Check $defaults "$settingsFile holds G32's defaults"
 
-    if ($createdAppData) {
-        Check (WaitFor { StoreAtCurrentVersion } 20) "$storeFile exists as a rollback-journal store (header byte 18 is 1) at user version $storeVersion (bytes 60 to 63), its first commit complete"
-        Check ((Test-Path (Join-Path $stash 'originals') -PathType Container) -and (Test-Path (Join-Path $stash '.work') -PathType Container)) "$stash holds originals\ and .work\"
-        Check (@(Get-ChildItem -Path (Join-Path $stash '.work') -Force -ErrorAction SilentlyContinue).Count -eq 0) "$stash\.work\ is empty"
-    }
-    else {
-        Write-Host "skipped: folder existed ($appData), so the stash there is the user's"
-    }
+    Check (WaitFor { StoreAtCurrentVersion } 20) "$storeFile exists as a rollback-journal store (header byte 18 is 1) at user version $storeVersion (bytes 60 to 63), its first commit complete"
+    Check ((Test-Path (Join-Path $stash 'originals') -PathType Container) -and (Test-Path (Join-Path $stash '.work') -PathType Container)) "$stash holds originals\ and .work\"
+    Check (@(Get-ChildItem -Path (Join-Path $stash '.work') -Force -ErrorAction SilentlyContinue).Count -eq 0) "$stash\.work\ is empty"
     # Every start makes the Open with folder and its marker where missing, so the folder is never empty (G30, R8).
     Check (WaitFor { Test-Path $openWithMarker -PathType Leaf } 20) "the start made $openWithMarker"
 
@@ -299,8 +253,7 @@ try {
     $exited = $second.WaitForExit(5000)
     Check ($exited -and $second.ExitCode -eq 0) ("a second launch exited with 0 within five seconds (after {0} ms)" -f $clock.ElapsedMilliseconds)
     Check ((CopyProcesses).Count -eq 1) 'one ImageStash.Windows process remained'
-    $expectShown = if ($createdAppData) { 'pinned' } else { 'flyout' }
-    Check (WaitFor { [StashWindows]::Showing($first.Id) -eq $expectShown } 5) "the second launch had the running instance show its window as a tray click would, the $expectShown one, and no other (G3, F4): '$([StashWindows]::Showing($first.Id))'"
+    Check (WaitFor { [StashWindows]::Showing($first.Id) -eq 'pinned' } 5) "the second launch had the running instance show its window as a tray click would, the pinned one, and no other (G3, F4): '$([StashWindows]::Showing($first.Id))'"
     $after = Snapshot
     Check ($after -eq $before) "the second launch changed no file under $appData"
     if ($after -ne $before) {
@@ -310,14 +263,9 @@ try {
     Stop-Process -Id $first.Id -Force
     $first.WaitForExit()
     Remove-ItemProperty -Path $runKey -Name ImageStash -ErrorAction SilentlyContinue
-    if ($createdAppData) { Remove-Item -Path $openWithMarker -Force }
+    Remove-Item -Path $openWithMarker -Force
     $fresh = Start-Process -FilePath $exe -PassThru
-    if ($expectRun) {
-        Check (WaitFor { (RunValue) -eq $expectedRun } 20) 'after the first ended, a fresh launch runs and writes the Run value again at its start'
-    }
-    else {
-        Start-Sleep -Seconds 3
-    }
+    Check (WaitFor { (RunValue) -eq $expectedRun } 20) 'after the first ended, a fresh launch runs and writes the Run value again at its start'
     Check (-not $fresh.HasExited) 'after the first ended, a fresh launch keeps running'
     Check (WaitFor { Test-Path $openWithMarker -PathType Leaf } 20) "after the first ended, the fresh launch made $openWithMarker again at its start"
     # Settings from an earlier run, so no first run: a launch by hand shows the window as a tray click would, above the
@@ -328,98 +276,89 @@ try {
     $signedIn = Start-Process -FilePath $exe -ArgumentList ([StashWindows]::SignInArgument) -PassThru
     Start-Sleep -Seconds 3
     Check ((-not $signedIn.HasExited) -and ([StashWindows]::Showing($signedIn.Id) -eq '')) "started as Windows starts it at sign-in, it keeps running and shows no window (G3): '$([StashWindows]::Showing($signedIn.Id))'"
-    $running = $signedIn
-    $pasteStore = ''
 
-    if ($createdAppData) {
-        # A stash folder that cannot be created: start names it in the tray tooltip and keeps running with Quit (G35).
-        Stop-Process -Id $signedIn.Id -Force
-        $signedIn.WaitForExit()
-        $blocker = Join-Path $appData 'blocker'
-        Set-Content -Path $blocker -Value 'a file where a folder should be'
-        $settings = Get-Content -Raw -Path $settingsFile | ConvertFrom-Json
-        $settings.stashFolder = Join-Path $blocker 'stash'
-        $settings | ConvertTo-Json -Depth 5 | Set-Content -Path $settingsFile -Encoding UTF8
-        # Gone, so a start that ignored the setting and opened the default location would show by recreating it.
-        Remove-Item -Path $stash -Recurse -Force
-        $blocked = Start-Process -FilePath $exe -PassThru
-        Start-Sleep -Seconds 3
-        Check (-not $blocked.HasExited) 'with a stash folder that cannot be created, ImageStash keeps running'
-        Check ([StashWindows]::Showing($blocked.Id) -eq 'flyout') "launched by hand, it still shows the window above the tray as a tray click would, though the stash did not open (G3): '$([StashWindows]::Showing($blocked.Id))'"
-        Check ((Get-Item $blocker) -is [IO.FileInfo]) 'the file in the way of the stash folder is left as it was'
-        Check (-not (Test-Path $stash)) 'it opened no stash at the default location instead'
+    # A stash folder that cannot be created: start names it in the tray tooltip and keeps running with Quit (G35).
+    Stop-Process -Id $signedIn.Id -Force
+    $signedIn.WaitForExit()
+    $blocker = Join-Path $appData 'blocker'
+    Set-Content -Path $blocker -Value 'a file where a folder should be'
+    $settings = Get-Content -Raw -Path $settingsFile | ConvertFrom-Json
+    $settings.stashFolder = Join-Path $blocker 'stash'
+    $settings | ConvertTo-Json -Depth 5 | Set-Content -Path $settingsFile -Encoding UTF8
+    # Gone, so a start that ignored the setting and opened the default location would show by recreating it.
+    Remove-Item -Path $stash -Recurse -Force
+    $blocked = Start-Process -FilePath $exe -PassThru
+    Start-Sleep -Seconds 3
+    Check (-not $blocked.HasExited) 'with a stash folder that cannot be created, ImageStash keeps running'
+    Check ([StashWindows]::Showing($blocked.Id) -eq 'flyout') "launched by hand, it still shows the window above the tray as a tray click would, though the stash did not open (G3): '$([StashWindows]::Showing($blocked.Id))'"
+    Check ((Get-Item $blocker) -is [IO.FileInfo]) 'the file in the way of the stash folder is left as it was'
+    Check (-not (Test-Path $stash)) 'it opened no stash at the default location instead'
 
-        # E4 with G1: 5,000 pictures in the stash the focused check builds and leaves here when asked; settings from
-        # an earlier run and a start as Windows makes it at sign-in, so it shows no window; then the tray icon's click
-        # shows it within the second.
-        Stop-Process -Id $blocked.Id -Force
-        $blocked.WaitForExit()
-        Remove-Item -Path $blocker -Force
-        $large = Join-Path $work 'stash-of-5000'
-        $env:IMAGESTASH_FIVE_THOUSAND_STASH = $large
-        try {
-            & dotnet test (Join-Path (Split-Path $PSScriptRoot -Parent) 'tests\ImageStash.Tests') --filter 'FullyQualifiedName~FiveThousandPictures' | Out-Host
-        }
-        finally {
-            Remove-Item -Path Env:\IMAGESTASH_FIVE_THOUSAND_STASH
-        }
-        Check (Test-Path (Join-Path $large 'stash.db')) "the 5,000-picture check left its stash at $large"
-        $settings = Get-Content -Raw -Path $settingsFile | ConvertFrom-Json
-        $settings.stashFolder = $large
-        $settings | ConvertTo-Json -Depth 5 | Set-Content -Path $settingsFile -Encoding UTF8
-        $big = Start-Process -FilePath $exe -ArgumentList ([StashWindows]::SignInArgument) -PassThru
-        # The stash opens at start, before a summon reads it (State: Every change); 5,000 rows take a moment.
-        Start-Sleep -Seconds 3
-        Check ((-not $big.HasExited) -and ([StashWindows]::Showing($big.Id) -eq '')) 'over 5,000 pictures, with settings from an earlier run, a start as Windows makes it at sign-in shows no window (G3)'
-        $running = $big
-        $pasteStore = Join-Path $large 'stash.db'
+    # E4 with G1: 5,000 pictures in the stash the focused check builds and leaves here when asked; settings from
+    # an earlier run and a start as Windows makes it at sign-in, so it shows no window; then the tray icon's click
+    # shows it within the second.
+    Stop-Process -Id $blocked.Id -Force
+    $blocked.WaitForExit()
+    Remove-Item -Path $blocker -Force
+    $large = Join-Path $work 'stash-of-5000'
+    $env:IMAGESTASH_FIVE_THOUSAND_STASH = $large
+    try {
+        & dotnet test (Join-Path (Split-Path $PSScriptRoot -Parent) 'tests\ImageStash.Tests') --filter 'FullyQualifiedName~FiveThousandPictures' | Out-Host
     }
-    else {
-        Write-Host "skipped: folder existed ($appData), so a stash folder that cannot be created and the 5,000-picture stash are not tried"
+    finally {
+        Remove-Item -Path Env:\IMAGESTASH_FIVE_THOUSAND_STASH
     }
+    Check (Test-Path (Join-Path $large 'stash.db')) "the 5,000-picture check left its stash at $large"
+    $settings = Get-Content -Raw -Path $settingsFile | ConvertFrom-Json
+    $settings.stashFolder = $large
+    $settings | ConvertTo-Json -Depth 5 | Set-Content -Path $settingsFile -Encoding UTF8
+    $big = Start-Process -FilePath $exe -ArgumentList ([StashWindows]::SignInArgument) -PassThru
+    # The stash opens at start, before a summon reads it (State: Every change); 5,000 rows take a moment.
+    Start-Sleep -Seconds 3
+    Check ((-not $big.HasExited) -and ([StashWindows]::Showing($big.Id) -eq '')) 'over 5,000 pictures, with settings from an earlier run, a start as Windows makes it at sign-in shows no window (G3)'
+    $running = $big
+    $pasteStore = Join-Path $large 'stash.db'
 
-    # G1, G8, G10, G16, G33 and N3 on the running copy: over the check's own 5,000 pictures, or over the user's stash
-    # without the phases that record a use. Its lines are printed as it goes; its exit counts what failed.
+    # G1, G8, G10, G16, G33 and N3 on the running copy over the check's own 5,000 pictures.
+    # Its lines are printed as it goes; its exit counts what failed.
     & (Join-Path $PSScriptRoot 'check-published-paste.ps1') -Exe $exe -Running $running.Id -Store $pasteStore -Work $work
     Check ($LASTEXITCODE -eq 0) "the paste phases held: $LASTEXITCODE of them failed"
 
-    # G13, G12, F12, G7 on the running copy: a copied picture pasted into the check's own 5,000 pictures with the real
-    # Ctrl+V; over the user's stash it is skipped, since it adds an item there.
+    # G13, G12, F12, G7 on the running copy: a copied picture pasted into the check's own 5,000 pictures with Ctrl+V.
     & (Join-Path $PSScriptRoot 'check-published-paste-in.ps1') -Exe $exe -Store $pasteStore
     Check ($LASTEXITCODE -eq 0) "the paste-in phase held: $LASTEXITCODE of its checks failed"
 
-    # F5, G14, G34, G2, G3 on the running copy: Take a screenshot from the real Ctrl+PrtScn, the tray menu and the
-    # flyout's + menu, each capture cancelled, so it adds nothing and runs over the user's stash too.
+    # F5, G14, G34, G2, G3 on the running copy: Take a screenshot from Ctrl+PrtScn, the tray menu and the + menu.
     & (Join-Path $PSScriptRoot 'check-published-screenshot.ps1') -Exe $exe -Store $pasteStore
     Check ($LASTEXITCODE -eq 0) "the screenshot phase held: $LASTEXITCODE of its checks failed"
 
-    # F5, G13, G14, G15, G16, G34, G2, G3, F4 on the running copy: Record a clip's tray and + menu entries, cancelled;
-    # over the check's own stash, the three captures from their real shortcuts, saved; over the user's it is skipped.
+    # F5, G13, G14, G15, G16, G34, G2, G3, F4 on the running copy: Record a clip's tray and + menu entries, cancelled,
+    # and the three captures from their real shortcuts, saved.
     & (Join-Path $PSScriptRoot 'check-published-capture.ps1') -Exe $exe -Store $pasteStore
     Check ($LASTEXITCODE -eq 0) "the capture phase held: $LASTEXITCODE of its checks failed"
 
     # G16, G20, G21, G22, G26, F3 on the running copy: a screenshot captioned through its card's Edit and a recording
-    # trimmed through its card's Trim, saved and read back; over the user's stash it is skipped, since it adds items there.
+    # trimmed through its card's Trim, saved and read back.
     & (Join-Path $PSScriptRoot 'check-published-editor.ps1') -Exe $exe -Store $pasteStore
     Check ($LASTEXITCODE -eq 0) "the editor phase held: $LASTEXITCODE of its checks failed"
 
     # G27, G2, G19, G29, G35, R9 on the running copy: Open with... on an unedited still and on the editor phase's edited
-    # item, a script writing over the copies; over the user's stash it is skipped, since it replaces items' pictures there.
+    # item, a script writing over the copies.
     & (Join-Path $PSScriptRoot 'check-published-open-with.ps1') -Exe $exe -Store $pasteStore
     Check ($LASTEXITCODE -eq 0) "the Open with... phase held: $LASTEXITCODE of its checks failed"
 
     # G32, G33, G34, F1, F5, F10, G35 on the running copy: the Settings page from the tray, its shortcut fields refusing
-    # and remapping, Start with Windows, Theme and Open folder; over the user's settings it is skipped, since it changes them.
+    # and remapping, Start with Windows, Theme and Open folder.
     & (Join-Path $PSScriptRoot 'check-published-settings.ps1') -Exe $exe -Store $pasteStore
     Check ($LASTEXITCODE -eq 0) "the Settings phase held: $LASTEXITCODE of its checks failed"
 
     # G30, G32, G35, R9, G16, G18, G20, E2 on the running copy: Move... refused three folders, then carrying the stash
-    # three times, past a recording, a Delete's Undo and an edit; over the user's stash it is skipped, since it moves it.
+    # three times, past a recording, a Delete's Undo and an edit.
     & (Join-Path $PSScriptRoot 'check-published-move.ps1') -Exe $exe -Store $pasteStore -Work $work
     Check ($LASTEXITCODE -eq 0) "the Move phase held: $LASTEXITCODE of its checks failed"
 
     # G31, F11, Done when 4, last: the copy stopped, an earlier build fills a stash and saves settings, and the copy
-    # opens them; over the user's stash and settings it is skipped, since it replaces them.
+    # opens them (skipped when -EarlierCommit is not given).
     & (Join-Path $PSScriptRoot 'check-published-earlier-build.ps1') -Exe $exe -Store $pasteStore -Work $work -EarlierCommit $EarlierCommit -EarlierCaption:$EarlierCaption
     Check ($LASTEXITCODE -eq 0) "the earlier-build phase held: $LASTEXITCODE of its checks failed"
 }
@@ -443,18 +382,9 @@ finally {
         Remove-Item -Path $work -Recurse -Force
         Write-Host "  removed the copy and the publish folder ($work)"
     }
-    if ($createdAppData -and (Test-Path $appData)) {
-        Remove-Item -Path $appData -Recurse -Force
+    if (Test-Path -LiteralPath $appData) {
+        Remove-Item -LiteralPath $appData -Recurse -Force
         Write-Host "  removed $appData, which the check created"
-    }
-    elseif (-not $createdAppData) {
-        # Deepest first, so a folder the check created is empty of what the check made before it goes.
-        $made = @(Get-ChildItem -Path $appData -Recurse -Force | Where-Object { $foundInAppData -notcontains $_.FullName } |
-            Sort-Object { $_.FullName.Length } -Descending)
-        foreach ($item in $made) {
-            Remove-Item -LiteralPath $item.FullName -Recurse -Force
-            Write-Host "  removed $($item.FullName), which the check created"
-        }
     }
 }
 
@@ -462,7 +392,7 @@ Write-Host ''
 Write-Host 'A person observes, with a published copy running:'
 Write-Host "  1. the ImageStash icon is in the notification area, among the hidden icons as a new icon is; pointing at it reads ""ImageStash $([char]0xB7) Ctrl+Alt+Space"","
 Write-Host "     and ""ImageStash $([char]0xB7) shortcuts paused"" while Pause shortcuts is checked and no failures are named, the shortcut back when resumed (G33, G34);"
-Write-Host '  2. a right-click on it opens a menu holding Open ImageStash beside Ctrl+Alt+Space, then a separator, Take a screenshot beside Ctrl+PrtScn, Record a clip beside Ctrl+Shift+PrtScn, Stash clipboard image beside the Win, Alt and V keys, a separator, Pause shortcuts, Settings, a separator and Quit ImageStash; Quit ImageStash ends the process and removes the icon at once unless an unsaved edit, a running or saving recording, or a running import is in progress, in which case it brings the stash window forward with a notice naming each and offering "Quit anyway" (G3, G34);'
+Write-Host '  2. a right-click on it opens a menu holding Open ImageStash beside Ctrl+Alt+Space, then a separator, Take a screenshot beside Ctrl+PrtScn, Record a clip beside Ctrl+Shift+PrtScn, Stash clipboard image beside the Win, Alt and V keys, a separator, Pause shortcuts, Settings, a separator and Quit ImageStash; Quit ImageStash ends the process and removes the icon at once unless an unsaved edit, a running or saving recording, an import still adding files, or a Move..., Export stash... or Import stash... that has begun copying is in progress, in which case it brings the stash window forward with a notice naming each and offering "Quit anyway" (G3, G34);'
 Write-Host '  3. on a first run the window opens pinned with "Your stash is empty" and the line about dropping files, then rows, each with its shortcut in key caps:'
 Write-Host '     Paste a copied image Ctrl+V, Take a screenshot Ctrl+PrtScn, Record a clip Ctrl+Shift+PrtScn, Stash the clipboard image Win+Alt+V and Import files'
 Write-Host '     Ctrl+O, a click on a row doing it, as its shortcut does, the search box keeping the focus; under them a line saying ImageStash opens from any'

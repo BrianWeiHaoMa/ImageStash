@@ -3,20 +3,22 @@
 Checks the release's assets and its MSI on the real PC (F1, N8, G31, F6, G3, E3, G28). The two folders
 tools/build-release-assets.ps1 wrote, -Assets and -Upgrade at a higher version, each hold the published folder at its
 version, the zip of that folder under ImageStash/ with the same files, the MSI at that version and SHA256SUMS.txt
-matching both; and the script refuses an -Output that holds a file. Then, from this unelevated shell: the -Assets MSI
-installs quietly for the signed-in user, adding no ALLUSERS, with exactly the published files under
-%LOCALAPPDATA%\Programs\ImageStash, the Start Menu shortcut and the per-user registration, and starts the installed
-copy itself (G3), whose first run shows pinned and writes its settings, its stash and the Run value, the MSI's own log
-naming no operation on either; one picture is stashed through the tray menu's Stash clipboard image; the -Upgrade MSI
-installs over that running copy, ending it, with the upgrade's files in place, a folder the person keeps in the install
-folder untouched, and starts one new copy, which shows its window as a launch by hand does before this script starts or
-clicks anything, %LOCALAPPDATA%\ImageStash byte for byte as it was once that copy settles; quit, the shortcut starts it
-again by hand, showing its window; started as at sign-in, it shows nothing until a tray click, which lists the item; a
-deleted file comes back by msiexec /fa, which starts it again; the older MSI is refused; the uninstall over a running
-copy removes every installed file, the shortcut, the registration and its key, starts nothing, and leaves
-%LOCALAPPDATA%\ImageStash, the Run value, and a stash and a stray file the person kept in the install folder as they
-were (G29); and, installed again with nothing of the person's in the folder, the uninstall removes the folder whole.
-Exits with the number of checks that failed.
+matching both; and the script refuses an -Output that holds a file. Every quiet msiexec /qn call passes /norestart.
+Then, from this unelevated shell: the -Assets MSI installs quietly for the signed-in user, adding no ALLUSERS, with
+exactly the published files under %LOCALAPPDATA%\Programs\ImageStash, the Start Menu shortcut and the per-user
+registration, and starts the installed copy itself (G3), whose first run shows pinned and writes its settings, its
+stash and the Run value, the MSI's own log naming no operation on either; one picture is stashed through the tray
+menu's Stash clipboard image; a second MSI at the same version with a distinct ProductCode (from -SameVersion, or built
+from -Assets' published folder) replaces it with one registration, proving close-and-wait completion before file
+operations in its log; the -Upgrade MSI installs over that running copy, ending it, with the upgrade's files in place,
+a folder the person keeps in the install folder untouched, and starts one new copy, which shows its window as a launch
+by hand does before this script starts or clicks anything, %LOCALAPPDATA%\ImageStash byte for byte as it was once that
+copy settles; quit, the shortcut starts it again by hand, showing its window; started as at sign-in, it shows nothing
+until a tray click, which lists the item; a deleted file comes back by msiexec /fa, which starts it again; the older
+MSI is refused; the uninstall over a running copy removes every installed file, the shortcut, the registration and its
+key, starts nothing, and leaves %LOCALAPPDATA%\ImageStash, the Run value, and a stash and a stray file the person kept
+in the install folder as they were (G29); and, installed again with nothing of the person's in the folder, the
+uninstall removes the folder whole. Exits with the number of checks that failed.
 
 It refuses to start while ImageStash runs, while %LOCALAPPDATA%\ImageStash exists, so a person's stash is never under
 it, and while ImageStash is installed or its install folder, shortcut or key exists, since its cleanup removes only
@@ -30,12 +32,15 @@ powershell.exe -NoProfile -File tools/check-installer.ps1 -Assets $env:TEMP\Imag
 #>
 param(
     [Parameter(Mandatory)] [string] $Assets,
-    [Parameter(Mandatory)] [string] $Upgrade
+    [Parameter(Mandatory)] [string] $Upgrade,
+    [string] $SameVersion = ''
 )
 $ErrorActionPreference = 'Stop'
 $failed = 0
+$root = Split-Path $PSScriptRoot -Parent
 $Assets = (Resolve-Path -LiteralPath $Assets).ProviderPath
 $Upgrade = (Resolve-Path -LiteralPath $Upgrade).ProviderPath
+if ($SameVersion) { $SameVersion = (Resolve-Path -LiteralPath $SameVersion).ProviderPath }
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\ImageStash'
 $installedExe = Join-Path $installDir 'ImageStash.Windows.exe'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'ImageStash.lnk'
@@ -175,6 +180,7 @@ function ProductInfo([string] $code, [string] $property) { Com $installer 'Produ
 # msiexec's exit code, waiting for it alone: Start-Process -Wait also waits for its descendants, and the copy an
 # install starts never exits. Reading Handle first keeps the exit code readable once the process has gone.
 function Msiexec([string] $arguments) {
+    if ($arguments -notmatch '(^|\s)/norestart(\s|$)') { $arguments = "$arguments /norestart" }
     $process = Start-Process -FilePath msiexec.exe -ArgumentList $arguments -PassThru
     $null = $process.Handle
     # An install that waited for the copy it starts would never end: past five minutes the copies are ended, so the
@@ -194,10 +200,11 @@ function LeftToTheCopy([string] $log) {
     ($operations.Count -gt 0) -and ($touching.Count -eq 0)
 }
 
-# The MSI's custom actions apart from its start: the Util extension's close of a running copy and its reboot check. Any
-# other could write outside what the log's operations show, so the check above holds only while these are all.
+# The MSI's custom actions apart from its start: the Util extension's close of a running copy, the bounded exit-wait
+# step, and its reboot check. Any other could write outside what the log's operations show, so the check above holds
+# only while these are all.
 function OnlyKnownCustomActions([string] $msi) {
-    $unknown = @(MsiRows $msi 'SELECT Action FROM CustomAction' | ForEach-Object { $_[0] } | Where-Object { $_ -notmatch '^(StartImageStash|Wix4CloseApplications_\w+|Wix4CloseApplicationsDeferred_\w+|Wix4CheckRebootRequired_\w+)$' })
+    $unknown = @(MsiRows $msi 'SELECT Action FROM CustomAction' | ForEach-Object { $_[0] } | Where-Object { $_ -notmatch '^(StartImageStash|SetWaitImageStashClosed|WaitImageStashClosed|Wix4CloseApplications_\w+|Wix4CloseApplicationsDeferred_\w+|Wix4CheckRebootRequired_\w+)$' })
     if ($unknown.Count -eq 0) { '' } else { $unknown -join ', ' }
 }
 
@@ -206,13 +213,19 @@ function StartSkipped([string] $log) {
     [bool] (Select-String -LiteralPath $log -SimpleMatch 'Skipping action: StartImageStash (condition is false)' -Quiet)
 }
 
-# Windows Installer's own log: the MSI's step that ends a running copy (G3 with E3: an admitted kill) runs before its
-# first file operation, so it is there should Restart Manager not have ended the copy already at InstallValidate.
+# Windows Installer's own log: the MSI's step that ends a running copy (G3 with E3: an admitted kill) and waits for its
+# process handles to finish exiting both complete before the first file operation, so they are there should Restart
+# Manager not have ended the copy already at InstallValidate.
 function CloseStepBeforeFiles([string] $log) {
     $lines = Get-Content -LiteralPath $log
     $ended = @($lines | Select-String -SimpleMatch 'ActionStart(Name=Wix4CloseApplicationsDeferred' | Select-Object -First 1)
+    $waitStart = @($lines | Select-String -SimpleMatch 'ActionStart(Name=WaitImageStashClosed' | Select-Object -First 1)
+    $waitDone = @($lines | Select-String -Pattern '^WixQuietExec:\s+WaitImageStashClosed: exited \(\d+ ms\)$' | Select-Object -First 1)
     $files = @($lines | Select-String -Pattern 'Executing op: File(Remove|Copy)\(' | Select-Object -First 1)
-    ($ended.Count -eq 1) -and (($files.Count -eq 0) -or ($ended[0].LineNumber -lt $files[0].LineNumber))
+    ($ended.Count -eq 1) -and
+        ($waitStart.Count -eq 1) -and ($ended[0].LineNumber -lt $waitStart[0].LineNumber) -and
+        ($waitDone.Count -eq 1) -and ($waitStart[0].LineNumber -lt $waitDone[0].LineNumber) -and
+        ($files.Count -eq 1) -and ($waitDone[0].LineNumber -lt $files[0].LineNumber)
 }
 
 function AnyCopies { @(Get-Process -Name ImageStash.Windows -ErrorAction SilentlyContinue) }
@@ -306,7 +319,10 @@ function ReadAssets([string] $folder) {
 
 $upgradeCode = MsiProperty (MsiIn $Assets) 'UpgradeCode'
 # The products this check may install, and so the only ones its cleanup uninstalls.
-$ours = @((MsiProperty (MsiIn $Assets) 'ProductCode'), (MsiProperty (MsiIn $Upgrade) 'ProductCode'))
+$ours = New-Object System.Collections.Generic.List[string]
+$ours.Add((MsiProperty (MsiIn $Assets) 'ProductCode'))
+$ours.Add((MsiProperty (MsiIn $Upgrade) 'ProductCode'))
+if ($SameVersion) { $ours.Add((MsiProperty (MsiIn $SameVersion) 'ProductCode')) }
 $refused = @()
 if ((AnyCopies).Count -gt 0) { $refused += 'ImageStash is running; quit it from its tray menu' }
 if (Test-Path -LiteralPath $appData) { $refused += "$appData exists, and the check runs ImageStash over that folder" }
@@ -327,6 +343,13 @@ try {
     $to = ReadAssets $Upgrade
     Check ($to.Version -gt $from.Version) "-Upgrade's version $($to.Version) is above -Assets' $($from.Version)"
     Check ($to.UpgradeCode -eq $upgradeCode) "both MSIs share the UpgradeCode $upgradeCode, so the newer replaces the older"
+    if ($SameVersion) {
+        $sameMsiPre = MsiIn $SameVersion
+        $sameVerPre = MsiProperty $sameMsiPre 'ProductVersion'
+        $sameCodePre = MsiProperty $sameMsiPre 'ProductCode'
+        $sameUpgradePre = MsiProperty $sameMsiPre 'UpgradeCode'
+        Check (($sameVerPre -eq "$($from.Version)") -and ($sameUpgradePre -eq $upgradeCode) -and ($sameCodePre -ne (MsiProperty $from.Msi 'ProductCode'))) "-SameVersion MSI matches version $($from.Version) and UpgradeCode $upgradeCode with a distinct ProductCode: $sameVerPre / $sameUpgradePre / $sameCodePre"
+    }
     if ($failed -gt 0) { throw 'the assets did not hold, so nothing is installed' }
 
     # The agreement's refusal: an -Output holding a file is refused by name, and nothing is written into it.
@@ -343,8 +366,8 @@ try {
 
     # F1, N8, F10: the quiet install from this unelevated shell, for the signed-in user only.
     $log = Join-Path $work 'install.log'
-    $exit = Msiexec "/i `"$($from.Msi)`" /qn /l*v `"$log`""
-    Check ($exit -eq 0) "msiexec /i $(Split-Path $from.Msi -Leaf) /qn exited 0 from an unelevated shell (F1): $exit"
+    $exit = Msiexec "/i `"$($from.Msi)`" /qn /norestart /l*v `"$log`""
+    Check ($exit -eq 0) "msiexec /i $(Split-Path $from.Msi -Leaf) /qn /norestart exited 0 from an unelevated shell (F1): $exit"
     Check (-not (Select-String -LiteralPath $log -Pattern 'PROPERTY CHANGE: Adding ALLUSERS property' -Quiet)) 'its log never adds ALLUSERS: a per-user install, no elevation (F1)'
     Check ((Tree $installDir) -eq $from.Files) "$installDir holds exactly the published folder's files, each by SHA-256 (F1, Foundations)"
     $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
@@ -354,7 +377,7 @@ try {
     Check ($registration -eq "ImageStash $($from.Version) by Brian Wei Hao Ma, assignment 0") "Windows Installer registers it once, for this user alone (assignment 0), as Apps lists it (F1, F10): $registration"
     Check (LeftToTheCopy $log) "its log names no operation on $appData or the Run value: the install leaves both to the copy it starts (F6, F1)"
     $unknown = OnlyKnownCustomActions $from.Msi
-    Check ($unknown -eq '') "its only custom actions are its start, the close of a running copy and the reboot check, none writing elsewhere (F6, F1): $unknown"
+    Check ($unknown -eq '') "its only custom actions are its start, the close-and-wait of a running copy and the reboot check, none writing elsewhere (F6, F1): $unknown"
 
     # G3, G2, F1, G32: the install itself starts the installed copy, a first run, pinned, which makes the settings, the
     # stash and the Run value; this script starts nothing.
@@ -395,14 +418,48 @@ try {
     Set-Content -LiteralPath (Join-Path $personal 'originals\picture.png') -Value 'an original'
     $personalTree = Tree $personal
 
+    # F1, N8, G31, G3, E3: a second MSI at the same version with a distinct ProductCode replaces the first instead of
+    # registering a duplicate entry in Installed Apps, and completes close-and-wait before file operations.
+    if ($SameVersion) {
+        $sameMsi = MsiIn $SameVersion
+    }
+    else {
+        $sameBuild = Join-Path $work 'same-version'
+        & dotnet build (Join-Path $root 'installer\ImageStash.Installer.wixproj') -c Release --no-incremental -nologo "-p:PublishDir=$($from.Published)" "-p:Version=$($from.Version)" -o $sameBuild | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "building the same-version MSI failed with exit code $LASTEXITCODE" }
+        $sameMsi = Join-Path $sameBuild 'ImageStash.msi'
+    }
+    $fromCode = MsiProperty $from.Msi 'ProductCode'
+    $sameCode = MsiProperty $sameMsi 'ProductCode'
+    $sameVer = MsiProperty $sameMsi 'ProductVersion'
+    $sameUpgrade = MsiProperty $sameMsi 'UpgradeCode'
+    Check (($sameVer -eq "$($from.Version)") -and ($sameUpgrade -eq $upgradeCode) -and ($sameCode -ne $fromCode)) "the same-version MSI is version $($from.Version) with UpgradeCode $upgradeCode and a distinct ProductCode ($sameCode vs $fromCode)"
+    if ($sameUpgrade -ne $upgradeCode) { throw "refusing to install same-version MSI with mismatched UpgradeCode $sameUpgrade" }
+    if (-not $ours.Contains($sameCode)) { $ours.Add($sameCode) }
+    $earlier = $copy
+    $sameStarted = Get-Date
+    $log = Join-Path $work 'same-version-upgrade.log'
+    $exit = Msiexec "/i `"$sameMsi`" /qn /norestart /l*v `"$log`""
+    Check ($exit -eq 0) "msiexec /i same-version MSI ($sameVer) /qn /norestart over the running copy exited 0, not 3010 or 1603 (F1, N8, G31): $exit"
+    Check (CloseStepBeforeFiles $log) 'its log completes close-and-wait before its first file operation (G3, E3)'
+    Check (LeftToTheCopy $log) "its log names no operation on $appData or the Run value (G31, F6, F1)"
+    $codes = @(Registered)
+    Check (($codes.Count -eq 1) -and ($codes[0] -eq $sameCode)) "same-version upgrade leaves one registration, at the new ProductCode ($sameCode), not two (F1, N8): $($codes -join ', ')"
+    $copy = OneCopy
+    Check (($null -ne $copy) -and ($copy.Id -ne $earlier.Id) -and ($copy.StartTime -gt $sameStarted) -and ((AnyCopies).Count -eq 1)) "the same-version upgrade ended the running copy and started one new copy of $installedExe (G3): $(@(AnyCopies | ForEach-Object { $_.Id }) -join ', ')"
+    if ($null -eq $copy) { throw 'nothing further can be checked without the installed copy running' }
+    Check (WaitFor { [StashWindows]::Showing($copy.Id) -eq 'flyout' } 10000) "that copy shows the stash window above the tray as a launch by hand does (G3): '$([StashWindows]::Showing($copy.Id))'"
+    Check ((Tree $personal) -eq $personalTree) "a folder the person keeps in $installDir survives the same-version upgrade, byte for byte (G31, E2)"
+    Check ((SettledAppData) -eq $beforeUpgrade) "every file under $appData is byte-identical after the same-version upgrade (G31, F6, G28)"
+
     # G31, F6, G3, E3: the newer MSI over the running copy ends it, keeps the stash and settings byte for byte, and
     # starts the new copy, which shows its window as a launch by hand does now the first run is over.
     $earlier = $copy
     $upgradeStarted = Get-Date
     $log = Join-Path $work 'upgrade.log'
-    $exit = Msiexec "/i `"$($to.Msi)`" /qn /l*v `"$log`""
-    Check ($exit -eq 0) "msiexec /i $(Split-Path $to.Msi -Leaf) /qn over the running copy exited 0, not 3010 or 1603 (G31): $exit"
-    Check (CloseStepBeforeFiles $log) 'its log runs the step that ends a running copy before its first file operation (G3, E3)'
+    $exit = Msiexec "/i `"$($to.Msi)`" /qn /norestart /l*v `"$log`""
+    Check ($exit -eq 0) "msiexec /i $(Split-Path $to.Msi -Leaf) /qn /norestart over the running copy exited 0, not 3010 or 1603 (G31): $exit"
+    Check (CloseStepBeforeFiles $log) 'its log completes close-and-wait before its first file operation (G3, E3)'
     Check (LeftToTheCopy $log) "its log names no operation on $appData or the Run value (G31, F6, F1)"
     $copy = OneCopy
     Check (($null -ne $copy) -and ($copy.Id -ne $earlier.Id) -and ($copy.StartTime -gt $upgradeStarted) -and ((AnyCopies).Count -eq 1)) "the upgrade ended the running copy and started one new copy of $installedExe, the only ImageStash.Windows process (G3): $(@(AnyCopies | ForEach-Object { $_.Id }) -join ', ')"
@@ -446,15 +503,15 @@ try {
     StopCopies
     $dll = Join-Path $installDir 'ImageStash.dll'
     Remove-Item -LiteralPath $dll
-    $exit = Msiexec "/fa `"$($to.Msi)`" /qn /l*v `"$(Join-Path $work 'repair.log')`""
-    Check (($exit -eq 0) -and (Test-Path -LiteralPath $dll) -and ((HashOf $dll) -eq (HashOf (Join-Path $to.Published 'ImageStash.dll')))) "with ImageStash.dll deleted, msiexec /fa exited 0 and put it back with its SHA-256 (N8): $exit"
+    $exit = Msiexec "/fa `"$($to.Msi)`" /qn /norestart /l*v `"$(Join-Path $work 'repair.log')`""
+    Check (($exit -eq 0) -and (Test-Path -LiteralPath $dll) -and ((HashOf $dll) -eq (HashOf (Join-Path $to.Published 'ImageStash.dll')))) "with ImageStash.dll deleted, msiexec /fa /qn /norestart exited 0 and put it back with its SHA-256 (N8): $exit"
     $copy = OneCopy
     Check ($null -ne $copy) "the repair started one copy of $installedExe again (G3)"
     Check (($null -ne $copy) -and (WaitFor { [StashWindows]::Showing($copy.Id) -eq 'flyout' } 10000)) "before this script clicks anything, that copy shows the stash window above the tray, a launch by hand (G3)"
 
     # The agreement's downgrade refusal: the older MSI over the newer is refused by name and changes nothing.
     $log = Join-Path $work 'downgrade.log'
-    $exit = Msiexec "/i `"$($from.Msi)`" /qn /l*v `"$log`""
+    $exit = Msiexec "/i `"$($from.Msi)`" /qn /norestart /l*v `"$log`""
     Check ($exit -ne 0) "msiexec /i $(Split-Path $from.Msi -Leaf) over $($to.Version) exited nonzero: $exit"
     Check (Select-String -LiteralPath $log -SimpleMatch 'A newer version of ImageStash is already installed.' -Quiet) 'its log names the refusal: A newer version of ImageStash is already installed. (F10)'
     Check ((Tree $installDir) -eq $to.Files) "$installDir is unchanged, file for file"
@@ -475,9 +532,9 @@ try {
     $beforeUninstall = SettledAppData
     $runBeforeUninstall = StoredRunValue
     $log = Join-Path $work 'uninstall.log'
-    $exit = Msiexec "/x `"$($to.Msi)`" /qn /l*v `"$log`""
-    Check ($exit -eq 0) "msiexec /x $(Split-Path $to.Msi -Leaf) /qn over the running copy exited 0, not 3010 (F1, N8): $exit"
-    Check (CloseStepBeforeFiles $log) 'its log runs the step that ends a running copy before its first file operation (G3, E3)'
+    $exit = Msiexec "/x `"$($to.Msi)`" /qn /norestart /l*v `"$log`""
+    Check ($exit -eq 0) "msiexec /x $(Split-Path $to.Msi -Leaf) /qn /norestart over the running copy exited 0, not 3010 (F1, N8): $exit"
+    Check (CloseStepBeforeFiles $log) 'its log completes close-and-wait before its first file operation (G3, E3)'
     Check (-not (WaitFor { (AnyCopies).Count -gt 0 } 5000)) 'no ImageStash.Windows process remains, and for five seconds none starts: the uninstall starts nothing (G3)'
     Check (StartSkipped $log) 'its log skips the start step, its condition false (G3)'
     $left = Tree $installDir
@@ -496,13 +553,13 @@ try {
 
     # F1, N8: with nothing of the person's in it, the uninstall removes the install folder whole.
     if (Test-Path -LiteralPath $installDir) { Remove-Item -LiteralPath $installDir -Recurse -Force }
-    $exit = Msiexec "/i `"$($to.Msi)`" /qn /l*v `"$(Join-Path $work 'reinstall.log')`""
+    $exit = Msiexec "/i `"$($to.Msi)`" /qn /norestart /l*v `"$(Join-Path $work 'reinstall.log')`""
     Check (($exit -eq 0) -and ((Tree $installDir) -eq $to.Files)) "with the person's things taken out, msiexec /i $(Split-Path $to.Msi -Leaf) installed the published files again: $exit"
     Check ($null -ne (OneCopy)) "that install started one copy of $installedExe (G3)"
     $null = SettledAppData
     $log = Join-Path $work 'uninstall-empty.log'
-    $exit = Msiexec "/x `"$($to.Msi)`" /qn /l*v `"$log`""
-    Check ($exit -eq 0) "msiexec /x $(Split-Path $to.Msi -Leaf) /qn exited 0: $exit"
+    $exit = Msiexec "/x `"$($to.Msi)`" /qn /norestart /l*v `"$log`""
+    Check ($exit -eq 0) "msiexec /x $(Split-Path $to.Msi -Leaf) /qn /norestart exited 0: $exit"
     Check ((StartSkipped $log) -and (-not (WaitFor { (AnyCopies).Count -gt 0 } 5000))) 'its log skips the start step, and for five seconds no ImageStash.Windows process runs (G3)'
     Check (-not (Test-Path -LiteralPath $installDir)) "$installDir, holding nothing but what the MSI installed, is gone whole (F1, N8)"
     Check ((-not (Test-Path -LiteralPath $shortcut)) -and ((Registered).Count -eq 0) -and (-not (Test-Path -LiteralPath $appKey))) "the shortcut, the registration and $appKey are gone"
@@ -516,7 +573,7 @@ finally {
     Write-Host 'cleanup:'
     StopCopies
     foreach ($code in @(Registered | Where-Object { $ours -contains $_ })) {
-        $exit = Msiexec "/x $code /qn"
+        $exit = Msiexec "/x $code /qn /norestart"
         Write-Host "  uninstalled $code, which the check installed: exit $exit"
     }
     foreach ($path in $installDir, $shortcut, $appKey) {

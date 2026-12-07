@@ -7,7 +7,12 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <!-- The UpgradeCode is written once and never changed: every version shares it, so a newer one replaces an older one. -->
   <Package Name="ImageStash" Manufacturer="Brian Wei Hao Ma" Version="$(Version)" UpgradeCode="63258392-F785-442F-8EF1-A2B363CDFBAC" Scope="perUser">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of ImageStash is already installed." />
+    <!--
+      Schedule="afterInstallInitialize" keeps RemoveExistingProducts inside the rollback transaction so a failed
+      upgrade restores the earlier version instead of leaving zero installs (F1, E3, G31). AllowSameVersionUpgrades
+      ensures two builds of the same Version (distinct ProductCodes) replace rather than duplicate in Installed Apps.
+    -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of ImageStash is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="ImageStash.ico" SourceFile="..\src\ImageStash.Windows\ImageStash.ico" />
@@ -23,7 +28,19 @@
       Windows Installer's Restart Manager usually ends the copy first, at InstallValidate. Where it does not, this close
       is what frees the files, so it must come before any of them is removed or replaced; the extension schedules it just
       before InstallFiles, which in an uninstall comes after RemoveFiles, so its step is moved to open the script.
+      Because Wix4CloseApplicationsDeferred calls TerminateProcess without waiting for kernel handle teardown to finish,
+      WaitImageStashClosed runs immediately after it and before RemoveExistingProducts, RemoveFiles, and InstallFiles,
+      waiting (bounded to 5 s) for any ImageStash.Windows process handles in this Windows session (E1) to finish exiting
+      without touching %LOCALAPPDATA%\ImageStash or the Run key. Keeping the script in Property.Value avoids CustomAction
+      Target's 255-char ICE03 limit and passes brackets/braces verbatim through single-pass MSI property expansion.
     -->
+    <Property Id="WaitImageStashClosedArgs"
+              Value="-NoLogo -NoProfile -NonInteractive -OutputFormat Text -Command &quot;$sid=(Get-Process -Id $PID).SessionId;$sw=New-Object Diagnostics.Stopwatch;$sw.Start();$gone=$false;while($sw.ElapsedMilliseconds -lt 5000){$ps=@(Get-Process -Name 'ImageStash.Windows' -ErrorAction SilentlyContinue|Where-Object{$_.SessionId -eq $sid});if($ps.Count -eq 0){$gone=$true;break};foreach($p in $ps){$l=(5000-$sw.ElapsedMilliseconds) -as 'int';if($l -le 0){break};try{if(-not $p.WaitForExit($l)){break}}catch{Start-Sleep -Milliseconds 50}finally{$p.Dispose()}}};if(-not $gone){$gone=@(Get-Process -Name 'ImageStash.Windows' -ErrorAction SilentlyContinue|Where-Object{$_.SessionId -eq $sid}).Count -eq 0};if($gone){Write-Output ('WaitImageStashClosed: exited ('+$sw.ElapsedMilliseconds+' ms)');exit 0}else{Write-Output ('WaitImageStashClosed: timed out ('+$sw.ElapsedMilliseconds+' ms)');exit 1}&quot;" />
+    <SetProperty Id="WaitImageStashClosed"
+                 Value="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; [WaitImageStashClosedArgs]"
+                 Before="WaitImageStashClosed"
+                 Sequence="execute" />
+    <CustomAction Id="WaitImageStashClosed" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Return="check" Impersonate="yes" />
     <!--
       Once the folder is on the PC or repaired, ImageStash is started again as a launch by hand, with no argument (G3):
       the step above ended any running copy, so without this the shortcuts stay dead until the next sign-in. Immediate,
@@ -34,7 +51,8 @@
     -->
     <CustomAction Id="StartImageStash" Directory="INSTALLFOLDER" ExeCommand="&quot;[INSTALLFOLDER]ImageStash.Windows.exe&quot;" Execute="immediate" Return="asyncNoWait" />
     <InstallExecuteSequence>
-      <Custom Action="override Wix4CloseApplications_$(sys.BUILDARCHSHORT)" After="InstallInitialize" />
+      <Custom Action="override Wix4CloseApplications_$(sys.BUILDARCHSHORT)" Before="SetWaitImageStashClosed" />
+      <Custom Action="WaitImageStashClosed" Before="RemoveExistingProducts" />
       <Custom Action="StartImageStash" After="InstallFinalize" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
     </InstallExecuteSequence>
 
