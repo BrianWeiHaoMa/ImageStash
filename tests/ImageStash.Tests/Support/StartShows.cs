@@ -13,13 +13,20 @@ public sealed class StartShows
     public const string Tray = "tray";
     public const string Pinned = "pinned";
 
-    private StartShows(Listing listing) => Listing = listing;
+    private StartShows(Listing listing, RecordingTray traySeam)
+    {
+        Listing = listing;
+        TraySeam = traySeam;
+    }
 
     /// <summary>Each show the start asked: <see cref="Tray"/>, the tray's summon, or <see cref="Pinned"/>, the first run's.</summary>
     public List<(string Show, StashState State)> Asked { get; } = [];
 
     /// <summary>The window's listing, which the start hands the stash or the reason it did not open.</summary>
     public Listing Listing { get; }
+
+    /// <summary>The tray seam, holding the tooltip that names any startup failure.</summary>
+    public RecordingTray TraySeam { get; }
 
     /// <summary>The shows asked, without the states.</summary>
     public string[] Shows => Asked.Select(asked => asked.Show).ToArray();
@@ -31,9 +38,10 @@ public sealed class StartShows
     /// </summary>
     public static async Task<StartShows> Run(IReadOnlyList<string> args, SettingsLoad settings, SettingsKeeper keeper, TestStash stash, Func<string, Task<StoreOpening>>? openStore = null)
     {
-        var trayMenu = new TrayMenu(new RecordingTray(toolTipLength: 1000), () => { }, () => { }, () => { }, () => { }, () => { }, () => { });
+        var recordingTray = new RecordingTray(toolTipLength: 1000);
+        var trayMenu = new TrayMenu(recordingTray, () => { }, () => { }, () => { }, () => { }, () => { }, () => { });
         trayMenu.Show(new GlobalShortcuts(StartedShortcuts.SettingsInMemory(), GlobalShortcuts.Bindings(() => { }, () => { }, () => { }, () => { }), new RecordingShortcuts(), trayMenu.NameUnavailableShortcut, action => action()));
-        var shows = new StartShows(new Listing(_ => { }));
+        var shows = new StartShows(new Listing(_ => { }), recordingTray);
         var start = new StartOpening(trayMenu, shows.Listing, new TestLocations(stash.Folder.Root, stash.Outside("settings")), stash.RecycleBin, stash.Retry,
             openStore ?? stash.OpenAt, _ => Outcome.Done,
             summonFromTray: () => shows.Asked.Add((Tray, shows.Listing.State)),

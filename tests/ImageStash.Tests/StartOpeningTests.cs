@@ -110,6 +110,64 @@ public sealed class StartOpeningTests
         }
     }
 
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("   ")]
+    [DataRow("C:\\bad\0path")]
+    public async Task AnExplicitBlankOrInvalidSavedStashFolderFailsWithoutOpeningTheDefaultStash(string badFolder)
+    {
+        using var stash = new TestStash();
+        var settingsFolder = stash.Outside("settings");
+        Directory.CreateDirectory(settingsFolder);
+        var json = System.Text.Json.JsonSerializer.Serialize(new { version = 1, stashFolder = badFolder });
+        File.WriteAllText(Path.Combine(settingsFolder, Settings.FileName), json);
+        var load = Settings.Load(settingsFolder, stash.Retry);
+        Assert.IsTrue(load.AsSaved);
+        var openStoreCalled = false;
+
+        var shows = await StartShows.Run(ByHand, load, MovingStash.Keeper(stash, []), stash, _ =>
+        {
+            openStoreCalled = true;
+            return stash.OpenAt(stash.Folder.Root);
+        });
+
+        Assert.IsFalse(openStoreCalled, "an explicit bad stashFolder must never silently fall back to the default stash (G28)");
+        Assert.AreEqual(StashState.Failed, shows.Listing.State);
+        Assert.AreEqual("Open the stash", shows.Listing.OpenFailure?.Action);
+        StringAssert.Contains(shows.TraySeam.ToolTip, "Couldn't open the stash");
+    }
+
+    [TestMethod]
+    public async Task AnUnexpectedExceptionDuringStartupTransitionsToFailedAndNamesOpenTheStash()
+    {
+        using var stash = new TestStash();
+        var keeper = MovingStash.Keeper(stash, []);
+        var load = Settings.Load(stash.Outside("settings"), stash.Retry);
+
+        var shows = await StartShows.Run(ByHand, load, keeper, stash, _ => throw new InvalidOperationException("boom"));
+
+        Assert.AreEqual(StashState.Failed, shows.Listing.State);
+        Assert.AreEqual("Open the stash", shows.Listing.OpenFailure?.Action);
+        StringAssert.Contains(shows.Listing.OpenFailure!.Sentence, "boom");
+        StringAssert.Contains(shows.TraySeam.ToolTip, "Couldn't open the stash");
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("   ")]
+    [DataRow("C:\\bad\0path")]
+    public async Task FinishAtStartGuardsAgainstInvalidStashFolderPathsWithoutThrowing(string badFolder)
+    {
+        using var stash = new TestStash();
+        var keeper = MovingStash.Keeper(stash, []);
+
+        var moveFailures = await StashMove.FinishAtStart(keeper, badFolder, stash.Retry);
+        var importFailures = await StashImport.FinishAtStart(keeper, stash.RecycleBin, badFolder, stash.Retry);
+
+        Assert.HasCount(1, moveFailures);
+        Assert.HasCount(1, importFailures);
+    }
+
     /// <summary>A start after an earlier one, set up to end as <see cref="Ending"/> says.</summary>
     private sealed class LaterStart : IDisposable
     {

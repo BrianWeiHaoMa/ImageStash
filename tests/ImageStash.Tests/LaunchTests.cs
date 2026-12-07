@@ -71,4 +71,22 @@ public sealed class LaunchTests
         Assert.IsTrue(Launch.HoldInstance(instance, atSignIn ? [Registered()] : []));
         CollectionAssert.AreEqual(new[] { "hold" }, instance.Calls);
     }
+
+    [TestMethod]
+    public void WhileAnExitingInstanceAnswersNothingALaunchByHandTakesOverAndStarts()
+    {
+        var instance = new RecordingOneInstance { Free = false, Answered = false };
+
+        Assert.IsTrue(Launch.HoldInstance(instance, []));
+        CollectionAssert.AreEqual(new[] { "hold", "signal" }, instance.Calls, "an exiting instance lets go unanswered and the launch starts in its place (G3)");
+    }
+
+    [TestMethod]
+    public void WhileAnExitingInstanceHoldsTheMutexTheStartAtSignInStillExitsWithoutSignalling()
+    {
+        var instance = new RecordingOneInstance { Free = false, Answered = false };
+
+        Assert.IsFalse(Launch.HoldInstance(instance, [Registered()]));
+        CollectionAssert.AreEqual(new[] { "hold" }, instance.Calls);
+    }
 }

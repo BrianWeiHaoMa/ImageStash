@@ -150,12 +150,44 @@ public static class StashMove
     /// progress deleted, a pending removal finished, each field cleared once its folder is dealt with or found not to be a
     /// stash. A folder still refused keeps its field for the next start; every failure is answered for the tray.
     /// </summary>
+    /// <summary>The one definition of validating and resolving a stash folder path before start recovery or opening.</summary>
+    internal static bool TryFullStashPath(string? path, out string full, out string? error)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
+        {
+            full = string.Empty;
+            error = null;
+            return false;
+        }
+
+        try
+        {
+            full = Full(path);
+            error = null;
+            return true;
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            full = string.Empty;
+            error = e.Message;
+            return false;
+        }
+    }
+
     public static Task<IReadOnlyList<Failure>> FinishAtStart(SettingsKeeper keeper, string stashFolder, TimeSpan heldFileRetry) =>
-        Task.Run<IReadOnlyList<Failure>>(() => FinishLeftOver(
-            keeper,
-            Full(stashFolder),
-            (action, path, step) => HeldFileRetry.Run(action, path, heldFileRetry, step),
-            written => written.GetAwaiter().GetResult()));
+        Task.Run<IReadOnlyList<Failure>>(() =>
+        {
+            if (!TryFullStashPath(stashFolder, out var stash, out _))
+            {
+                return [new Failure(FinishAction, stashFolder, MoveReasons.NotAFolder)];
+            }
+
+            return FinishLeftOver(
+                keeper,
+                stash,
+                (action, path, step) => HeldFileRetry.Run(action, path, heldFileRetry, step),
+                written => written.GetAwaiter().GetResult());
+        });
 
     // What the settings say an earlier Move left, finished against the stash at stash; the failures named, empty when
     // nothing was left or all of it is finished. An import finishes it first too, since the folders it makes beside the

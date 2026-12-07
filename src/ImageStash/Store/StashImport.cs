@@ -70,7 +70,11 @@ public static class StashImport
     public static Task<IReadOnlyList<Failure>> FinishAtStart(SettingsKeeper keeper, IRecycleBin recycleBin, string stashFolder, TimeSpan heldFileRetry) =>
         Task.Run<IReadOnlyList<Failure>>(() =>
         {
-            var stash = Full(stashFolder);
+            if (!StashMove.TryFullStashPath(stashFolder, out var stash, out _))
+            {
+                return [new Failure(FinishAction, stashFolder, MoveReasons.NotAFolder)];
+            }
+
             var steps = new StashImportFolders.Steps(
                 (action, folder, step) => StashImportFolders.RetryFolderStep(action, folder, heldFileRetry, step),
                 folder => recycleBin.Recycle([folder], heldFileRetry)[0],

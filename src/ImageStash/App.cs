@@ -24,7 +24,8 @@ public sealed class App : Application
 {
     private readonly PlatformSeams seams;
     private readonly IReadOnlyList<string> args;
-    private StashStore? store;
+    private readonly StoreLifetime storeLifetime = new();
+    private readonly ShowRequestGate showRequests = new();
     private StashWindow? window;
     private Listing? listing;
     private StashClipboardImage? stashClipboardImage;
@@ -123,6 +124,7 @@ public sealed class App : Application
         this.keeper = keeper;
         desktop.Exit += (_, _) =>
         {
+            showRequests.Close(seams.OneInstance);
             if (quitGuard is not { Quitting: true })
             {
                 keeper.Flush().Wait();
@@ -163,8 +165,9 @@ public sealed class App : Application
         var captured = new CaptureNotification(stacks, listing, handoff, seams.QuietWindows, HeldFileRetry.Duration, editing.CloseRemovedItem, editing.TrackItemChange, seams.Target);
         stashClipboardImage = new StashClipboardImage(listing, notifications, captured, seams.ClipboardAndDrops, LocalClock.Instance, HeldClipboard.Retry, HeldFileRetry.Duration);
         var openWith = new OpenWith(listing, notifications, editing, seams.DialogsAndExplorer, LocalClock.Instance, action => Dispatcher.UIThread.Post(action));
+        storeLifetime.DisposeBeforeStore(openWith);
         var moving = this.moving = new Moving(listing, notices, keeper, seams.DialogsAndExplorer, handoff, OpenStore, NextTurn);
-        moving.Moved += opened => store = opened;
+        moving.Moved += storeLifetime.Keep;
         transferring = new Transferring(listing, notices, keeper, seams.DialogsAndExplorer, seams.RecycleBin, handoff, openWith, moving, ApplyTravelling,
             LocalClock.Instance, HeldFileRetry.Duration);
         var import = new Import(listing, notices, HeldFileRetry.Duration);
@@ -211,7 +214,11 @@ public sealed class App : Application
             import,
             recordClip,
             ShowWindow,
-            () => desktop.Shutdown(),
+            () =>
+            {
+                showRequests.Close(seams.OneInstance);
+                desktop.Shutdown();
+            },
             () => window?.KeepForward(),
             keeper,
             failure => SettingsWriteFailed(failure, notices, settingsWindow is { HasClosed: false } open ? open.Page : null),
@@ -288,9 +295,13 @@ public sealed class App : Application
     {
         var start = new StartOpening(trayMenu, listing, seams.Locations, seams.RecycleBin, HeldFileRetry.Duration, OpenStore, ApplyTravelling,
             () => Dispatcher.UIThread.Post(ShowWindow), () => window!.SummonPinned());
-        _ = start.Run(args, settings, keeper, opened => store = opened);
-        // The store the field holds at exit: the start's, or the one a Move opened since.
-        desktop.Exit += (_, _) => store?.Dispose();
+        _ = start.Run(args, settings, keeper, storeLifetime.Keep);
+        // Stop OpenWith watchers before draining any store, and dispose late-arriving async opens off the UI thread.
+        desktop.Exit += (_, _) =>
+        {
+            showRequests.Close(seams.OneInstance);
+            storeLifetime.Shutdown();
+        };
     }
 
     /// <summary>
@@ -299,7 +310,7 @@ public sealed class App : Application
     /// the folder it switched to the same way.
     /// </summary>
     private Task<StoreOpening> OpenStore(string folder) =>
-        StashStore.Open(folder, seams.RecycleBin, HeldFileRetry.Duration, LocalClock.Instance, FinishedPicture.Render, OpenWithRoot.Under(seams.Locations.SettingsFolder), MediaDecoder.ReadPicture);
+        storeLifetime.Open(() => StashStore.Open(folder, seams.RecycleBin, HeldFileRetry.Duration, LocalClock.Instance, FinishedPicture.Render, OpenWithRoot.Under(seams.Locations.SettingsFolder), MediaDecoder.ReadPicture));
 
     /// <summary>
     /// The four global shortcuts, read from the settings (F5), which Settings remaps: the open shortcut, whose press
@@ -325,7 +336,7 @@ public sealed class App : Application
     }
 
     private void ListenForShowRequests() =>
-        seams.OneInstance.ListenForShowRequests(() => Dispatcher.UIThread.Post(ShowWindow));
+        showRequests.Listen(seams.OneInstance, action => Dispatcher.UIThread.Post(action), ShowWindow, () => quitGuard?.Quitting == true);
 
     /// <summary>The tray menu's Quit ImageStash: quits at once unless unfinished work must be named first (G3, G34).</summary>
     private void RequestQuit() => quitGuard?.Request();

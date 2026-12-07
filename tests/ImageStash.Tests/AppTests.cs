@@ -242,4 +242,129 @@ public sealed class AppTests
         Assert.AreEqual(Avalonia.Styling.ThemeVariant.Light, App.ThemeVariantOf(Theme.Light));
         Assert.AreEqual(Avalonia.Styling.ThemeVariant.Dark, App.ThemeVariantOf(Theme.Dark));
     }
+
+    [TestMethod]
+    public async Task EarlyShutdownDisposesOpenWithBeforeStoreDrainAndDisposesLateOpenedStoreWithoutUiDispatcher()
+    {
+        using var firstStash = new TestStash();
+        using var secondStash = new TestStash();
+        var order = new List<string>();
+        var lifetime = new StoreLifetime();
+        var openFirst = await lifetime.Open(() => firstStash.OpenAt(firstStash.Folder.Root));
+        Assert.IsNotNull(openFirst.Store);
+        lifetime.Keep(openFirst.Store);
+
+        // Record OpenWith disposal relative to store drain by checking that the store is still open when OpenWith disposes.
+        lifetime.DisposeBeforeStore(new ActionDisposable(() =>
+        {
+            order.Add("openWith");
+            var stillOpen = openFirst.Store.All().GetAwaiter().GetResult();
+            Assert.IsTrue(stillOpen.Succeeded, "OpenWith must dispose before StashStore drains");
+        }));
+
+        // Start a second async open (as StartOpening or Moving.OpenAgain) that completes only after shutdown.
+        var gate = new TaskCompletionSource<StoreOpening>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateOpeningTask = lifetime.Open(() => gate.Task);
+
+        lifetime.Shutdown();
+        order.Add("shutdownDone");
+
+        CollectionAssert.AreEqual(new[] { "openWith", "shutdownDone" }, order);
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => openFirst.Store.All());
+
+        // Complete the in-flight open on a thread-pool thread with no UI SynchronizationContext.
+        var lateOpening = await secondStash.OpenAt(secondStash.Folder.Root);
+        Assert.IsNotNull(lateOpening.Store);
+        await Task.Run(() => gate.SetResult(lateOpening));
+
+        var result = await lateOpeningTask;
+        Assert.IsNull(result.Store, "late-arriving store must not be handed out after shutdown");
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => lateOpening.Store.All());
+    }
+
+    [TestMethod]
+    public async Task EarlyShutdownDuringRealStashStoreOpenDisposesStoreEvenWithDeadUiSynchronizationContext()
+    {
+        using var stash = new TestStash();
+        var lifetime = new StoreLifetime();
+        StashStore? openedStore = null;
+        var deadUi = new DeadSynchronizationContext();
+        var previous = SynchronizationContext.Current;
+        Task<StoreOpening> openTask;
+        try
+        {
+            // Simulate calling App.OpenStore on the Avalonia UI thread whose dispatcher later stops pumping.
+            SynchronizationContext.SetSynchronizationContext(deadUi);
+            openTask = lifetime.Open(async () =>
+            {
+                var opening = await StashStore.Open(stash.Folder.Root, stash.RecycleBin, stash.Retry, new SetClock());
+                openedStore = opening.Store;
+                return opening;
+            });
+            lifetime.Shutdown();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+
+        var completed = await openTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsNull(completed.Store);
+        Assert.AreEqual(0, deadUi.Posts, "real StashStore.Open inside StoreLifetime must never capture the UI SynchronizationContext");
+        if (openedStore is not null)
+        {
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => openedStore.All());
+        }
+    }
+
+    [TestMethod]
+    public void ShowRequestGateAcknowledgesAfterShowingWhileRunningAndAnswersNothingAfterShutdown()
+    {
+        var oneInstance = new RecordingOneInstance();
+        var gate = new ShowRequestGate();
+        var events = new List<string>();
+        var posted = new Queue<Action>();
+        var quitting = false;
+
+        gate.Listen(oneInstance, posted.Enqueue, () => events.Add("shown"), () => quitting);
+
+        // Healthy instance: show runs on UI thread, then acknowledges.
+        var acknowledged = oneInstance.DeliverShowRequest(() =>
+        {
+            Assert.HasCount(1, posted);
+            posted.Dequeue()();
+        });
+        Assert.IsTrue(acknowledged);
+        CollectionAssert.AreEqual(new[] { "shown" }, events);
+
+        // Request queued just before Quit is accepted (even while QuitGuard is still flushing settings): neither shown nor acknowledged.
+        var queuedAck = oneInstance.DeliverShowRequest(() =>
+        {
+            Assert.HasCount(1, posted);
+            quitting = true;
+            posted.Dequeue()();
+        });
+        Assert.IsFalse(queuedAck);
+        CollectionAssert.AreEqual(new[] { "shown" }, events, "accepting Quit must stop a queued show request before settings flush finishes");
+        CollectionAssert.Contains(oneInstance.Calls, "stop");
+
+        // Request arriving after shutdown: neither queued nor acknowledged.
+        var afterCloseAck = oneInstance.DeliverShowRequest();
+        Assert.IsFalse(afterCloseAck);
+        Assert.IsEmpty(posted);
+    }
+
+    private sealed class ActionDisposable(Action onDispose) : IDisposable
+    {
+        public void Dispose() => onDispose();
+    }
+
+    private sealed class DeadSynchronizationContext : SynchronizationContext
+    {
+        private int posts;
+
+        public int Posts => Volatile.Read(ref posts);
+
+        public override void Post(SendOrPostCallback d, object? state) => Interlocked.Increment(ref posts);
+    }
 }

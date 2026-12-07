@@ -50,6 +50,70 @@ public sealed class WindowsStartWithWindowsTests
         Assert.IsNull(RunValue());
     }
 
+    [TestMethod]
+    public void SetRefusesAnOversizedNonExistentPathWithoutWritingToTheRunKey()
+    {
+        var oversized = @"C:\" + new string('a', 246 - 3 - 4) + ".exe";
+        var outcome = new WindowsStartWithWindows(valueName).Set(oversized, Launch.SignInArgument);
+
+        Assert.IsFalse(outcome.Succeeded);
+        Assert.AreEqual("Start with Windows", outcome.Failure!.Action);
+        Assert.IsNull(RunValue(), "an oversized path must never be written to the Run key (S8)");
+    }
+
+    [TestMethod]
+    public void SetUsesVerifiedShortPathForAnOversizedExistingFileOrRefusesWithoutWriting()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ImageStash.RunLimit." + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var dir = root;
+            while (dir.Length < 235)
+            {
+                dir = Path.Combine(dir, "LongFolderSegmentName12345");
+            }
+
+            Directory.CreateDirectory(@"\\?\" + dir);
+            var exe = Path.Combine(dir, "ImageStash.Windows.exe");
+            File.WriteAllText(@"\\?\" + exe, "stub");
+            Assert.IsGreaterThan(260, $"\"{exe}\" {Launch.SignInArgument}".Length);
+
+            var outcome = new WindowsStartWithWindows(valueName).Set(exe, Launch.SignInArgument);
+            if (outcome.Succeeded)
+            {
+                var written = RunValue();
+                Assert.IsNotNull(written);
+                Assert.IsLessThanOrEqualTo(260, written.Length, "shortened Run command must stay within 260 characters (S8)");
+                StringAssert.EndsWith(written, $" {Launch.SignInArgument}");
+            }
+            else
+            {
+                Assert.AreEqual("Start with Windows", outcome.Failure!.Action);
+                Assert.IsNull(RunValue(), "when 8.3 short paths are unavailable or still too long, nothing is written");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(@"\\?\" + root))
+            {
+                Directory.Delete(@"\\?\" + root, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("   ")]
+    [DataRow("C:\\bad\0path\\ImageStash.Windows.exe")]
+    public void SetRefusesInvalidPathsWithoutThrowing(string badPath)
+    {
+        var outcome = new WindowsStartWithWindows(valueName).Set(badPath, Launch.SignInArgument);
+
+        Assert.IsFalse(outcome.Succeeded);
+        Assert.AreEqual("Start with Windows", outcome.Failure!.Action);
+        Assert.IsNull(RunValue());
+    }
+
     private string? RunValue()
     {
         using var key = Registry.CurrentUser.OpenSubKey(RunKey);

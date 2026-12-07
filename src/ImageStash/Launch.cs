@@ -20,8 +20,9 @@ public static class Launch
 
     /// <summary>
     /// Takes the session's instance, before anything else (G3, E1): true when this start now holds it. While another process
-    /// holds it, a launch by hand asks that one to show its window as a tray click would, and the start at sign-in exits
-    /// without signalling, so it opens nothing there (G3. One instance).
+    /// holds it, a launch by hand asks that one to show its window as a tray click would and exits once it answers, or takes
+    /// the instance once an exiting one lets it go unanswered; the start at sign-in exits without signalling, so it opens
+    /// nothing there (G3. One instance).
     /// </summary>
     public static bool HoldInstance(IOneInstance instance, IReadOnlyList<string> args)
     {
@@ -30,11 +31,11 @@ public static class Launch
             return true;
         }
 
-        if (!IsAtSignIn(args))
+        if (IsAtSignIn(args))
         {
-            instance.SignalRunning();
+            return false;
         }
 
-        return false;
+        return instance.SignalOrHold();
     }
 }

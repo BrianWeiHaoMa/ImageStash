@@ -38,8 +38,21 @@ internal sealed class StartOpening(
             summonFromTray();
         }
 
-        var store = await OpenStash(settings, keeper, opened);
-        if (store is not null && await OpensPinnedAtStart(settings, store))
+        StashStore? store = null;
+        var openPinned = false;
+        try
+        {
+            store = await OpenStash(settings, keeper, opened);
+            openPinned = store is not null && await OpensPinnedAtStart(settings, store);
+        }
+        catch (Exception e)
+        {
+            var failure = new Failure("Open the stash", Settings.FileName, Failure.PlatformSaid("it could not be opened", e.Message));
+            trayMenu.Name(failure);
+            listing.StashFailed(failure);
+        }
+
+        if (openPinned)
         {
             summonPinned();
         }
@@ -135,10 +148,25 @@ internal sealed class StartOpening(
     /// is is unknown, and it stays closed: one opened at the default instead would take imports that the next start,
     /// reading the real location, would not show (G28).
     /// </summary>
-    internal static Outcome<string> StashLocation(SettingsLoad settings, ILocations locations) =>
-        settings.AsSaved
-            ? Outcome<string>.Of(settings.Settings.StashFolder ?? locations.DefaultStashFolder)
-            : new Failure("Open the stash", Settings.FileName, "the settings could not be read, so where the stash is is unknown");
+    internal static Outcome<string> StashLocation(SettingsLoad settings, ILocations locations)
+    {
+        if (!settings.AsSaved)
+        {
+            return new Failure("Open the stash", Settings.FileName, "the settings could not be read, so where the stash is is unknown");
+        }
+
+        // An explicit blank or invalid saved stashFolder must fail rather than silently falling back to the default stash (G28).
+        var folder = settings.Settings.StashFolder is null ? locations.DefaultStashFolder : settings.Settings.StashFolder;
+        if (!StashMove.TryFullStashPath(folder, out _, out var error))
+        {
+            var reason = error is null
+                ? "its saved stash folder is not a valid path"
+                : Failure.PlatformSaid("its saved stash folder is not a valid path", error);
+            return new Failure("Open the stash", Settings.FileName, reason);
+        }
+
+        return Outcome<string>.Of(folder);
+    }
 
     /// <summary>Names every failure the opening reports and hands back the store, or null when it did not open.</summary>
     internal static StashStore? NameOpening(StoreOpening opening, TrayMenu trayMenu)
