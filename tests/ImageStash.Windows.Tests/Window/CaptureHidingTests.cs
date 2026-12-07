@@ -407,6 +407,7 @@ public sealed class CaptureHidingTests
         var notice = TrayDesktop.Get(() => shown.Notices.Raise("Hovered when the capture started"));
         TrayDesktop.Run(() =>
         {
+            shown.Target.InFront = new ImageStash.Seams.ForegroundReading(IsMine: true, null);
             shown.Notices.Hover(notice, over: true);
             shown.ChipRow.Picker.Open(shown.Search, [new TagPickerEntry("hovered", 1, false)], _ => { });
         });

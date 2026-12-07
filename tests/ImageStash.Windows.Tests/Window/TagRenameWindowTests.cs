@@ -75,7 +75,7 @@ public sealed class TagRenameWindowTests
         var itemPick = origin is "selection picker" or "preview picker";
         await PickAfterCancel(shown, match, origin, picker, tag, itemPick);
 
-        source = await FindAnchor(shown, picker, tag, atStart: itemPick);
+        source = await FindAnchor(shown, picker, tag, atStart: false);
         editor = await OpenRename(source, tag);
         await TypeDraft(editor, Renamed);
         TestHotKeys.Tap(Enter);
@@ -99,13 +99,13 @@ public sealed class TagRenameWindowTests
         var item = (await shown.OpenStash(shown.Picture("one.png"))).Single();
         const string original = "wwwwwwww";
         const string corrected = "WWWWWWWW";
-        await shown.Tag([item], $"alpha {original} zulu");
+        await shown.Tag([item], $"a {original} z");
         await shown.ClickSearchInFront();
         TrayDesktop.Run(() => RaiseClick(shown.Chip("All")));
         await Eventually(() => TrayDesktop.Get(() => shown.Listing.Settled &&
-            shown.ShownChips().Contains("#zulu")));
+            shown.ShownChips().Contains("#z")));
         var (source, left, right) = TrayDesktop.Get(() =>
-            (shown.Chip("#" + original), shown.Chip("#alpha"), shown.Chip("#zulu")));
+            (shown.Chip("#" + original), shown.Chip("#a"), shown.Chip("#z")));
         var places = TrayDesktop.Get(() => (source.Bounds, left.Bounds, right.Bounds));
         var editor = await OpenRename(source, original);
         TrayDesktop.Run(() => Type(editor, corrected));
@@ -121,7 +121,7 @@ public sealed class TagRenameWindowTests
             Assert.AreEqual("#" + corrected, AutomationProperties.GetName(source));
         });
         TestMouse.Click(await HitPoint(right));
-        await QueryIs(shown, "zulu");
+        await QueryIs(shown, "z");
     }
 
     [TestMethod]
@@ -159,8 +159,18 @@ public sealed class TagRenameWindowTests
         await TypeDraft(hidden, Draft);
         TrayDesktop.Run(() => shown.Window.Hide());
         await RenameClosed(hidden);
-        TrayDesktop.Run(shown.Window.SummonPinned);
-        await shown.ClickSearchInFront();
+        TrayDesktop.Run(() =>
+        {
+            shown.Window.SummonPinned();
+            shown.Window.Topmost = true;
+        });
+        await Eventually(() => TrayDesktop.Get(() => shown.Window.IsVisible));
+        await Task.Delay(200);
+        var search = TrayDesktop.Get(() => shown.Search);
+        TestMouse.Click(TestMouse.Centre(search));
+        var handle = TrayDesktop.Get(() => shown.Window.TryGetPlatformHandle()!.Handle);
+        await Eventually(() => FrontWindow.GetForegroundWindow() == handle && TrayDesktop.Get(() => shown.Search.IsFocused));
+        TrayDesktop.Run(() => shown.Window.Topmost = false);
         picker = await OpenPicker(shown, carrier, "chip picker", tag);
         var editor = await OpenRename(await FindAnchor(shown, picker, tag), tag);
         CollectionAssert.AreEquivalent(others.Append(tag).ToArray(), shown.TagsOf(carrier.Id), "the hide closed the list with nothing written");
@@ -182,9 +192,9 @@ public sealed class TagRenameWindowTests
         TestMouse.Click(await HitPoint(await FindAnchor(shown, picker, pick)));
         if (itemPick)
         {
-            // The picked tag now has two carriers and moves to the top of the list.
-            await Eventually(() => TrayDesktop.Get(() => picker!.Entries.FirstOrDefault() is { Count: 2, Marked: true } entry &&
-                entry.Tag == tag));
+            // The picked tag now has two carriers and updates in place while the open list stays still.
+            await Eventually(() => TrayDesktop.Get(() => picker!.Entries.Any(entry => entry.Tag == tag &&
+                entry is { Count: 2, Marked: true })));
             CollectionAssert.AreEqual(new[] { FocusTag, tag }, shown.TagsOf(match.Id), "the original row picked its tag after Esc");
             return;
         }

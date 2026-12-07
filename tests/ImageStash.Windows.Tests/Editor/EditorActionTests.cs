@@ -375,9 +375,10 @@ public sealed class EditorActionTests
 
             Assert.IsTrue(editor.Button("Delete").IsEnabled);
             Assert.AreEqual(before, (editor.Canvas.Bounds, editor.Box), "the head's three and the trash button appearing leave the picture in place");
-            Assert.Contains("Drag to move, corners resize, round handle turns. Double-click to edit.", editor.Texts());
+            Assert.Contains("Type; Enter adds a line · Ctrl+Enter or Esc to finish", editor.Texts());
             ShownWindow.Type(editor.Field!, "compare");
             ShownWindow.Tap(editor.Field!, Key.Enter, KeyModifiers.Control);
+            Assert.Contains("Drag to move, corners resize, round handle turns. Double-click to edit.", editor.Texts());
             editor.PressButton("Compare");
             Assert.IsTrue(editor.Session!.ShownLayers.IsEmpty, "Compare still shows the original while held");
             editor.ReleaseButton("Compare");

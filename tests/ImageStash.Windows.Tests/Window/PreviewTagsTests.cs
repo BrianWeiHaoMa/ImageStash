@@ -346,11 +346,11 @@ public sealed class PreviewTagsTests
 
         TrayDesktop.Run(() =>
         {
-            ShownWindow.Press(shown.PreviewTagBox, Key.Escape);
+            ShownWindow.Tap(shown.PreviewTagBox, Key.Escape);
             Assert.IsTrue(shown.Preview.IsOpen, "Esc inside the field is the field's");
-            ShownWindow.Press(shown.PreviewPicture, Key.Escape);
-            Assert.IsFalse(shown.Preview.IsOpen, "outside the field Esc closes the preview (G2)");
+            ShownWindow.Tap(shown.PreviewPicture, Key.Escape);
         });
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => !shown.Preview.IsOpen));
         Assert.IsEmpty(shown.TagsOf(items[0].Id), "Esc committed nothing");
     }
 
@@ -447,7 +447,7 @@ public sealed class PreviewTagsTests
         });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => !shown.Preview.IsOpen));
 
-        TrayDesktop.Run(() => Assert.IsTrue(shown.Notices.Shown.Any(notice => notice.Text.Contains("tag gone") && notice.Text.EndsWith("it is no longer in the stash")), shown.Said()));
+        TrayDesktop.Run(() => Assert.IsTrue(shown.Notices.Shown.Any(notice => notice.Text.Contains("tag gone") && notice.Text.EndsWith("is no longer in the stash.")), shown.Said()));
         await shown.Listing.Store!.UndoDelete(deleted.Select(outcome => outcome.Value!).ToList());
         Assert.IsEmpty(shown.TagsOf(gone.Id), "the refused tag was not added");
         Assert.IsEmpty(RecycleBinEntries.Of(gone.FilePath), "the check leaves nothing in the bin");

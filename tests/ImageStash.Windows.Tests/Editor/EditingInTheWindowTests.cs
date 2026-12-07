@@ -299,7 +299,7 @@ public sealed class EditingInTheWindowTests
         TrayDesktop.Run(() =>
         {
             editor.Choose("Hide");
-            editor.Drag((0.25, 0.25), (0.75, 0.75));
+            editor.Drag((0.05, 0.05), (0.95, 0.95));
         });
         await EditorOverlayTests.Cancelled(shown);
         var notice = TrayDesktop.Get(() => shown.Notices.Shown.Single(each => each.Text == "Discarded the edit of “first”."));
@@ -346,7 +346,7 @@ public sealed class EditingInTheWindowTests
         TrayDesktop.Run(() =>
         {
             editor.Choose("Hide");
-            editor.Drag((0.25, 0.25), (0.75, 0.75));
+            editor.Drag((0.05, 0.05), (0.95, 0.95));
         });
 
         await TrayDesktop.Get(() => shown.Editing.Open(second, EditOrigin.Grid));

@@ -34,7 +34,7 @@ public sealed class Handing : IDisposable
 
     public Listing Listing { get; }
 
-    /// <summary>Set by a check that holds the store through a paste, whose start on Recent then cannot read it: the listing's failures are kept rather than failing the check.</summary>
+    /// <summary>Set by a check that holds the store through a paste, whose clean start then cannot read it: the listing's failures are kept rather than failing the check.</summary>
     public bool LoadsMayFail { get; set; }
 
     /// <summary>What the listing named while <see cref="LoadsMayFail"/> was set.</summary>

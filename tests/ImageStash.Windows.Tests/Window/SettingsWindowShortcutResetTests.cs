@@ -82,6 +82,8 @@ public sealed class SettingsWindowShortcutResetTests
             await Record(window, SettingsPage.TakeScreenshotTitle);
             TestHotKeys.Press(Free);
             await ShownWindow.Eventually(() => TrayDesktop.Get(() => reset.IsVisible));
+            // The real pointer hits Reset only once a frame has drawn it.
+            await Task.Delay(200);
 
             TestMouse.Click(TestMouse.Centre(reset));
             await ShownWindow.Eventually(() => TrayDesktop.Get(() => settings.Shortcuts.ShortcutOf(ShortcutAct.Screenshot)) == TakeScreenshot);

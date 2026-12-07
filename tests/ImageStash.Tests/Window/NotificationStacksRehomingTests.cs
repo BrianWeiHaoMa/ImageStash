@@ -213,6 +213,8 @@ public sealed class NotificationStacksRehomingTests
 
         public Outcome<IDisposable> TakeActivation(Avalonia.Controls.Window window) => Outcome<IDisposable>.Of(new Noop());
 
+        public bool BringToFront(Avalonia.Controls.Window window) => throw new NotSupportedException("The portable checks show no window.");
+
         public void RoundCorners(Avalonia.Controls.Window window)
         {
         }

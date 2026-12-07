@@ -50,8 +50,10 @@ public sealed partial class ColorPickerTests
 
             var orange = new Rgba(255, 122, 26, 255);
             Assert.AreEqual(orange, ((DrawMarkLayer)editor.Session!.Layers.Layers.Single()).Color, "the selected box takes the colour (G21)");
-            Assert.AreEqual(Color.FromRgb(255, 122, 26), MoreSwatchFill(editor), "the More swatch shows it");
             Assert.Contains("#FF7A1A", content.GetVisualDescendants().OfType<Button>().Select(AutomationProperties.GetName).ToList(), "Recent holds it");
+            ShownWindow.Tap(hex, Key.Escape);
+            Assert.AreEqual(Color.FromRgb(255, 122, 26), MoreSwatchFill(editor), "the More swatch shows it");
+            editor.Choose("More colors");
         });
 
         var read = new TaskCompletionSource<Outcome<ClipboardReading>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -84,7 +86,6 @@ public sealed partial class ColorPickerTests
             Assert.DoesNotContain("#123456", ((ColorPicker)content).RecentSwatches.Select(AutomationProperties.GetName).ToList(), "Recent changes on confirmation");
             ShownWindow.Tap(hex, Key.Enter);
             Assert.AreEqual(new Rgba(0x12, 0x34, 0x56, 255), ((DrawMarkLayer)editor.Session.SelectedLayer!).Color, "Enter applies the pasted hex");
-            Assert.AreEqual(Color.FromRgb(0x12, 0x34, 0x56), MoreSwatchFill(editor));
             Assert.Contains("#123456", content.GetVisualDescendants().OfType<Button>().Select(AutomationProperties.GetName).ToList());
             Assert.AreEqual("", shown.Said(), "no paste notice for text");
             ShownWindow.Tap(hex, Key.Z, KeyModifiers.Control);
@@ -100,6 +101,7 @@ public sealed partial class ColorPickerTests
             var hex = (TextBox)Named(Picker(editor)!, "Hex")!;
             ShownWindow.Tap(hex, Key.Escape);
             Assert.IsNull(Picker(editor), "the picker closed");
+            Assert.AreEqual(Color.FromRgb(0x12, 0x34, 0x56), MoreSwatchFill(editor));
             Assert.IsTrue(editor.Session!.IsOpen, "and the edit stays open");
             ShownWindow.Press(editor.Canvas, Key.Delete);
             Assert.IsTrue(editor.Session.Layers.IsEmpty, "the selected mark removed");
@@ -226,9 +228,9 @@ public sealed partial class ColorPickerTests
             Assert.IsTrue(opener.Focus());
             ShownWindow.Tap(opener, Key.Enter);
             Assert.IsNotNull(Picker(editor));
-            Assert.AreSame(opener, shown.Focused);
+            Assert.AreSame(editor.Canvas, shown.Focused);
 
-            ShownWindow.Tap(opener, Key.Z, KeyModifiers.Control);
+            ShownWindow.Tap(editor.Canvas, Key.Z, KeyModifiers.Control);
             Assert.AreEqual(HideKind.Blur, ((HideLayer)session.SelectedLayer!).Kind);
             Assert.IsNull(Picker(editor));
 

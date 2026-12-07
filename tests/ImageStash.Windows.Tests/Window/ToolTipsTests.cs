@@ -130,7 +130,6 @@ public sealed class ToolTipsTests
         {
             Assert.AreEqual("Back (Esc)", Tip(editor.Button("Back")), "the editor's back arrow");
             Assert.AreEqual("More options", Tip(editor.Button("More options")), "the editor's ⋯");
-            Assert.AreEqual("Hold to see the original (C)", Tip(editor.Button("Compare")), "Compare, held, with its key");
             Assert.AreEqual("The saved picture's size; Shrink it here", Tip(editor.Button(EditorOverlay.OutputSize)), "the size chip's role");
             foreach (var words in editor.Tools().Concat(["Meme", "Caption bar", "Label"]))
             {
@@ -140,6 +139,7 @@ public sealed class ToolTipsTests
             editor.Click(0.5, 0.25);
             ShownWindow.Type(editor.Field!, "hi");
             ShownWindow.Tap(editor.Field!, Key.Enter, KeyModifiers.Control);
+            Assert.AreEqual("Hold to see the original (C)", Tip(editor.Button("Compare")), "Compare, held, with its key");
             foreach (var hex in ColorChoices.Swatches.Select(ColorChoices.Hex))
             {
                 Assert.AreEqual(hex, Tip(editor.Button(hex)), "a swatch, a square named by its hex");
@@ -147,7 +147,7 @@ public sealed class ToolTipsTests
 
             Assert.AreEqual("More colors", Tip(editor.Button("More colors")), "More, a rainbow square");
             Assert.AreEqual("Outline", Tip(editor.Button("Outline color")), "the outline swatch, a ring");
-            Assert.AreEqual("Font", Tip(editor.Button("Font")), "the font button shows the family, its tip the role");
+            Assert.AreEqual("Impact", Tip(editor.Button("Font")), "the font button shows the whole family in its tip");
         });
         await EditorOverlayTests.ClickReaching(shown, editor, "Outline color");
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => editor.Overlay.GetVisualDescendants().OfType<Control>().Any(control => control.IsEffectivelyVisible && AutomationProperties.GetName(control) == "Auto")));
@@ -159,7 +159,7 @@ public sealed class ToolTipsTests
         });
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => !editor.Overlay.GetVisualDescendants().OfType<Control>().Any(control => control.IsEffectivelyVisible && AutomationProperties.GetName(control) == "Auto")));
 
-        foreach (var (tool, plain, glyphs) in new[] { ("Draw", new[] { "Pen", "Marker", "Arrow", "Box" }, new[] { "Thin", "Medium", "Thick" }), ("Hide", ["Blur", "Black box"], []), ("Crop", ["Reset"], []) })
+        foreach (var (tool, plain, glyphs) in new[] { ("Draw", new[] { "Pen", "Marker", "Arrow", "Box" }, new[] { "Thin", "Medium", "Thick" }), ("Hide", ["Blur", "Black box"], []) })
         {
             await EditorOverlayTests.ClickReaching(shown, editor, tool);
             TrayDesktop.Run(() =>
@@ -177,7 +177,10 @@ public sealed class ToolTipsTests
         }
 
         // The person asked for it: "1 : 1" is a symbol whose action its two digits do not say.
+        await EditorOverlayTests.ClickReaching(shown, editor, "Crop");
         TrayDesktop.Run(() => Assert.AreEqual("Square crop", Tip(editor.Button("1:1")), "Crop: 1:1, its action named in its tip"));
+        await EditorOverlayTests.ClickReaching(shown, editor, "1:1");
+        TrayDesktop.Run(() => Assert.IsNull(Tip(editor.Button("Reset")), "Crop: Reset, its words its action"));
     }
 
     private static string? Tip(Control control) => ToolTip.GetTip(control) as string;

@@ -200,7 +200,7 @@ public sealed class HandoffConfirmationTests
     {
         using var handing = await Handing.Open("still.png", "photo.jpg", "animated.gif", "transparent.png");
         var all = handing.Listing.Items;
-        // Each paste hides the flyout, whose start on Recent cannot read the held store either.
+        // Each paste hides the flyout, whose clean start cannot read the held store either.
         handing.LoadsMayFail = true;
         TimeSpan one, four;
         Outcome pastedOne, pastedFour;

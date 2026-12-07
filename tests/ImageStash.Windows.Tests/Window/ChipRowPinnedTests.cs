@@ -32,8 +32,8 @@ public sealed class ChipRowPinnedTests
             CollectionAssert.AreEqual(new[] { "Recent", "Hot", "Favorites", "All" }, chips.Take(4).ToArray());
             Assert.AreEqual("#delta", chips[4], "pinned chip stands ahead of other tag chips (G4)");
             Assert.HasCount(2, shown.ChipRow.Children.OfType<Border>(), "scope divider and pinned section divider");
-            var deltaBounds = ChipRowTests.ChipBounds(shown, "#delta")[0];
-            var alphaBounds = ChipRowTests.ChipBounds(shown, "#alpha")[0];
+            var deltaBounds = shown.Chip("#delta").Bounds;
+            var alphaBounds = shown.Chip("#alpha").Bounds;
             var sectionDivider = shown.ChipRow.Children.OfType<Border>().Last();
             Assert.IsTrue(sectionDivider.IsHitTestVisible);
             Assert.IsLessThan(sectionDivider.Bounds.Left, deltaBounds.Right);
@@ -97,37 +97,46 @@ public sealed class ChipRowPinnedTests
         using var pointer = TestMouse.PutBackAfterwards();
         using var shown = Open();
         var items = await shown.OpenStash(shown.Picture("one.png"));
-        await shown.Tag(items, "alpha beta gamma");
-        Assert.IsTrue((await TrayDesktop.Get(() => shown.Listing.Store!.PinTag("alpha"))).Succeeded);
-        Assert.IsTrue((await TrayDesktop.Get(() => shown.Listing.Store!.PinTag("beta"))).Succeeded);
-        Assert.IsTrue((await TrayDesktop.Get(() => shown.Listing.Store!.PinTag("gamma"))).Succeeded);
+        // Short tags, so all three pinned chips fit beside the four scopes and Every tag at the flyout's default width.
+        await shown.Tag(items, "al be ga");
+        Assert.IsTrue((await TrayDesktop.Get(() => shown.Listing.Store!.PinTag("al"))).Succeeded);
+        Assert.IsTrue((await TrayDesktop.Get(() => shown.Listing.Store!.PinTag("be"))).Succeeded);
+        Assert.IsTrue((await TrayDesktop.Get(() => shown.Listing.Store!.PinTag("ga"))).Succeeded);
         await TrayDesktop.Get(() => shown.Listing.ShowScope(Scope.All));
         await shown.ClickSearchInFront();
 
-        var alpha = TestMouse.Centre(TrayDesktop.Get(() => shown.Chip("#alpha")));
-        var gamma = TestMouse.Centre(TrayDesktop.Get(() => shown.Chip("#gamma")));
-
-        // Drag #alpha past #gamma and press Esc: drag cancels without reordering, clearing search, or hiding flyout.
-        TestMouse.Press(alpha);
-        TestMouse.MoveTo(gamma);
-        TrayDesktop.Run(() =>
+        TrayDesktop.Run(() => Assert.IsLessThan(shown.ChipRow.Children.OfType<Button>().Single(chip => chip.Content is StackPanel).Bounds.Left, shown.Chip("#ga").Bounds.Right, "every pinned chip stands before Every tag"));
+        var al = TestMouse.Centre(TrayDesktop.Get(() => shown.Chip("#al")));
+        var alLeft = TrayDesktop.Get(() => shown.Chip("#al").Bounds.Left);
+        var pastGa = TrayDesktop.Get(() =>
         {
-            var esc = new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape, Source = shown.Window };
-            shown.Window.RaiseEvent(esc);
-            Assert.IsTrue(esc.Handled, "Esc is consumed by cancelling an active pinned chip drag");
+            var chip = shown.Chip("#ga");
+            return chip.PointToScreen(new Point(chip.Bounds.Width + 20, chip.Bounds.Height / 2));
         });
-        TestMouse.Release(gamma);
+
+        // Drag #al past #ga and press Esc: drag cancels without reordering, clearing search, or hiding flyout.
+        TestMouse.Press(al);
+        TestMouse.MoveTo(pastGa);
+        await Eventually(() => TrayDesktop.Get(() => shown.Chip("#al").ZIndex == 1));
+        TestHotKeys.Tap(0x1B);
+        await Eventually(() => TrayDesktop.Get(() => shown.Chip("#al").ZIndex == 0));
+        TestMouse.Release(pastGa);
         TrayDesktop.Run(() =>
         {
             Assert.IsTrue(shown.Window.IsVisible, "Esc during pinned chip drag does not hide the flyout (G2)");
-            CollectionAssert.AreEqual(new[] { "alpha", "beta", "gamma" }, shown.Listing.PinnedChips.Select(c => c.Tag).ToArray());
+            CollectionAssert.AreEqual(new[] { "al", "be", "ga" }, shown.Listing.PinnedChips.Select(c => c.Tag).ToArray());
         });
 
-        // Drag #alpha past #gamma and release: reorders to beta, gamma, alpha without clicking or hiding.
-        TestMouse.Press(alpha);
-        TestMouse.MoveTo(gamma);
-        TestMouse.Release(gamma);
-        await Eventually(() => TrayDesktop.Get(() => shown.Listing.PinnedChips.Select(c => c.Tag).SequenceEqual(["beta", "gamma", "alpha"])));
+        // Hit tests answer from the last rendered frame: the next press finds #al only once a frame shows it back in place.
+        await Eventually(() => TrayDesktop.Get(() => shown.Chip("#al").Bounds.Left == alLeft));
+        await Task.Delay(200);
+
+        // Drag #al past #ga and release: reorders to be, ga, al without clicking or hiding.
+        TestMouse.Press(al);
+        TestMouse.MoveTo(pastGa);
+        await Eventually(() => TrayDesktop.Get(() => shown.Chip("#al").ZIndex == 1));
+        TestMouse.Release(pastGa);
+        await Eventually(() => TrayDesktop.Get(() => shown.Listing.PinnedChips.Select(c => c.Tag).SequenceEqual(["be", "ga", "al"])));
 
         TrayDesktop.Run(() =>
         {

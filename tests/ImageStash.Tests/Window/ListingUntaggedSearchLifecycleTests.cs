@@ -250,15 +250,15 @@ public sealed class ListingUntaggedSearchLifecycleTests
         Assert.IsTrue(listed.Listing.UntaggedOnly, "hide and summon with no use keeps Untagged (G1, G5)");
         CollectionAssert.AreEqual(new[] { bare.Id }, Ids(listed));
 
-        // Copy from the flyout, hide, summon -> clean start on Recent with Untagged off.
+        // Copy from the flyout, hide, summon -> clean start in the same scope with Untagged off.
         Assert.AreEqual(KeyAction.Copy, await listed.Press(Key.C, KeyModifiers.Control, KeyPlace.Grid));
         await listed.HideFlyout();
         await listed.Summon();
 
         Assert.IsFalse(listed.Listing.UntaggedOnly, "clean start after a use turns Untagged off (G1, G5)");
-        Assert.AreEqual(Scope.Recent, listed.Listing.Scope);
+        Assert.AreEqual(Scope.All, listed.Listing.Scope);
         Assert.AreEqual("", listed.Listing.Query);
-        CollectionAssert.AreEqual(new[] { bare.Id }, listed.Listing.Selection.ToList());
+        CollectionAssert.AreEqual(new[] { tagged.Id }, listed.Listing.Selection.ToList());
     }
 
     [TestMethod]

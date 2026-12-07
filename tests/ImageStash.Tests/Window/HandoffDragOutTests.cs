@@ -103,7 +103,7 @@ public sealed class HandoffDragOutTests
     public async Task AUseTheStoreRefusesAfterALandedDropIsNamedAndTheDragStaysDone()
     {
         using var handing = await Handing.Open("animated.gif");
-        // The drop hides the flyout, whose start on Recent then cannot read the held store.
+        // The drop hides the flyout, whose clean start on its scope (All) then cannot read the held store.
         handing.LoadsMayFail = true;
         Outcome dragged;
         using (handing.Stash.HoldStore())
@@ -113,7 +113,7 @@ public sealed class HandoffDragOutTests
 
         Assert.IsTrue(dragged.Succeeded, "the drop landed, so the drag-out is done (G10)");
         Assert.StartsWith("Couldn't record a use: ", handing.Notices.Shown.Single().Text);
-        Assert.StartsWith("Couldn't list recent items: ", handing.LoadFailures.Single().Sentence, "the hidden flyout's start on Recent could not read the held store");
+        Assert.StartsWith("Couldn't list the stash: ", handing.LoadFailures.Single().Sentence, "the hidden flyout's clean start could not read the held store");
         Assert.IsEmpty(handing.Uses());
     }
 

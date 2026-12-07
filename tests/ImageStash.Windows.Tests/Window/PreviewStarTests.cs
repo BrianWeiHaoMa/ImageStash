@@ -75,6 +75,7 @@ public sealed class PreviewStarTests
         var item = (await shown.OpenStash(shown.Picture("refused favorite.png"))).Single();
         TransferredStash.CloseNotices(shown);
         TrayDesktop.Run(() => shown.OpenPreview(item));
+        await Eventually(() => TrayDesktop.Get(() => shown.Preview.Facts.Count > 0));
 
         using (shown.HoldStore())
         {

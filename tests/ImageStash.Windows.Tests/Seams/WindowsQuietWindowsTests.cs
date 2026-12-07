@@ -391,6 +391,38 @@ public sealed class WindowsQuietWindowsTests
         }
     }
 
+    [TestMethod]
+    public void BringToFrontActivatesAShownWindowEvenWhenAnotherAppIsInFront()
+    {
+        using var pointer = TestMouse.PutBackAfterwards();
+        using var tray = new WindowsTray();
+        using var other = TargetApp.Start("ImageStash check front", DisplayPlaces.At(DisplayPlaces.Primary(), 100, 100), editBox: false);
+        other.ClickTitleBar();
+        var quiet = new WindowsQuietWindows(tray);
+        var window = TrayDesktop.Get(() =>
+        {
+            var shown = QuietWindow(new TextBox());
+            shown.ShowActivated = false;
+            shown.Show();
+            return shown;
+        });
+        try
+        {
+            var handle = TrayDesktop.Get(() => window.TryGetPlatformHandle()!.Handle);
+            Assert.AreEqual(other.Window, FrontWindow.GetForegroundWindow(), "the other app starts in front");
+
+            var brought = TrayDesktop.Get(() => quiet.BringToFront(window));
+
+            Assert.IsTrue(brought, "BringToFront brings the shown window to the foreground (G1, G2)");
+            FrontWindow.WaitUntilInFront(handle);
+            TrayDesktop.Run(() => Assert.IsTrue(window.IsActive, "and Avalonia sees it as active"));
+        }
+        finally
+        {
+            TrayDesktop.Run(window.Close);
+        }
+    }
+
     /// <summary>A small topmost window without decorations or a taskbar button at (700, 100), as a notification is made.</summary>
     private static Avalonia.Controls.Window QuietWindow(Control content) => new()
     {

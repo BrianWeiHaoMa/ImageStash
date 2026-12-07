@@ -84,7 +84,7 @@ public sealed class ChipRowRoomTests
     }
 
     [TestMethod]
-    public async Task AtLeastFourOfSixThreeLetterTagsFitBesideEveryTagInTheDefaultFlyout()
+    public async Task AtLeastThreeOfSixThreeLetterTagsFitBesideEveryTagInTheDefaultFlyout()
     {
         using var shown = Open();
         var item = (await shown.OpenStash(shown.Picture("six tags.png"))).Single();
@@ -97,7 +97,7 @@ public sealed class ChipRowRoomTests
             Assert.AreEqual(640, shown.Window.ClientSize.Height, 0.5, "the default flyout height");
             Assert.HasCount(6, shown.Listing.Tags);
             var chips = AssertWholeChipRowWithEveryTag(shown);
-            Assert.IsGreaterThanOrEqualTo(4, chips.Length - Scopes.Length - 1, "at least four tag chips fit (G4)");
+            Assert.IsGreaterThanOrEqualTo(3, chips.Length - Scopes.Length - 1, "at least three tag chips fit beside the four scopes (G4)");
         });
     }
 

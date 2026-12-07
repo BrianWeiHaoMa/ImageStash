@@ -8,7 +8,7 @@ namespace ImageStash.Tests.Window;
 /// <summary>
 /// Finding in the scope, assembled through the window's own entry points over the checks' stash and its clock: Hot and
 /// its key (G4), a search that lists the chosen scope's matches first and the rest under the divider (G4, G5), the scope
-/// keys keeping the search (G4), a copy's hide starting the next summon on Recent (G1), and Settings' "Search looks in"
+/// keys keeping the search (G4), a copy's hide starting the next summon clean in its scope (G1), and Settings' "Search looks in"
 /// taken at once by the search showing (G32).
 /// </summary>
 [TestClass]
@@ -66,9 +66,9 @@ public sealed class FindingInTheScopeTests
         Assert.AreEqual(KeyAction.Copy, await listed.Press(Key.C, KeyModifiers.Control, KeyPlace.Grid));
         await listed.HideFlyout();
         await listed.Summon();
-        Assert.AreEqual(Scope.Recent, listed.Listing.Scope, "a copy's hide leaves the next summon on Recent (G1)");
+        Assert.AreEqual(Scope.Favorites, listed.Listing.Scope, "a copy's hide leaves the next summon clean in the scope it was left on (G1)");
         Assert.AreEqual("", listed.Listing.Query);
-        Assert.AreEqual(partyHat.Id, listed.Listing.Items[0].Id, "the favorite just copied first");
+        Assert.AreEqual(partyHat.Id, listed.Listing.Items[0].Id, "the favorite first");
         CollectionAssert.AreEqual(new[] { partyHat.Id }, listed.Listing.Selection.ToList(), "and selected alone");
 
         await listed.Listing.SetQuery("party");

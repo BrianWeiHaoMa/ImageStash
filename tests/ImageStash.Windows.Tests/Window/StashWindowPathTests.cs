@@ -36,7 +36,11 @@ public sealed partial class StashWindowPathTests
         using var shown = ShownWindow.Open();
         await shown.OpenStash(shown.Picture("first.png"), shown.Picture("second.png"), shown.Picture("third.png"));
         await TrayDesktop.Get(() => shown.Listing.ShowScope(Scope.All));
-        TrayDesktop.Run(() => shown.Window.SummonFromShortcut(new ForegroundReading(false, relay), new SummonAnchor(null)));
+        TrayDesktop.Run(() =>
+        {
+            shown.Window.Hide();
+            shown.Window.SummonFromShortcut(new ForegroundReading(false, relay), new SummonAnchor(null));
+        });
         await Eventually(() => TrayDesktop.Get(() => shown.Search.IsFocused && shown.Listing.Settled));
 
         var expected = TrayDesktop.Get(() =>
@@ -214,7 +218,8 @@ public sealed partial class StashWindowPathTests
         await Task.Delay(200);
         using var pointer = TestMouse.PutBackAfterwards();
 
-        TestMouse.Click(TrayDesktop.Get(() => shown.Grid.PointToScreen(new Point(shown.Grid.Bounds.Width / 2, shown.Grid.Bounds.Height - 12))));
+        // Click the grid's left margin, clear of TagFieldOverlay (centered with 12px horizontal margin).
+        TestMouse.Click(TrayDesktop.Get(() => shown.Grid.PointToScreen(new Point(4, shown.Grid.Bounds.Height - 12))));
 
         await Eventually(() => shown.TagsOf(chosen.Id).Contains("cat"));
         TrayDesktop.Run(() => Assert.IsFalse(shown.TagField.IsVisible));
@@ -393,7 +398,9 @@ public sealed partial class StashWindowPathTests
         {
             Assert.IsNull(ShownEmptyStash.View(shown), "the empty stash gives way (G2)");
             Assert.IsTrue(shown.Grid.IsEffectivelyVisible, "to the grid with the pasted picture");
-            Assert.IsTrue(shown.Grid.IsFocused, "the pasted picture selected, focus in the grid, where its keys act on it (G12)");
+            Assert.AreEqual(shown.Listing.Items[0].Id, shown.Preview.Item?.Id, "the pasted picture opens in preview for rename (G13, G17)");
+            Assert.IsTrue(shown.Preview.EditingName);
+            Assert.IsTrue(shown.NameBox.IsFocused);
         });
     }
 

@@ -435,6 +435,13 @@ $null = New-Item -ItemType Directory -Path $mine
 try {
     Write-Host 'note: a kill during a Move before it reports completion is not checked here; this phase cannot time one on the desktop and does not try'
     [PasteDesk]::MovePointer(200, 150)
+    # One naming a problem stays past its time until its Close (G16, G35), as the Settings phase's taken shortcut does.
+    foreach ($title in @(Notifications)) {
+        $handle = [CaptureDesk]::TitledFrom($running, $title)
+        if ($handle -ne [IntPtr]::Zero) {
+            foreach ($close in @(Elements ([Windows.Automation.AutomationElement]::FromHandle($handle)) 'Close' $button)) { Choose $close }
+        }
+    }
     Need (WaitFor { (Notifications).Count -eq 0 } 20000) "no notification of the copy is up before the phase's own: $((Notifications) -join ' | ')"
     foreach ($window in @([ScreenshotDesk]::Titled($running, 'ImageStash'))) { [PasteDesk]::Close($window) }
     Need (WaitFor { $null -eq (StashWindow) } 3000) 'the stash window hidden'

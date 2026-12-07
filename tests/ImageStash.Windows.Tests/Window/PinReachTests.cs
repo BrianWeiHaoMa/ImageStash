@@ -209,7 +209,11 @@ public sealed class PinReachTests
         TrayDesktop.Run(() =>
         {
             shown.Window.UpdateLayout();
-            AssertHeadWhole(editor.Overlay, ["Back", "Undo", "Redo", "Compare", "More options", "Keep open"], "the editor");
+            AssertHeadWhole(editor.Overlay, ["Back", "More options", "Keep open"], "the editor");
+            editor.Choose("Hide");
+            editor.Drag((0.05, 0.05), (0.95, 0.95));
+            shown.Window.UpdateLayout();
+            AssertHeadWhole(editor.Overlay, ["Back", "Undo", "Redo", "Compare", "More options", "Keep open"], "the editor after a change");
             var name = editor.Overlay.GetVisualDescendants().OfType<TextBlock>().First(text => text.IsEffectivelyVisible && text.Text == longName);
             var natural = new TextBlock { Text = longName, FontSize = name.FontSize, FontWeight = name.FontWeight };
             natural.Measure(Size.Infinity);

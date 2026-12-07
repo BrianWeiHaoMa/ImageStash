@@ -50,7 +50,7 @@ public sealed class NotificationPlacesTests
         Notification? elsewhere = null;
         Notices? standing = null;
         // As the app draws each other display's notifications.
-        stacks.Opened += (stack, display) => (standing, elsewhere) = (stack, new Notification(stack, quiet, new WindowsScreen(), _ => { }, () => display));
+        stacks.Opened += (stack, display) => (standing, elsewhere) = (stack, new Notification(stack, quiet, new WindowsScreen(), _ => { }, () => display, displays: () => [primary, other]));
         chat.ClickTitleBar();
 
         TrayDesktop.Run(() =>
@@ -95,13 +95,13 @@ public sealed class NotificationPlacesTests
     [TestMethod]
     public async Task AScreenshotsCardOnAnotherDisplayStandsAtItsCornerAndAClickIntoItsFieldKeepsTheFlyout()
     {
-        using var desk = await CaptureDesk.Open(["corner card.png"]);
         var primary = DisplayPlaces.Primary();
         var other = new Display(
             new PixelRect(primary.Bounds.X, primary.Bounds.Y, primary.Bounds.Width / 3, primary.Bounds.Height),
             new PixelRect(primary.WorkingArea.X, primary.WorkingArea.Y, primary.WorkingArea.Width / 3, primary.WorkingArea.Height),
             primary.Scaling,
             IsPrimary: false);
+        using var desk = await CaptureDesk.Open(["corner card.png"], displays: () => [primary, other]);
         await desk.FlyoutInFront();
 
         var item = desk.Items().Single();

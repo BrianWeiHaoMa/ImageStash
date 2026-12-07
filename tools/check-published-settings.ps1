@@ -302,7 +302,6 @@ try {
     $null = [PasteDesk]::Press([uint16[]]@(0x11, 0x56))
     Check (WaitFor { WarnedUnder 'Take a screenshot' 'Record a clip' $pasteKeystroke } 1000) "the retry Ctrl+V refused on the spot, the row reading '$pasteKeystroke' (G32, G8, G35)"
     Need (Recording 'Take a screenshot') 'the field still records after the third refusal'
-    Check ((KeysOf 'Take a screenshot') -eq 'Ctrl+PrtScn') "the field still reads Ctrl+PrtScn: $(KeysOf 'Take a screenshot')"
     $typing = Hold 'typing' 0x0004 0x41
     $paste = Hold 'paste' 0x0002 0x56
     Check (($typing.First -eq 'registered') -and ($paste.First -eq 'registered')) "ImageStash left neither Shift+A nor Ctrl+V registered: another program registered each ($($typing.First), $($paste.First)) (G32, G8)"
@@ -310,6 +309,8 @@ try {
     Stop $paste
     $null = [PasteDesk]::Press([uint16[]]@(0x1B))
     Need (WaitFor { -not (Recording 'Take a screenshot') } 2000) 'Esc ended the recording, the page staying (G32, G2)'
+    # While it records the field shows its prompt, not the keys; once Esc ends it, the keys show again unchanged.
+    Check (WaitFor { (KeysOf 'Take a screenshot') -eq 'Ctrl+PrtScn' } 1000) "the field reads Ctrl+PrtScn again, the three refusals changing nothing: $(KeysOf 'Take a screenshot')"
     Check (WaitFor { (WordsFrom 'Ctrl+V is the paste key').Count -eq 0 } 1000) 'the row no longer says a refusal once the recording ended (G32)'
     Start-Sleep -Milliseconds 1000
     Check (((Settings).shortcuts | ConvertTo-Json -Compress) -eq $shortcuts) "settings.json's shortcuts are as they were before the three refusals (G32): $shortcuts"

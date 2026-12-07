@@ -256,8 +256,8 @@ public sealed class PreviewStepButtonsTests
             {
                 TrayDesktop.Run(() => Application.Current!.RequestedThemeVariant = theme);
                 await Eventually(() => TrayDesktop.Get(() => shown.Window.ActualThemeVariant == theme));
-                var pill = TrayDesktop.Get(() => shown.Window.TryFindResource(LookKeys.PicturePill, theme, out var value) && value is ISolidColorBrush brush
-                    ? brush
+                var (pillColor, pillOpacity) = TrayDesktop.Get(() => shown.Window.TryFindResource(LookKeys.PicturePill, theme, out var value) && value is ISolidColorBrush brush
+                    ? (brush.Color, brush.Opacity)
                     : throw new AssertFailedException($"no picture pill in {theme}"));
                 foreach (var item in items.Where(item => item.Name is "white" or "black"))
                 {
@@ -290,7 +290,7 @@ public sealed class PreviewStepButtonsTests
                         var standsOut = Math.Abs(Brightness(ground) - Brightness(color));
                         Assert.IsGreaterThanOrEqualTo(16, standsOut, $"ground against picture: {what}");
                         // Full strength is the pill itself over the picture: a fainter disc could still clear the bar above over black.
-                        var pillOver = Brightness(color) + (pill.Color.G - Brightness(color)) * pill.Color.A / 255d * pill.Opacity;
+                        var pillOver = Brightness(color) + (pillColor.G - Brightness(color)) * pillColor.A / 255d * pillOpacity;
                         Assert.AreEqual(pillOver, Brightness(ground), 4d, $"full strength: {what}");
                         var glyphPixels = rendered.ColorCounts(face.X, face.Y, face.Width, face.Height)
                             .Where(pixel => Brightness(pixel.Key) >= Brightness(ground) + 25)
@@ -301,6 +301,8 @@ public sealed class PreviewStepButtonsTests
                         var restGround = atRest.Commonest(face, 1).Single();
                         Assert.IsLessThanOrEqualTo(standsOut / 2, Math.Abs(Brightness(restGround) - Brightness(color)), $"faint at rest: {what}");
                     }
+
+                    TrayDesktop.Run(shown.Preview.Dismiss);
                 }
             }
         }
@@ -389,6 +391,7 @@ public sealed class PreviewStepButtonsTests
             Assert.IsLessThanOrEqualTo(pictureBottom, back + PreviewStepButtons.ButtonSize, "Previous stays inside picture band");
             Assert.IsGreaterThanOrEqualTo(pictureTop, on, "Next stays inside picture band");
             Assert.IsLessThanOrEqualTo(pictureBottom, on + PreviewStepButtons.ButtonSize, "Next stays inside picture band");
+            shown.Preview.Dismiss();
             return (back, on);
         });
     }

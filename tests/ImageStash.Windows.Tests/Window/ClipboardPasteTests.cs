@@ -157,6 +157,10 @@ public sealed class ClipboardPasteTests
         TestClipboard.Put((TestClipboard.Png, File.ReadAllBytes(shown.Picture("paste from tags.png"))), TestClipboard.Text("pasted words"));
         TrayDesktop.Run(() =>
         {
+            Assert.IsTrue(shown.Preview.IsOpen && shown.Preview.Item?.Id != item.Id && shown.Preview.EditingName);
+            Tap(shown.NameBox, Key.Escape);
+            Tap(shown.PreviewPicture, Key.Escape);
+            Assert.IsFalse(shown.Preview.IsOpen);
             shown.OpenPreview(shown.Listing.Items.Single(each => each.Id == item.Id));
             shown.PreviewTagBox.Focus();
             Type(shown.PreviewTagBox, "typed");
@@ -167,7 +171,7 @@ public sealed class ClipboardPasteTests
         await Eventually(() => TrayDesktop.Get(() => shown.Listing.Items.Count == 3 && shown.Import.Busy is null));
 
         TrayDesktop.Run(() => Assert.AreEqual("paste name", shown.Listing.Items.Single(each => each.Id == item.Id).Name, "no rename was committed"));
-        Assert.IsEmpty(shown.TagsOf(item.Id), "no tag was committed");
+        CollectionAssert.AreEqual(new[] { "typed" }, shown.TagsOf(item.Id).ToList(), "only its own typed tag, never the clipboard's words");
     }
 
     [TestMethod]
@@ -545,7 +549,7 @@ public sealed class ClipboardPasteTests
     /// <summary>One <c>Ctrl+V</c> with focus on what <paramref name="from"/> gives and the notice it raised.</summary>
     private static async Task<string> PasteForNotice(ShownWindow shown, Func<Control> from)
     {
-        var noticed = TrayDesktop.Get(() => shown.Notices.Shown.Count);
+        var previous = TrayDesktop.Get(() => shown.Notices.Shown.LastOrDefault());
         TrayDesktop.Run(() =>
         {
             var focused = from();
@@ -553,7 +557,7 @@ public sealed class ClipboardPasteTests
             Press(focused, Key.V, KeyModifiers.Control);
             Release(focused, Key.V);
         });
-        await Eventually(() => TrayDesktop.Get(() => shown.Notices.Shown.Count > noticed));
+        await Eventually(() => TrayDesktop.Get(() => shown.Notices.Shown.LastOrDefault() is { } latest && !ReferenceEquals(latest, previous)));
         return TrayDesktop.Get(() => shown.Notices.Shown[^1].Text);
     }
 

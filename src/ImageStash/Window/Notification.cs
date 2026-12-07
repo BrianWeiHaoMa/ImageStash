@@ -49,7 +49,7 @@ public sealed class Notification : IDisposable
     /// Where every notifications window stands, told where the stash window stands; none given, one of its own, which
     /// knows no stash window.
     /// </param>
-    /// <param name="displays">Live display list with stable identity when available; falls back to Avalonia's window screens.</param>
+    /// <param name="displays">Live display list with stable identity when available; falls back to Avalonia's window screens. Desktop checks give a display of their own.</param>
     /// <param name="isRecording">Whether a screen recording is currently active: if <see cref="IScreen.ExcludeFromCapture"/> refuses then, the notification window is not shown (G15).</param>
     public Notification(Notices notifications, IQuietWindows quietWindows, IScreen screen, Action<Failure> named, Func<Display?>? on = null, NotificationPlaces? places = null,
         Func<IReadOnlyList<Display>>? displays = null, Func<bool>? isRecording = null)

@@ -57,6 +57,12 @@ public sealed record Settings
     /// <summary>The pinned window's top-left corner on the desktop in physical pixels; null until the user has placed it.</summary>
     public WindowPosition? PinnedPosition { get; init; }
 
+    /// <summary>
+    /// Whether the stash window was pinned (G2, G3): remembered across quits and restarts, cleared by Unpin and Close;
+    /// never carried in an export (G36). A file from an earlier build lacks it and defaults to false (G31).
+    /// </summary>
+    public bool Pinned { get; init; }
+
     // Also the export archive's settings.json, which carries the travelling values under these names (G36).
     internal static readonly JsonSerializerOptions Json = new()
     {

@@ -24,6 +24,9 @@ public sealed class CaptureHiding(Func<CaptureHide> hide, Action<CaptureHide> re
 {
     private CaptureHide slot = CaptureHide.Nothing;
 
+    /// <summary>Whether a capture currently holds the stash window hidden or minimised to put back afterwards (G3).</summary>
+    public bool IsHidden => slot != CaptureHide.Nothing;
+
     /// <summary>What the start of a capture does to the window, as it is now (G2, G3).</summary>
     public static CaptureHide Decide(bool visible, bool pinned, bool minimised, bool dialogUp, bool dragInProgress) =>
         !visible ? CaptureHide.Nothing

@@ -336,7 +336,7 @@ public sealed partial class ThumbnailGridTests
         await TrayDesktop.Get(() => shown.Listing.ShowScope(Scope.All));
         await TransferredStash.EveryTileShows(shown, new() { ["image"] = (uint)red }, "the replaced stash");
         TrayDesktop.Run(() => shown.Listing.Focus(playing.Id));
-        await Eventually(() => Held(playing.FilePath));
+        await Eventually(() => TrayDesktop.Get(() => shown.Grid.IsPlaying(playing)));
         var folder = TrayDesktop.Get(() => shown.Listing.Store!.Folder.Root);
         // The imported item 1 has the replaced item 1's name, file name and revision, and another picture.
         var blue = new SKColor(0x20, 0x30, 0xD0);
@@ -451,7 +451,8 @@ public sealed partial class ThumbnailGridTests
                 var item = shown.Listing.Items.Single(item => item.Id == focused);
                 var picture = rendered.At((int)middle.X, (int)middle.Y) == Colour(item);
                 // The focus ring fills the gap beside the tile: some pixel of the four above the tile's top is near its colour.
-                var ringed = Enumerable.Range(1, 4).Any(up => Near(rendered.At((int)middle.X, (int)(box.Y * rendered.Scaling) - up), ring));
+                // The 1.5-unit selection-ring gap leaves the ring anti-aliased at 100 %, so "near" is the ring's half of each channel.
+                var ringed = Enumerable.Range(1, 4).Any(up => Near(rendered.At((int)middle.X, (int)(box.Y * rendered.Scaling) - up), ring, 128));
                 return (whole: view.Contains(box), picture, ringed, item.Name);
             });
             if (seen is { whole: true, picture: true, ringed: true })
@@ -463,8 +464,8 @@ public sealed partial class ThumbnailGridTests
         }
     }
 
-    private static bool Near(uint colour, uint other) =>
-        Enumerable.Range(0, 3).All(channel => Math.Abs((int)((colour >> (8 * channel)) & 0xFF) - (int)((other >> (8 * channel)) & 0xFF)) < 64);
+    private static bool Near(uint colour, uint other, int within = 64) =>
+        Enumerable.Range(0, 3).All(channel => Math.Abs((int)((colour >> (8 * channel)) & 0xFF) - (int)((other >> (8 * channel)) & 0xFF)) < within);
 
     /// <summary>
     /// Three places on the grid's blank space, on the desktop: the gap between the first two tiles, the space right of

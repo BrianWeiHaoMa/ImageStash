@@ -509,17 +509,17 @@ public sealed class StashWindowTests
         await Task.Delay(500);
 
         CollectionAssert.AreEqual(inOrder, drags.Dragged.Single().ToList(), "every selected tile's file, in the grid's order (G9)");
-        TrayDesktop.Run(() => Assert.IsTrue(shown.Window.DragInProgress && shown.Window.IsVisible, "the flyout stays while its drag is in progress (G2)"));
+        TrayDesktop.Run(() =>
+        {
+            Assert.IsTrue(shown.Window.DragInProgress && shown.Window.IsVisible, "the flyout stays while its drag is in progress (G2)");
+            CollectionAssert.AreEquivalent(items.Select(item => item.Id).ToList(), shown.Listing.Selection.ToList(), "the press did not collapse the selection");
+        });
         Assert.AreEqual(0, shown.Uses(), "no use before the drop has landed (G10)");
 
         TrayDesktop.Run(() => drop.SetResult(Outcome<bool>.Of(true)));
         await Eventually(() => shown.Uses() == 3);
 
-        TrayDesktop.Run(() =>
-        {
-            Assert.IsFalse(shown.Window.DragInProgress);
-            CollectionAssert.AreEquivalent(items.Select(item => item.Id).ToList(), shown.Listing.Selection.ToList(), "the press did not collapse the selection");
-        });
+        TrayDesktop.Run(() => Assert.IsFalse(shown.Window.DragInProgress));
         await Eventually(() => TrayDesktop.Get(() => !shown.Window.IsVisible));
     }
 
@@ -847,7 +847,7 @@ public sealed class StashWindowTests
 
     /// <summary>The footer's busy words while one shows, else null.</summary>
     private static string? BusyText(ShownWindow shown) =>
-        shown.Window.GetVisualDescendants().OfType<ProgressBar>().SingleOrDefault(bar => bar.IsEffectivelyVisible && bar.Parent is StackPanel)?.Parent is StackPanel row
+        shown.Window.GetVisualDescendants().OfType<ProgressBar>().SingleOrDefault(bar => bar.IsEffectivelyVisible && bar.Parent is DockPanel)?.Parent is DockPanel row
             ? row.Children.OfType<TextBlock>().Single().Text
             : null;
 

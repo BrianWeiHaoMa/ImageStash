@@ -139,7 +139,23 @@ public static class OpenedWith
         string.Join(" | ", WholeRow(stash, id).Split(" | ").Where(column => !columns.Any(left => column.StartsWith(left + "="))));
 
     /// <summary>Whether the file at <paramref name="path"/> holds <paramref name="bytes"/>: a Recycle Bin's choice of what to refuse.</summary>
-    public static bool Holds(string path, byte[] bytes) => File.Exists(path) && File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes);
+    public static bool Holds(string path, byte[] bytes)
+    {
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        // Sharing writes: a rewrite landing meanwhile reads as not yet these bytes, never as a sharing violation.
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (stream.Length != bytes.Length)
+        {
+            return false;
+        }
+
+        var actual = new byte[bytes.Length];
+        return stream.ReadAtLeast(actual, actual.Length, throwOnEndOfStream: false) == bytes.Length && actual.AsSpan().SequenceEqual(bytes);
+    }
 
     /// <summary>
     /// The bytes of every file in the test Recycle Bin, as hashes; a file a scanner holds for a moment as it arrives (E3)

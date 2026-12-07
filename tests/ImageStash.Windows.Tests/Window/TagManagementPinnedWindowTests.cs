@@ -41,6 +41,7 @@ public sealed class TagManagementPinnedWindowTests
         await Eventually(() => TrayDesktop.Get(() => source.ContextMenu is { IsOpen: true } menu &&
             menu.Items.OfType<MenuItem>().First().Bounds.Height > 0));
         var pin = TrayDesktop.Get(() => ShownTagLists.Entry(source.ContextMenu!, "Pin tag"));
+        var noticesBefore = TrayDesktop.Get(() => shown.Notices.Shown.ToArray());
 
         TestMouse.Click(await HitPoint(pin));
         await Eventually(() => TrayDesktop.Get(() => shown.Listing.IsPinned("beta")));
@@ -50,7 +51,7 @@ public sealed class TagManagementPinnedWindowTests
         }
 
         await Eventually(() => TrayDesktop.Get(() => shown.ShownChips().Skip(4).FirstOrDefault() == "#beta"));
-        TrayDesktop.Run(() => Assert.IsEmpty(shown.Notices.Shown, "pinning raises no notice"));
+        TrayDesktop.Run(() => CollectionAssert.AreEqual(noticesBefore, shown.Notices.Shown.ToArray(), "pinning raises no notice"));
 
         var afterPin = origin == "chip"
             ? TrayDesktop.Get(() => shown.Chip("#beta"))

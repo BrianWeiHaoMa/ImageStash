@@ -362,7 +362,7 @@ public sealed partial class Listing
 
     /// <summary>
     /// Hot, Recent, Favorites or All: clears the search and shows that scope (G4); <paramref name="byPerson"/> false for the
-    /// window's own, as an import's end and a paste's return to Recent, which are not the person's change (G12). A scope's
+    /// window's own, as an import's end and a use's clean start, which are not the person's change (G12). A scope's
     /// chip and its key go through <see cref="ChooseScope(Scope, long?)"/>, which may keep the search instead.
     /// </summary>
     public Task ShowScope(Scope scope, bool byPerson = true) => ShowScope(scope, byPerson, input: null);
@@ -392,7 +392,7 @@ public sealed partial class Listing
         resetPending = false;
         if (ListingOrder.Holds(scope))
         {
-            // A paste that hid the flyout chooses Recent with its first item selected.
+            // A paste that hid the flyout starts clean in its scope with its first item selected.
             order.RequestHeldOrder();
         }
 

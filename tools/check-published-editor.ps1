@@ -304,7 +304,15 @@ try {
     Check ((Toggled $text) -and ((Elements $root 'Trim' $button).Count -eq 0) -and ((Elements $root $name ([Windows.Automation.ControlType]::Text)).Count -ge 1)) "the editor is on '$name' with Text current and no Trim, a still's (G16, G20)"
 
     # G21: Caption bar on the Text row, then a click on the picture adds a bar with its field open for the words typed.
-    ClickOn (One (Elements $root 'Caption bar' $button) "the Text row's Caption bar")
+    # A notice an earlier phase raised in the window, its time held while the window was hidden, may lie over the
+    # Text row (G16): its Close takes it away, so the real click reaches the row.
+    foreach ($close in @(Elements $root 'Close' $button)) { $close.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+    Need (WaitFor { (Elements $root 'Close' $button).Count -eq 0 } 3000) "the notices in the window closed by their Close (G16)"
+    # The real pointer hits only what a frame has drawn: the Text row shows with the editor, so give it a frame first.
+    Start-Sleep -Milliseconds 300
+    $captionBar = One (Elements $root 'Caption bar' $button) "the Text row's Caption bar"
+    ClickOn $captionBar
+    Need (WaitFor { Toggled $captionBar } 2000) "a real click on the Text row's Caption bar chose it (G21)"
     $head = (One (Elements $root 'Back' $button) "the editor's Back").Current.BoundingRectangle
     $tools = $text.Current.BoundingRectangle
     $whole = $root.Current.BoundingRectangle

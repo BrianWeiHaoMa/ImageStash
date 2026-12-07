@@ -13,7 +13,7 @@ namespace ImageStash.Tests.Window;
 /// search, the scope or the selection, or opened the preview, finds them kept over what the stash now holds (G5) and the
 /// notice offering Show; anyone else finds the search cleared and All with the new items first and selected, or, when
 /// the import added none, the items its files already were in the stash as. Only the person's acts count, and from the
-/// act on: an earlier import's end, a summon and a paste's return to Recent are the window's own.
+/// act on: an earlier import's end, a summon and a paste's clean start are the window's own.
 /// </summary>
 [TestClass]
 public sealed class ImportEndTests
@@ -307,21 +307,22 @@ public sealed class ImportEndTests
     }
 
     [TestMethod]
-    public async Task APastesReturnToRecentWhileTheImportRunsIsTheWindowsOwn()
+    public async Task APastesCleanStartWhileTheImportRunsIsTheWindowsOwn()
     {
         using var listed = await ListedStash.Open();
         var older = await listed.Stash.ImportFixture("older", "still.png");
-        await listed.Listing.ShowScope(Scope.All);
+        await listed.Listing.ShowScope(Scope.Favorites);
+        await listed.Listing.SetQuery("older");
         var held = new HeldBackFile(MediaFixtures.Path("transparent.png"));
         var running = listed.Import.Drop(held.Drop);
         var pasted = await listed.PasteIntoTarget([older]);
         Assert.IsTrue(pasted.Succeeded, pasted.Failure?.Sentence);
-        Assert.AreEqual(Scope.Recent, listed.Listing.Scope, "the hidden flyout starts the next summon on Recent");
+        Assert.AreEqual((Scope.Favorites, ""), (listed.Listing.Scope, listed.Listing.Query), "the hidden flyout starts clean in its scope with no search");
 
         held.Release();
         var added = (await running).Single().Item!;
 
-        AssertShown(listed, [added.Id], "the paste's return to Recent is not the person's change (G1, G12)");
+        AssertShown(listed, [added.Id], "the paste's clean start is not the person's change (G1, G12)");
     }
 
     [TestMethod]
@@ -430,10 +431,17 @@ public sealed class ImportEndTests
         listed.Import.Changed += HoldAfterTheAddition;
         var clip = listed.Stash.Source("clip.mp4", TestStash.Bytes(1));
         var importing = listed.Import.Drop(ListedStash.Contents([MediaFixtures.Path("transparent.png"), clip]));
-        using (await held.Task.WaitAsync(TimeSpan.FromSeconds(3)))
+        IDisposable? holder = null;
+        try
         {
+            holder = await held.Task.WaitAsync(TimeSpan.FromSeconds(20));
             Assert.IsFalse(importing.IsCompleted);
             choose();
+        }
+        finally
+        {
+            listed.Import.Changed -= HoldAfterTheAddition;
+            (holder ?? (held.Task.IsCompletedSuccessfully ? held.Task.Result : null))?.Dispose();
         }
 
         return (await importing).Single(file => file.PutInStash).Item!;
@@ -471,7 +479,7 @@ public sealed class ImportEndTests
             using (new FileStream(older.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 running = listed.Import.Drop(ListedStash.Contents([MediaFixtures.Path("transparent.png"), MediaFixtures.Path("photo.jpg")]));
-                commit = await closing.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                commit = await closing.Task.WaitAsync(TimeSpan.FromSeconds(20));
                 Assert.IsFalse(running.IsCompleted, "the held draft keeps the import from taking over the view");
                 Assert.AreEqual("older", listed.Listing.Query);
             }

@@ -92,7 +92,7 @@ public sealed class CaptureDesk : IDisposable
 
     /// <param name="activations">The seam the card takes the activation through, instead of the one that shows the notification.</param>
     /// <param name="midScreen">The notifications shown above <see cref="TrayIconMidScreen.Icon"/> instead of the tray.</param>
-    public static async Task<CaptureDesk> Open(string[]? pictures = null, IQuietWindows? activations = null, TimeSpan? heldFileRetry = null, ITarget? platformTarget = null, bool midScreen = false)
+    public static async Task<CaptureDesk> Open(string[]? pictures = null, IQuietWindows? activations = null, TimeSpan? heldFileRetry = null, ITarget? platformTarget = null, bool midScreen = false, Func<IReadOnlyList<Display>>? displays = null)
     {
         var pointer = TestMouse.PutBackAfterwards();
         var shown = ShownWindow.Open(platformTarget: platformTarget);
@@ -108,14 +108,14 @@ public sealed class CaptureDesk : IDisposable
         {
             // As the app places every notifications window clear of the stash window.
             var places = new NotificationPlaces();
-            var notification = new Notification(notifications, quiet, new WindowsScreen(), _ => { }, places: places);
+            var notification = new Notification(notifications, quiet, new WindowsScreen(), _ => { }, places: places, displays: displays);
             var capture = new CaptureNotification(stacks, shown.Listing, shown.Handoff, activations ?? quiet, heldFileRetry ?? HeldFileRetry.Duration, targets: platformTarget ?? shown.Target);
             shown.Window.Follow(notification, capture);
             places.Follow(shown.Window);
             // As the app draws and follows each other display's stack.
             stacks.Opened += (stack, display) =>
             {
-                var standing = new Notification(stack, quiet, new WindowsScreen(), _ => { }, () => display, places);
+                var standing = new Notification(stack, quiet, new WindowsScreen(), _ => { }, () => display, places, displays);
                 shown.Window.FollowNotification(standing);
                 elsewhere.Add(standing);
             };
@@ -471,6 +471,8 @@ public sealed class RefusedActivation : IQuietWindows
     public Outcome ShowOnly(Avalonia.Controls.Window window, IReadOnlyList<PixelRect> parts) => throw new NotSupportedException("The notification is shown whole by the real seam.");
 
     public Outcome<IDisposable> TakeActivation(Avalonia.Controls.Window window) => new Failure("Activate the notification", window.Title ?? "", "it could not be brought to the front");
+
+    public bool BringToFront(Avalonia.Controls.Window window) => false;
 
     public void RoundCorners(Avalonia.Controls.Window window) => throw new NotSupportedException("The notification is rounded by the real seam.");
 

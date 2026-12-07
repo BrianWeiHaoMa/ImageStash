@@ -342,6 +342,7 @@ public sealed class TextFieldTests
         // units, stands over its right part and leaves its left part clear for the press below.
         var primary = DisplayPlaces.Primary();
         var item = (await shown.OpenStash(shown.Picture("grey.png", DisplayPlaces.Scaled(primary, 200), DisplayPlaces.Scaled(primary, 150), (_, _) => Grey))).Single();
+        TransferredStash.CloseNotices(shown);
         await EditorOverlayTests.Open(shown, item);
         var window = TrayDesktop.Get(() => shown.Window.TryGetPlatformHandle()!.Handle);
         // The real pointer lands where the last rendered frame drew things.

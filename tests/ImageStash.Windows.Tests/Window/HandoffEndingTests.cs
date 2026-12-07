@@ -8,18 +8,19 @@ namespace ImageStash.Windows.Tests.Window;
 /// <summary>
 /// How a copy and a drag-out end on the real window: a drop that landed hides the flyout as Enter's paste does, one that
 /// did not leaves it up (G2); the flyout's first hide after a tray summon's copy, or after the landed drop, leaves the next
-/// summon on Recent with no search and the item handed over first and selected alone (G1).
+/// summon clean in the scope it was left on with no search and that scope's first item selected alone (G1).
 /// </summary>
 [TestClass]
 public sealed class HandoffEndingTests
 {
     [TestMethod]
-    public async Task ADropThatLandedHidesTheFlyoutAndTheNextSummonShowsRecentWithTheDraggedItemFirstAndAlone()
+    public async Task ADropThatLandedHidesTheFlyoutAndTheNextSummonKeepsItsScopeCleanWithItsFirstItemSelectedAlone()
     {
         var drags = new PresetDrags();
         using var shown = ShownWindow.Open(drags);
         var items = await shown.OpenStash(shown.Picture("my cat.png"), shown.Picture("my dog.png"), shown.Picture("bore.png"));
         var cat = items.Single(item => item.Name == "my cat");
+        var bore = items.Single(item => item.Name == "bore");
         var drop = new TaskCompletionSource<Outcome<bool>>();
         drags.Pending = drop.Task;
         TrayDesktop.Run(() =>
@@ -44,17 +45,17 @@ public sealed class HandoffEndingTests
             Assert.IsTrue(shown.Window.IsActive, "ImageStash keeps focus through the drop");
             drop.SetResult(Outcome<bool>.Of(true));
         });
-        // The use recorded, then Recent read for the next summon (G1, G10).
-        await ShownWindow.Eventually(() => shown.Uses() == 1 && TrayDesktop.Get(() => !shown.Window.IsVisible && shown.Listing.Settled && shown.Listing.Scope == Scope.Recent && shown.Listing.Query == ""));
+        // The use recorded, then the scope read cleanly for the next summon (G1, G10).
+        await ShownWindow.Eventually(() => shown.Uses() == 1 && TrayDesktop.Get(() => !shown.Window.IsVisible && shown.Listing.Settled && shown.Listing.Scope == Scope.All && shown.Listing.Query == ""));
         TrayDesktop.Run(shown.Window.SummonFromTray);
         await TrayDesktop.Get(() => shown.Listing.Settle());
 
         TrayDesktop.Run(() =>
         {
-            Assert.AreEqual(Scope.Recent, shown.Listing.LitChip, "Recent after a landed drag-out (G1)");
+            Assert.AreEqual(Scope.All, shown.Listing.LitChip, "keeps its scope after a landed drag-out (G1)");
             Assert.AreEqual("", shown.Search.Text ?? "", "with no search");
-            Assert.AreEqual(cat.Id, shown.Listing.Items[0].Id, "the item dragged out first");
-            CollectionAssert.AreEqual(new[] { cat.Id }, shown.Listing.Selection.ToList(), "and selected alone");
+            Assert.AreEqual(bore.Id, shown.Listing.Items[0].Id, "All's newest item first");
+            CollectionAssert.AreEqual(new[] { bore.Id }, shown.Listing.Selection.ToList(), "and selected alone");
         });
     }
 
@@ -87,11 +88,12 @@ public sealed class HandoffEndingTests
     }
 
     [TestMethod]
-    public async Task AfterATraySummonsCopyTheFlyoutsHideLeavesTheNextSummonOnRecentWithTheCopiedItemFirstAndAlone()
+    public async Task AfterATraySummonsCopyTheFlyoutsHideLeavesTheNextSummonCleanInItsScopeWithItsFirstItemSelectedAlone()
     {
         using var shown = ShownWindow.Open();
         var items = await shown.OpenStash(shown.Picture("my cat.png"), shown.Picture("my dog.png"), shown.Picture("bore.png"));
         var cat = items.Single(item => item.Name == "my cat");
+        var bore = items.Single(item => item.Name == "bore");
         TrayDesktop.Run(() =>
         {
             shown.Window.Hide();
@@ -121,10 +123,10 @@ public sealed class HandoffEndingTests
 
         TrayDesktop.Run(() =>
         {
-            Assert.AreEqual(Scope.Recent, shown.Listing.LitChip, "Recent after a copy's hide (G1)");
+            Assert.AreEqual(Scope.All, shown.Listing.LitChip, "keeps its scope after a copy's hide (G1)");
             Assert.AreEqual("", shown.Search.Text ?? "", "with no search");
-            Assert.AreEqual(cat.Id, shown.Listing.Items[0].Id, "the item just copied first");
-            CollectionAssert.AreEqual(new[] { cat.Id }, shown.Listing.Selection.ToList(), "and selected alone");
+            Assert.AreEqual(bore.Id, shown.Listing.Items[0].Id, "All's newest item first");
+            CollectionAssert.AreEqual(new[] { bore.Id }, shown.Listing.Selection.ToList(), "and selected alone");
         });
     }
 }

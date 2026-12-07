@@ -447,6 +447,12 @@ try {
     $null = WaitFor { $script:shownAfter = [StashWindows]::ClickTrayIcon($copy.Id, 2000); $script:shownAfter -ge 0 } 60000
     Need ($shownAfter -ge 0) 'the copy never showed its window from the tray'
     Need (WaitFor { (Counted (Root)) -ne '' } 20000) 'the copy never listed the demo stash'
+    # The posted tray click shows the window without the foreground when this script's console lacks it, so the Esc
+    # would go elsewhere: a real click on the empty search box brings it in front first.
+    if (-not (WaitFor { [ReadmeDesk]::Foreground() -eq (StashWindow) } 2000)) {
+        ClickOn (One (Elements (Root) 'Search your stash' $edit) 'the search box')
+        Need (WaitFor { [ReadmeDesk]::Foreground() -eq (StashWindow) } 3000) 'the window shown from the tray did not come to the front for a click on its search box'
+    }
     $null = [ReadmeDesk]::Press([uint16[]]@(0x1B))
     Need (WaitFor { [StashWindows]::Showing($copy.Id) -eq '' } 5000) 'Esc did not hide the window shown from the tray'
 
@@ -501,6 +507,10 @@ try {
     $scene = 'editor'
     ClickOn (One (Elements $root 'Edit' $button) "the preview's Edit")
     $tool = $null
+    # A UI Automation search while the editor is still opening leaves every later search of the window failing with
+    # E_FAIL (seen under EditorOverlay), so the first one waits until it has opened.
+    Start-Sleep -Seconds 3
+    $root = Root
     Need (WaitFor { $script:tool = One (Elements $root 'Text' $button) "the tool row's Text"; ($script:tool.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [Windows.Automation.ToggleState]::On) -and ((Elements $root 'Meme' $button).Count -eq 1) -and ((Elements $root 'Click the picture to add text' $text).Count -eq 1) } 5000) "the preview's Edit did not open the editor with the Text tool and its row (Meme, ""Click the picture to add text"")"
     Take 'editor' ([ReadmeDesk]::FrameRect((StashWindow))) 12 0
 

@@ -87,9 +87,9 @@ public sealed partial class ColorPickerTests
             ShownWindow.Type(hex, "#FF7A1A");
             ShownWindow.Tap(hex, Key.Enter);
             Assert.AreEqual(new Rgba(255, 122, 26, 255), Text(editor).Fill, "a hex colours the text");
-            Assert.AreEqual(Color.FromRgb(255, 122, 26), MoreSwatchFill(editor), "shown inside More");
             ShownWindow.Tap(hex, Key.Escape);
             Assert.IsNull(Picker(editor));
+            Assert.AreEqual(Color.FromRgb(255, 122, 26), MoreSwatchFill(editor), "shown inside More");
         });
 
         await Task.Delay(200);
@@ -100,12 +100,16 @@ public sealed partial class ColorPickerTests
             Assert.IsTrue(Named(Picker(editor)!, "Auto") is ToggleButton { IsChecked: true }, "the outline's picker offers Auto, the Meme's own (G21)");
             ShownWindow.RaiseClick((Button)Named(Picker(editor)!, "None")!);
             Assert.AreEqual(Outline.None, Text(editor).Outline, "None");
+            ShownWindow.Tap(editor.Canvas, Key.Escape);
             Assert.IsTrue(OutlineSwatchShows(editor).Struck, "the swatch struck through");
+            ShownWindow.RaiseClick(editor.Button("Outline color"));
             ShownWindow.RaiseClick((Button)Named(Picker(editor)!, "Auto")!);
             Assert.AreEqual(Outline.Auto, Text(editor).Outline, "Auto");
+            ShownWindow.Tap(editor.Canvas, Key.Escape);
             var auto = LayerComposer.AutoOutline(Text(editor).Fill);
             Assert.AreEqual(ToColor(auto), OutlineSwatchShows(editor).Ring, "the swatch's ring in Auto's colour for the fill");
             Assert.IsFalse(OutlineSwatchShows(editor).Struck);
+            ShownWindow.RaiseClick(editor.Button("Outline color"));
             var hex = (TextBox)Named(Picker(editor)!, "Hex")!;
             hex.Focus();
             hex.SelectAll();
@@ -113,6 +117,7 @@ public sealed partial class ColorPickerTests
             ShownWindow.Tap(hex, Key.Enter);
             Assert.AreEqual(Outline.Of(new Rgba(0, 0xC0, 0, 255)), Text(editor).Outline, "a colour of its own");
             Assert.IsFalse(Named(Picker(editor)!, "Auto") is ToggleButton { IsChecked: true } || Named(Picker(editor)!, "None") is ToggleButton { IsChecked: true }, "neither Auto nor None then");
+            ShownWindow.Tap(hex, Key.Escape);
             Assert.AreEqual(Color.FromRgb(0, 0xC0, 0), OutlineSwatchShows(editor).Ring);
         });
     }
@@ -214,12 +219,9 @@ public sealed partial class ColorPickerTests
             editor.Click(0.5, 0.25);
             ShownWindow.Type(editor.Field!, "hi");
             ShownWindow.Tap(editor.Field!, Key.Enter, KeyModifiers.Control);
-            // The import's notice would lie over the picker's foot for its six seconds; the user's × closes it.
-            foreach (var close in shown.Window.GetVisualDescendants().OfType<Button>().Where(button => button.IsEffectivelyVisible && AutomationProperties.GetName(button) == "Close" && button.GetVisualAncestors().Any(parent => parent.GetType().Name == "NoticeCard")).ToList())
-            {
-                ShownWindow.RaiseClick(close);
-            }
         });
+        // The import's notice would lie over the picker's foot for its six seconds; close and finish its fade.
+        TransferredStash.CloseNotices(shown);
 
         // Opened with no recent colour yet; every colour the editor keeps, and one more, then entered in its hex as a
         // person would, the card growing as Recent fills.

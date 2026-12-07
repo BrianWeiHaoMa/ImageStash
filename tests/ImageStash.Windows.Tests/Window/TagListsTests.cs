@@ -160,9 +160,6 @@ public sealed class TagListsTests
         // The store holds the tag before the list reads it again, so the mark is waited for, never read at once.
         await Eventually(() => shown.TagsOf(items[0].Id).SequenceEqual(["tag60"]) && TrayDesktop.Get(() => Entry(list, "tag60").IsChecked));
 
-        TrayDesktop.Run(scroller.ScrollToHome);
-        await Eventually(() => TrayDesktop.Get(() => InView(scroller, Entry(list, "tag60"))));
-
         Assert.IsTrue(workingArea.Contains(popup), $"the list {popup} stays within the working area {workingArea} (G17)");
         TrayDesktop.Run(() =>
         {

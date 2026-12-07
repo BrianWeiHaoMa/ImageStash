@@ -43,6 +43,7 @@ public sealed class SettingsTests
         Assert.AreEqual(880, root.GetProperty("pinnedSize").GetProperty("width").GetDouble());
         Assert.AreEqual(620, root.GetProperty("pinnedSize").GetProperty("height").GetDouble());
         Assert.AreEqual(JsonValueKind.Null, root.GetProperty("pinnedPosition").ValueKind);
+        Assert.IsFalse(root.GetProperty("pinned").GetBoolean());
         Assert.IsTrue(load.FirstRun);
     }
 
@@ -68,6 +69,7 @@ public sealed class SettingsTests
             FlyoutSize = new WindowSize(500, 700),
             PinnedSize = new WindowSize(1200, 800),
             PinnedPosition = new WindowPosition(-1500, 60),
+            Pinned = true,
         };
 
         Settings.Write(scratch.Path, chosen, ShortRetry);
@@ -136,6 +138,7 @@ public sealed class SettingsTests
         Assert.AreEqual(WindowSize.FlyoutDefault, settings.FlyoutSize);
         Assert.AreEqual(WindowSize.PinnedDefault, settings.PinnedSize);
         Assert.IsNull(settings.PinnedPosition);
+        Assert.IsFalse(settings.Pinned);
         Assert.AreEqual(@"D:\Stash", settings.StashFolder);
     }
 
@@ -298,6 +301,7 @@ public sealed class SettingsTests
             FlyoutSize = new WindowSize(500, 700),
             PinnedSize = new WindowSize(900, 650),
             PinnedPosition = new WindowPosition(4, 5),
+            Pinned = true,
             MoveCopyInProgress = @"E:\New",
         };
         var travelling = new TravellingSettings(new Shortcuts { Record = "Ctrl+Alt+R" }, false, 60, false, false, Theme.Light);

@@ -172,6 +172,20 @@ public sealed class ShownWindow : IDisposable
         var card = (Control)picker.Child!;
         Dispatcher.UIThread.RunJobs();
         card.UpdateLayout();
+        if (card.GetVisualDescendants().OfType<Button>().FirstOrDefault(button => AutomationProperties.GetName(button) == tag) is { } found)
+        {
+            return found;
+        }
+
+        // Virtualized rows outside the viewport are realized only once scrolled into view.
+        var index = picker.Entries.ToList().FindIndex(entry => entry.Tag == tag);
+        if (index >= 0 && card.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is { } scroller)
+        {
+            scroller.Offset = new Vector(scroller.Offset.X, index * 30.0);
+            Dispatcher.UIThread.RunJobs();
+            card.UpdateLayout();
+        }
+
         return card.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == tag);
     }
 
@@ -276,6 +290,11 @@ public sealed class ShownWindow : IDisposable
         return await Dispatcher.UIThread.InvokeAsync(async () =>
         {
             await Listing.StashOpened(store);
+            if (pictures.Length == 0)
+            {
+                return (IReadOnlyList<StashItem>)[];
+            }
+
             var results = await Import.Drop(new DropContents(pictures.Select(path => new DroppedItem(Path.GetFileName(path), path, null, IsFolder: false)).ToList(), false, false, []));
             return (IReadOnlyList<StashItem>)results.Select(file => file.Item!).ToList();
         });
@@ -581,7 +600,8 @@ public sealed class ShownWindow : IDisposable
     private MenuItem Entry(string label) => openMenu!.Items.OfType<MenuItem>().Single(item => item.IsVisible && Label(item) == label);
 
     /// <summary>A menu entry's words as they show: a doubled underscore shows as one.</summary>
-    private static string Label(MenuItem item) => ((string)item.Header!).Replace("__", "_");
+    private static string Label(MenuItem item) =>
+        item.Header is string text ? text.Replace("__", "_") : AutomationProperties.GetName(item) ?? "";
 
     /// <summary>The centre of the item's tile on the desktop, in physical pixels, where a real click reaches it.</summary>
     public PixelPoint TileOnScreen(long id) => Window.PointToScreen(Centre(id));
@@ -609,7 +629,7 @@ public sealed class ShownWindow : IDisposable
             var keeper = new SettingsKeeper(settingsFolder, Store.Settings.Load(settingsFolder, HeldFileRetry.Duration), HeldFileRetry.Duration, SettingsKeeper.Quiet, _ => { });
             var quietWindows = new NoTrayIcon();
             var seams = new PlatformSeams(null!, null!, null!, null!, null!, quietWindows, drags ?? (IClipboardAndDrops)new WindowsClipboardAndDrops(), dialogs ?? (IDialogsAndExplorer)new WindowsDialogsAndExplorer(), null!, platformTarget ?? targets, new WindowsScreen(), fonts ?? new WindowsFonts(), new WindowsBorderDrag(), new WindowsWindowOrder());
-            var handoff = new Handoff(listing, notices, new NotificationStacks(notifications), seams.ClipboardAndDrops, seams.Target, new StoppedClock(), HeldFileRetry.Duration, HeldClipboard.Retry);
+            var handoff = new Handoff(listing, notices, new NotificationStacks(notifications), seams.ClipboardAndDrops, seams.Target, TimeProvider.System, HeldFileRetry.Duration, HeldClipboard.Retry);
             var import = new Import(listing, notices, HeldFileRetry.Duration);
             var editing = new Editing(listing, notices, handoff, FinishedPicture.Render, new ColorChoices(), HeldFileRetry.Duration);
             var openWith = new OpenWith(listing, notifications, editing, seams.DialogsAndExplorer, LocalClock.Instance, action => Dispatcher.UIThread.Post(action));

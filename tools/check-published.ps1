@@ -268,9 +268,11 @@ try {
     Check (WaitFor { (RunValue) -eq $expectedRun } 20) 'after the first ended, a fresh launch runs and writes the Run value again at its start'
     Check (-not $fresh.HasExited) 'after the first ended, a fresh launch keeps running'
     Check (WaitFor { Test-Path $openWithMarker -PathType Leaf } 20) "after the first ended, the fresh launch made $openWithMarker again at its start"
-    # Settings from an earlier run, so no first run: a launch by hand shows the window as a tray click would, above the
-    # tray; a start as Windows makes it at sign-in, with the Run value's argument, shows none (G3).
-    Check (WaitFor { [StashWindows]::Showing($fresh.Id) -eq 'flyout' } 5) "the fresh launch by hand shows the stash window above the tray as a tray click would, and no other (G3, F4): '$([StashWindows]::Showing($fresh.Id))'"
+    # Settings from an earlier run, so no first run: a launch by hand reopens pinned when the previous run ended pinned
+    # (as the first run did) and otherwise shows the flyout above the tray; a start at sign-in shows none (G2, G3).
+    $savedPinned = (Get-Content -Raw -Path $settingsFile | ConvertFrom-Json).pinned -eq $true
+    Check $savedPinned "the first run's pinned state was persisted to $settingsFile (G2, G3)"
+    Check (WaitFor { [StashWindows]::Showing($fresh.Id) -eq 'pinned' } 5) "the fresh launch by hand shows the stash window pinned, as the first run left it, and no other (G2, G3, F4): '$([StashWindows]::Showing($fresh.Id))'"
     Stop-Process -Id $fresh.Id -Force
     $fresh.WaitForExit()
     $signedIn = Start-Process -FilePath $exe -ArgumentList ([StashWindows]::SignInArgument) -PassThru
@@ -284,6 +286,8 @@ try {
     Set-Content -Path $blocker -Value 'a file where a folder should be'
     $settings = Get-Content -Raw -Path $settingsFile | ConvertFrom-Json
     $settings.stashFolder = Join-Path $blocker 'stash'
+    # The first run left the window remembered as pinned (G2): cleared, so this launch and the phases after it meet the flyout.
+    $settings.pinned = $false
     $settings | ConvertTo-Json -Depth 5 | Set-Content -Path $settingsFile -Encoding UTF8
     # Gone, so a start that ignored the setting and opened the default location would show by recreating it.
     Remove-Item -Path $stash -Recurse -Force

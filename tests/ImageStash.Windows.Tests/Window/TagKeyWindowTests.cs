@@ -1,5 +1,7 @@
+using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using ImageStash.Windows.Tests.Support;
 using static ImageStash.Windows.Tests.Support.ShownWindow;
 
@@ -202,7 +204,7 @@ public sealed class TagKeyWindowTests
         TrayDesktop.Run(() =>
         {
             Assert.AreEqual("Add tags · Ctrl+T", shown.PreviewTagBox.PlaceholderText);
-            Assert.AreEqual("Add tags · Ctrl+T", shown.TagBox.PlaceholderText);
+            Assert.AreEqual("Add tags · Ctrl+T", shown.TagField.Field.GetVisualDescendants().OfType<TextBox>().Single().PlaceholderText);
         });
     }
 }

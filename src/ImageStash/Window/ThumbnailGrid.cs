@@ -141,6 +141,9 @@ public sealed partial class ThumbnailGrid : Control
     /// <summary>Stops any playing animation immediately when the thumbnail size changes, so a fast round-trip always re-reads from disk (G6).</summary>
     public void StopPlayback() => playback.Play(null);
 
+    /// <summary>Whether <paramref name="item"/> currently has a playing animation frame in the grid.</summary>
+    internal bool IsPlaying(StashItem item) => playback.Frame(ThumbnailKey.Of(item, size())) is not null;
+
     /// <summary>Set while the preview covers the grid, whose animation is then the one playing, so no tile plays (G6).</summary>
     public bool Covered
     {

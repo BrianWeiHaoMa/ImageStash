@@ -266,11 +266,12 @@ public sealed class ListingSelectionTests
     }
 
     [TestMethod]
-    public async Task OfAPastesStartOnRecentAndAnImportsEndBeforeOneSummonTheLaterDecides()
+    public async Task OfAPastesCleanStartAndAnImportsEndBeforeOneSummonTheLaterDecides()
     {
         using var listed = await ListedStash.Open();
         var cat = await listed.Stash.ImportFixture("cat", "transparent.png");
-        await listed.Listing.Refresh();
+        await listed.Summon();
+        await listed.Listing.ShowScope(Scope.Recent);
 
         await listed.PasteIntoTarget([cat]);
         Assert.AreEqual(Scope.Recent, listed.Listing.Scope);
@@ -282,11 +283,16 @@ public sealed class ListingSelectionTests
         CollectionAssert.Contains(added.ToList(), listed.Listing.Items[0].Id);
 
         listed.Stash.Clock.Now += TimeSpan.FromSeconds(1);
+        await listed.Import.Drop(Contents([MediaFixtures.Path("transparent.png")]));
+        await listed.Listing.Settle();
+        CollectionAssert.AreEqual(new[] { cat.Id }, listed.Listing.Selection.ToList(), "duplicate import selected the existing item in All (G12)");
         await listed.PasteIntoTarget([cat]);
         await listed.Summon();
 
-        Assert.AreEqual(Scope.Recent, listed.Listing.Scope, "the paste came later");
-        CollectionAssert.AreEqual(new[] { cat.Id }, listed.Listing.Selection.ToList());
+        Assert.AreEqual(Scope.All, listed.Listing.Scope, "the paste kept All and came later");
+        CollectionAssert.AreEqual(new[] { listed.Listing.Items[0].Id }, listed.Listing.Selection.ToList(), "the paste's clean start replaced the import's selection with All's first item");
+        CollectionAssert.Contains(added.ToList(), listed.Listing.Items[0].Id);
+        Assert.AreNotEqual(cat.Id, listed.Listing.Selection.Single());
     }
 
     /// <summary>Three new pictures dropped in one batch; answers their identities.</summary>

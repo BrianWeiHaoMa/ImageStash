@@ -134,9 +134,9 @@ public sealed partial class Handoff
     /// nothing: behind a hidden flyout its failure is a notification where the fallback's would stand, since a notice in
     /// the window would wait for the next summon (G8, G35). One use is recorded after the keystroke, or once the copy alone is made (G10).
     /// The notification stands on the display <paramref name="hide"/> says the stash window stood on as the paste was
-    /// asked (G16). A paste that hid the flyout starts the next summon on Recent once its use is recorded, unless the
-    /// window was shown again meanwhile, whose search and selection are the person's; one the flyout stayed up through
-    /// leaves that start to its next hide (G1, <c>HandoffEnding.cs</c>). The one-at-a-time gate is held
+    /// asked (G16). A paste that hid the flyout starts the next summon clean in the scope it was left on once its use is
+    /// recorded, unless the window was shown again meanwhile, whose search and selection are the person's; one the flyout
+    /// stayed up through leaves that start to its next hide (G1, <c>HandoffEnding.cs</c>). The one-at-a-time gate is held
     /// from the write through the keystroke, so nothing else ImageStash writes lands on the clipboard before the target
     /// pastes it, and so are the items' file names, so no other item comes under them before then.
     /// </summary>

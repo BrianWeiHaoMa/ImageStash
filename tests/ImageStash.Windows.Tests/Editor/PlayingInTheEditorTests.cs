@@ -190,25 +190,27 @@ public sealed class PlayingInTheEditorTests
     [TestMethod]
     public async Task ThePreviewAndAHoveredTileBeneathPlayNothingWhileTheEditorPlaysAndThePreviewPlaysAgainOnceItCloses()
     {
+        using var pointer = TestMouse.PutBackAfterwards();
         using var shown = ShownWindow.Open();
         using var editor = new ShownEditor(shown);
         var items = await shown.OpenStash(shown.Fixture("long.gif", "beneath.gif"), shown.Fixture("animated.gif", "hovered beneath.gif"));
         var (clip, other) = (items.Single(item => item.Name == "beneath"), items.Single(item => item.Name == "hovered beneath"));
-        TrayDesktop.Run(() => shown.MovePointer(other.Id, 0, 0));
-        await ShownWindow.Eventually(() => ShownWindow.Held(other.FilePath));
+        // A tile plays only under the real pointer, and its animation no longer holds the file open.
+        TestMouse.MoveTo(TrayDesktop.Get(() => shown.TileOnScreen(other.Id)));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Grid.IsPlaying(other)));
         TrayDesktop.Run(() => shown.OpenPreview(clip));
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.PreviewPicture.Image is not null && !shown.PreviewPicture.Paused));
 
         TrayDesktop.Run(() => ShownWindow.RaiseClick(shown.EditButton));
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Editing.Session?.Item.Id == clip.Id));
-        await ShownWindow.Eventually(() => !ShownWindow.Held(other.FilePath));
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => !shown.Grid.IsPlaying(other)));
         await Task.Delay(500);
         TrayDesktop.Run(() =>
         {
             Assert.IsTrue(editor.Session!.Playing, "the editor's canvas is the one playing (G6)");
             Assert.IsTrue(shown.PreviewPicture.Paused, "the preview beneath plays nothing");
         });
-        Assert.IsFalse(ShownWindow.Held(other.FilePath), "nor does the hovered tile beneath");
+        TrayDesktop.Run(() => Assert.IsFalse(shown.Grid.IsPlaying(other), "nor does the hovered tile beneath"));
 
         await EditorOverlayTests.Cancelled(shown);
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => shown.Preview.IsOpen && !shown.PreviewPicture.Paused));

@@ -37,6 +37,8 @@ public sealed class WindowsQuietWindows(WindowsTray tray) : IQuietWindows
     private const int VkRButton = 0x02;
     private const int SmSwapButton = 23;
     private const uint SpiGetClientAreaAnimation = 0x1042;
+    private const uint SmtoBlock = 0x0001;
+    private const uint SmtoAbortIfHung = 0x0002;
 
     private readonly ConditionalWeakTable<Avalonia.Controls.Window, object> keptInactive = [];
 
@@ -198,6 +200,64 @@ public sealed class WindowsQuietWindows(WindowsTray tray) : IQuietWindows
             ? 1
             : CallNextHookEx(cbtHook, code, wParam, lParam);
 
+    public bool BringToFront(Avalonia.Controls.Window window)
+    {
+        if (window.TryGetPlatformHandle() is not { Handle: var handle } || handle == 0)
+        {
+            return false;
+        }
+
+        if (GetForegroundWindow() == handle)
+        {
+            return true;
+        }
+
+        if (SetForegroundWindow(handle) && GetForegroundWindow() == handle)
+        {
+            return true;
+        }
+
+        var front = GetForegroundWindow();
+        if (front == 0)
+        {
+            return false;
+        }
+
+        var currentThread = GetCurrentThreadId();
+        var frontThread = GetWindowThreadProcessId(front, out _);
+        if (frontThread == 0 || frontThread == currentThread)
+        {
+            return SetForegroundWindow(handle) && GetForegroundWindow() == handle;
+        }
+
+        // Never attach to a stalled or hung foreground thread: an attached SetForegroundWindow waits synchronously on it.
+        if (SendMessageTimeoutW(front, 0, 0, 0, SmtoBlock | SmtoAbortIfHung, 50, out _) == 0)
+        {
+            return false;
+        }
+
+        // When Start Menu / Search or another launcher has already returned foreground to a prior app during startup,
+        // plain SetForegroundWindow is refused; attaching temporarily to the foreground thread lets our window take
+        // focus without injecting any synthetic input (N3, R6). Fails harmlessly for elevated windows (UIPI).
+        var attached = AttachThreadInput(currentThread, frontThread, attach: true);
+        if (!attached)
+        {
+            return false;
+        }
+
+        try
+        {
+            BringWindowToTop(handle);
+            SetForegroundWindow(handle);
+        }
+        finally
+        {
+            AttachThreadInput(currentThread, frontThread, attach: false);
+        }
+
+        return GetForegroundWindow() == handle;
+    }
+
     /// <summary>
     /// Windows 11's own rounding, asked for through Avalonia's corner preference, which it applies as the window's
     /// DWMWA_WINDOW_CORNER_PREFERENCE; a build of Windows that does not round leaves the window square. Avalonia 12.1.4
@@ -357,6 +417,20 @@ public sealed class WindowsQuietWindows(WindowsTray tray) : IQuietWindows
     [DllImport("user32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(nint window);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool BringWindowToTop(nint window);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, [MarshalAs(UnmanagedType.Bool)] bool attach);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint SendMessageTimeoutW(nint window, uint message, nuint wParam, nint lParam, uint flags, uint timeoutMs, out nuint result);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

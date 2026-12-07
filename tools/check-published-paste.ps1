@@ -340,15 +340,14 @@ try {
             Write-Host "skipped: the stash is the user's and empty, so no item is selected and the footer shows no paste hints"
         }
         else {
-            Check ($footer -eq "Enter $dot Paste into Windows PowerShell | Ctrl+C $dot Copy") "the footer names the app it came from (G8, In use): '$footer'"
+            Check ($footer -eq "Enter $dot Paste into $($target.AppName) | Ctrl+C $dot Copy") "the footer names the app it came from (G8, In use): '$footer'"
         }
     }
 
     if ($Store) {
-        # G8, G10, N3: a real Enter hides the flyout, brings the target forward and sends it one Ctrl+V; what it hands
-        # over is Recent's first item, the one the tray's paste used (G4).
+        # G1, G8, G10, N3: a real Enter hides the flyout, brings the target forward and sends it one Ctrl+V; the tray's
+        # paste kept All (G1), so what it hands over is All's first item, $newest (G4).
         $usesBefore = [int][CopyReadBack]::Query($Store, $usesQuery)
-        $used = Join-Path $stash ([CopyReadBack]::Query($Store, $usedQuery))
         Start-Sleep -Milliseconds 300
         $mark = (Lines $target.Log).Count
         $null = PressEnterOnTheFlyout
@@ -363,11 +362,11 @@ try {
         Check $hid 'Enter hid the flyout (G2: after Enter''s paste)'
         Check ([PasteDesk]::Foreground() -eq $target.Window) 'the target is in front again'
         Check ((($keys -join ',') -eq $oneCtrlV) -and (($others -join ',') -eq $ctrlVMakes)) "the target received one Ctrl down, V down, V up, Ctrl up after the shortcut's own keys, the paste they make, and nothing else (G8, N3, R6): $($keys -join ','); $($others -join ',')"
-        Check (($uses -eq $usesBefore + 1) -and ($usedNow -eq $used)) "that paste recorded one use, of the item Recent showed first (G10, G4): $usesBefore then $uses, $usedNow"
-        Check ($clipboard -eq "files=$used png=True dibv5=True effect=1") "the clipboard holds the item Recent showed first, the one used before, as its file with ""PNG"" and CF_DIBV5 (G8, G4): $clipboard"
+        Check (($uses -eq $usesBefore + 1) -and ($usedNow -eq $newest)) "that paste recorded one use, of the item All showed first (G1, G10, G4): $usesBefore then $uses, $usedNow"
+        Check ($clipboard -eq "files=$newest png=True dibv5=True effect=1") "the clipboard holds the item All showed first as its file with ""PNG"" and CF_DIBV5 (G8, G4): $clipboard"
 
         # In use, G5, G7: two letters typed into the search box, then Enter, hand over the first match, newest-added
-        # first, rather than Recent's first item: "sh" matches only the "shrug" pictures, of which "shrug 4998" is newest.
+        # first, rather than All's first item: "sh" matches only the "shrug" pictures, of which "shrug 4998" is newest.
         Check (ClickToFront $target) 'the target came to the front for two typed letters'
         $null = [PasteDesk]::Press($hotKey)
         Check (WaitFor { [PasteDesk]::Flyout($Running, $copiedTitle) -ne [IntPtr]::Zero } 3000) 'the shortcut showed the flyout over the target again'
@@ -389,9 +388,9 @@ try {
         $clipboard = [CopyReadBack]::Clipboard()
         Check ($hid -and (($keys -join ',') -eq $oneCtrlV) -and (($others -join ',') -eq $ctrlVMakes)) "two letters typed into the search box, then Enter: the flyout hid and the target received one Ctrl+V, the paste it makes, and nothing else, the letters included (In use, G7, G8, N3): $($keys -join ','); $($others -join ',')"
         Check (($uses -eq $usesBefore + 1) -and ($usedNow -eq $matched) -and ($clipboard -eq "files=$matched png=True dibv5=True effect=1")) "that paste handed over the first match of ""sh"", newest-added first, and recorded its use (G5, G8, G10): $usesBefore then $uses, $usedNow, $clipboard"
-        $used = $matched
 
-        # G8, G2, G16, E6: the target closed between summon and Enter: the copy, the flyout hidden as a paste hides it, and the notification, which takes no focus.
+        # G1, G8, G2, G16, E6: after the searched paste the clean start kept All with $newest selected alone; the target
+        # closed between summon and Enter: the copy, the flyout hidden as a paste hides it, and the notification, which takes no focus.
         Check (ClickToFront $target) 'the target came to the front for the fallback'
         $null = [PasteDesk]::Press($hotKey)
         Check (WaitFor { [PasteDesk]::Flyout($Running, $copiedTitle) -ne [IntPtr]::Zero } 3000) 'the shortcut showed the flyout over the target'
@@ -414,7 +413,7 @@ try {
         Check $noticed "the notification ""$copiedTitle"" showed within two seconds of Enter (G8, G16): $noticedAfter ms"
         Check ([PasteDesk]::Flyout($Running, $copiedTitle) -eq [IntPtr]::Zero) 'the flyout hid as for a paste, so what was behind it is in front for its Ctrl+V (G2, G8)'
         Check $stayed "the notification took no focus, sampled for 600 ms (G16)"
-        Check (($uses -eq $usesBefore + 1) -and ($clipboard -eq "files=$used png=True dibv5=True effect=1")) "the clipboard was written and the copy recorded one use (G8, G10): $usesBefore then $uses, $clipboard"
+        Check (($uses -eq $usesBefore + 1) -and ($clipboard -eq "files=$newest png=True dibv5=True effect=1")) "the clipboard was written with All's first item and the copy recorded one use (G1, G8, G10): $usesBefore then $uses, $clipboard"
 
         # F5, G2: with the flyout showing, the shortcut hides it.
         $null = [PasteDesk]::Press($hotKey)
@@ -438,11 +437,19 @@ try {
     Check ((Lines $holderLog | Select-Object -First 1) -eq 'registered') "another program registered Ctrl+Alt+Space first: $(Lines $holderLog | Select-Object -First 1)"
     # As Windows starts it at sign-in, from a hidden window, so the tray click below is timed from nothing showing (G3, G1).
     $restarted = Start-Process -FilePath $Exe -ArgumentList ([StashWindows]::SignInArgument) -PassThru
-    # G33, G16: the taken shortcut is said at once in a notification above the tray, which then goes after its six
-    # seconds, so the checks below start from nothing of ImageStash showing.
+    # G33, G16: the taken shortcut is said at once in a notification above the tray. It names a problem, so it stays past
+    # its six seconds until its Close, which the check clicks so the checks below start from nothing of ImageStash showing.
     $takenOpen = 'Ctrl+Alt+Space is used by another app, so Open ImageStash has no shortcut.'
     Check (WaitFor { [PasteDesk]::Titled($restarted.Id, $takenOpen) -ne [IntPtr]::Zero } 5000) "a notification above the tray said '$takenOpen' at the start (G33, G16)"
-    Check (WaitFor { [StashWindows]::Showing($restarted.Id) -eq '' } 12000) "the notification gone after its six seconds, nothing else of ImageStash showing at a start at sign-in (G16, G3): '$([StashWindows]::Showing($restarted.Id))'"
+    Start-Sleep -Seconds 7
+    $taken = [PasteDesk]::Titled($restarted.Id, $takenOpen)
+    Check ($taken -ne [IntPtr]::Zero) 'the notification, naming a problem, stays past its six seconds (G16, G35)'
+    if ($taken -ne [IntPtr]::Zero) {
+        $closeName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Close')
+        $close = [Windows.Automation.AutomationElement]::FromHandle($taken).FindFirst([Windows.Automation.TreeScope]::Descendants, $closeName)
+        if ($close) { $close.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+    }
+    Check (WaitFor { [StashWindows]::Showing($restarted.Id) -eq '' } 5000) "its Close took the notification away, nothing else of ImageStash showing at a start at sign-in (G16, G3): '$([StashWindows]::Showing($restarted.Id))'"
     Start-Sleep -Seconds 3
     $showing = [StashWindows]::Showing($restarted.Id)
     Check (-not $restarted.HasExited) "ImageStash started after it and keeps running, showing '$showing'"

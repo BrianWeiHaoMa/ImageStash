@@ -375,7 +375,7 @@ public sealed class ChipRowTests
         TrayDesktop.Run(() =>
         {
             CollectionAssert.AreEqual(new[] { "joy", "joyous", "alpha", "work" }, shown.Listing.Chips.Select(chip => chip.Tag).ToList(), "the tags being typed, then those that narrow (G5)");
-            CollectionAssert.AreEqual(scopes.Concat(["#joy", "#joyous"]).ToList(), shown.ShownChips().Take(5).ToList(), "first in the row");
+            CollectionAssert.AreEqual(scopes.Concat(["#joy", "#joyous"]).ToList(), shown.ShownChips().Take(scopes.Length + 2).ToList(), "first in the row");
             Assert.IsTrue(shown.Lit("All") && !shown.Lit("#joy") && !shown.Lit("#joyous"));
             ShownWindow.RaiseClick(shown.Chip("#joy"));
         });
@@ -448,7 +448,7 @@ public sealed class ChipRowTests
     {
         var drags = new PresetDrags();
         using var shown = ShownWindow.Open(drags);
-        var items = await shown.OpenStash(shown.Picture("drag a.png"), shown.Picture("drag b.png"), shown.Picture("drag tagged.png"));
+        var items = await shown.OpenStash(shown.Picture("drag a.png"), shown.Picture("drag b.png"), shown.Picture("drag tagged.png"), shown.Picture("drag extra.png"));
         var (a, b, tagged) = (items[0], items[1], items[2]);
         await shown.Tag([tagged], "reaction");
         var data = await shown.Files(a.FilePath, b.FilePath);
@@ -480,7 +480,7 @@ public sealed class ChipRowTests
         TrayDesktop.Run(() =>
         {
             CollectionAssert.AreEquivalent(new[] { a.Id, b.Id, tagged.Id }, Carrying(shown, "reaction"), "the dragged items got the tag (G17)");
-            Assert.HasCount(3, shown.Listing.Items, "nothing imported (G11)");
+            Assert.HasCount(4, shown.Listing.Items, "nothing imported (G11)");
             Assert.AreEqual(tagWords, shown.Notices.Shown.Except(beforeDrop).Single().Text);
             Assert.IsFalse(shown.Window.DragInProgress, "the drag ended");
             Assert.IsTrue(shown.Window.IsVisible, "the flyout stays (G2)");

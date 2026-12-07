@@ -76,11 +76,11 @@ public sealed class PausedShortcutsWindowTests
                 settings.Shortcuts.TogglePause();
                 shown.Target.Before = null;
                 shown.Window.SummonFromTray();
-                shown.Search.Focus();
             });
         }
 
         await adding;
+        TrayDesktop.Run(() => shown.Search.Focus());
         await ShownWindow.Eventually(() => TrayDesktop.Get(() =>
             line.Resume.IsEffectivelyVisible && line.Resume.Bounds.Width > 0 && shown.Focused == shown.Search
             && line.Resume.TranslatePoint(new Point(line.Resume.Bounds.Width / 2, line.Resume.Bounds.Height / 2), shown.Window) is { } center

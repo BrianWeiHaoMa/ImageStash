@@ -4,6 +4,24 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-04
+
+### Changed
+
+- Pinned mode is now remembered across quits and restarts: if ImageStash was pinned when it last exited, launching it again (or opening it the first time after a quiet sign-in start) reopens it in pinned mode at its remembered size and position. Clicking Close (`X`) or Unpin returns it to flyout mode as before.
+
+### Fixed
+
+- Launching ImageStash (for example from the Start Menu or Windows Search) now reliably activates and focuses the window, and clicking outside a flyout that Windows left unfocused dismisses it in a single click instead of requiring a click inside first.
+
+## [0.3.1] - 2026-12-04
+
+### Changed
+
+- Pasting, copying, or dragging a picture out of the flyout now keeps the scope you were on (Recent, Hot, Favorites, or All) for the next open instead of switching back to Recent, while still clearing any search or Untagged filter and selecting that scope's first picture.
+
+## [0.3.0] - 2026-11-28
+
 ### Added
 
 - Pinned tags now show a pin symbol beside their name in the chip row's Every tag dropdown, updating live as tags are pinned, unpinned, renamed, merged, undone, or replaced by Import stash….
@@ -48,7 +66,7 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 - Pointing at ImageStash's icon in the tray now names the shortcut that opens it, "ImageStash · Ctrl+Alt+Space" (or the combination you set in Settings, as soon as you set it), so the icon reminds you of the one key to remember. It names it only while that key works: not while Pause shortcuts is checked, and not while the shortcut is unavailable, when the icon says which shortcut and why instead, as before.
 - Pictures a browser hands over under an unusual name now come in. A JPEG named `.jfif`, `.jpe` or `.pjpeg` is added as the JPEG it is and kept as a `.jpg`, so a chat you paste it into gets a `.jpg`. A file whose name has no extension is looked inside: when it holds a PNG, JPEG, GIF or WebP it is added, named by its whole file name and kept under `.png`, `.jpg`, `.gif` or `.webp`; anything else is skipped as a file without an extension, as before. Before you let go, the drop card counts files with no extension apart, as "to check" ("1 supported file · 2 to check"), since what they hold is known only once you drop them. This holds for a drop, a folder, pasted files and Import files…, whose Pictures filter lists the JPEG names too; every other file is still judged by its name alone, so a `.mp4` or `.txt` is refused whatever it holds.
 - A picture can be dragged out of a browser or a chat straight onto the flyout, without pinning the window first, so an animated GIF comes in whole from wherever you found it. Pressing on the picture used to hide the flyout at once; now the flyout stays while the mouse button is held, shows the drop card when the picture is over it, takes the drop, and then hides, the import's notice waiting for the next time you open it. A click in another app therefore hides the flyout as the button comes up rather than as it goes down; switching apps with the keyboard hides it at once, as before, and the pinned window is unchanged.
-- Settings now says which version is running, in a faint line at the foot of the page ("ImageStash 0.2.2"), which you can select and copy for a bug report or to compare with the releases page. It is only text: ImageStash still checks for nothing.
+- Settings now says which version is running, in a faint line at the foot of the page ("ImageStash 0.3.0"), which you can select and copy for a bug report or to compare with the releases page. It is only text: ImageStash still checks for nothing.
 - Import stash… can save your current stash first: once you have chosen the export to import, Export current stash first… beside Replace and Cancel opens the save picker, writes your stash as Export stash… does, and brings you back to the same question, nothing replaced until you press Replace. It will not write over the very file waiting to be imported.
 - Each shortcut in Settings that is no longer its default has a small Reset before its field, which puts the default back (`Ctrl+Alt+Space`, `Ctrl+PrtScn`, `Ctrl+Shift+PrtScn` or `Win+Alt+V`), working at once and saved, and then goes. When the default can't be had, because another app uses it, your keyboard layout types a character with it, or another of ImageStash's shortcuts already uses it, the row says why in the same words a pressed combination gets, and you keep the shortcut you had. Tab reaches it like any button, and a field that was listening stops first.
 - A shortcut ImageStash cannot have now says so where you look, as soon as it finds out: when another app already holds it, or it would type a character on your keyboard layout, at start or later, a notification above the tray reads "Ctrl+PrtScn is used by another app, so Take a screenshot has no shortcut." with Choose another, which opens Settings on that shortcut (or brings Settings forward there). It never takes the focus from the app you are in, and says it once, not again each time ImageStash checks, unless the shortcut changes, the reason changes, or it worked in between. Until it works again, the tray menu and the window's `+` menu still show the shortcut beside its entry and add "(shortcut unavailable)", the empty stash adds "unavailable" after its key caps, and its line about opening ImageStash offers only the tray icon; each entry and row still does its act.

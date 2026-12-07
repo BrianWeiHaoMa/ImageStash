@@ -362,14 +362,16 @@ public sealed class TagPickerTests
             shown.Submenu("Add tag");
         });
         var list = TrayDesktop.Get(() => shown.MenuEntry("Add tag"));
-        await Eventually(() => TrayDesktop.Get(() => list.IsSubMenuOpen && Labels(list).Count == tags.Count + 2 && Scroller(list).Extent.Height > Scroller(list).Viewport.Height));
+        await Eventually(() => TrayDesktop.Get(() => list.IsSubMenuOpen && Labels(list).Count == tags.Count + 1 && Scroller(list).Extent.Height > Scroller(list).Viewport.Height));
         var menu = TrayDesktop.Get(() =>
         {
             var scroller = Scroller(list);
             scroller.UpdateLayout();
-            var words = list.Items.OfType<MenuItem>().SelectMany(entry => entry.GetVisualDescendants().OfType<TextBlock>().Where(text => text.Text == (string)entry.Header!)).MaxBy(WidthOf)!;
+            var words = list.Items.OfType<MenuItem>().SelectMany(entry => entry.GetVisualDescendants().OfType<TextBlock>().Where(text => text.Text == AutomationProperties.GetName(entry))).MaxBy(WidthOf)!;
             Assert.AreEqual(Widest, words.Text, "the menu's widest entry");
-            return Measures(TopLevel.GetTopLevel(scroller)!, scroller, words);
+            var count = list.Items.OfType<MenuItem>().Single(entry => AutomationProperties.GetName(entry) == Widest)
+                .GetVisualDescendants().OfType<TextBlock>().Single(text => Grid.GetColumn(text) == 1);
+            return Measures(TopLevel.GetTopLevel(scroller)!, scroller, count);
         });
         TrayDesktop.Run(shown.CloseMenu);
 

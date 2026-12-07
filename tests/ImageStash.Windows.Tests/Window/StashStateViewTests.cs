@@ -202,7 +202,8 @@ public sealed class StashStateViewTests
         {
             var view = (Panel)Shown(shown, "Nothing matches “zebra”").Parent!;
             Assert.IsNull(ShownOrNull(shown, "Your stash is empty"), "distinct from the empty stash (G5)");
-            Assert.IsFalse(shown.Grid.IsEffectivelyVisible, "in place of the grid");
+            Assert.IsEmpty(shown.Grid.Rows, "no tiles behind the no-match view");
+            Assert.IsTrue(view.IsEffectivelyVisible, "in place of the grid's tiles");
             return view.Children.OfType<Button>().Single(button => button.Content as string == "Clear search");
         });
         TrayDesktop.Run(() => ShownWindow.RaiseClick(clear));

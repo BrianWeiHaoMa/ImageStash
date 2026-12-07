@@ -115,6 +115,7 @@ public sealed class PasteTargetIdentityAndSummonTests
         public void ShowWithoutActivating(Avalonia.Controls.Window window) { }
         public Outcome ShowOnly(Avalonia.Controls.Window window, IReadOnlyList<Avalonia.PixelRect> parts) => Outcome.Done;
         public Outcome<IDisposable> TakeActivation(Avalonia.Controls.Window window) => Outcome<IDisposable>.Of(new MemoryStream());
+        public bool BringToFront(Avalonia.Controls.Window window) => throw new NotSupportedException("The portable checks show no window.");
         public void RoundCorners(Avalonia.Controls.Window window) { }
         public Avalonia.PixelRect? TrayIconRectangle() => null;
         public Avalonia.PixelPoint? PointerPosition() => new Avalonia.PixelPoint(100, 100);

@@ -45,7 +45,11 @@ public sealed class FieldLeavingTests
         await Task.Delay(200);
         using var pointer = TestMouse.PutBackAfterwards();
 
-        TestMouse.Click(TrayDesktop.Get(() => shown.Grid.PointToScreen(new Point(shown.Grid.Bounds.Width / 2, shown.Grid.Bounds.Height - 12))));
+        TestMouse.Click(TrayDesktop.Get(() =>
+        {
+            var scroller = (ScrollViewer)shown.Grid.Parent!;
+            return scroller.PointToScreen(new Point(scroller.Bounds.Width / 2, scroller.Bounds.Height - 12));
+        }));
 
         await ShownWindow.Eventually(() => TrayDesktop.Get(() => !shown.TagField.IsVisible));
         TrayDesktop.Run(() => Assert.AreSame(shown.Grid, shown.Focused, "focus where the click put it, so Del and the arrows act there (G7)"));
