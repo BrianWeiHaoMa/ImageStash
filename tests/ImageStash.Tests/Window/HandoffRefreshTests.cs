@@ -298,6 +298,26 @@ public sealed class HandoffRefreshTests
             string.Join(" | ", listed.Notices.Shown.Select(notice => notice.Text)));
     }
 
+    [TestMethod]
+    public async Task RefreshWrittenSkipsStoreWorkWhenClipboardNoLongerHoldsLatestWrite()
+    {
+        using var listed = await ListedStash.Open();
+        var cat = await Listed(listed, "cat", "still.png");
+        await listed.Handoff.Copy(null!, [cat]);
+        listed.Clipboard.AnotherProgramWrites(new ClipboardContent(["C:\\other.png"], null, null, []));
+
+        // Holding the store proves ConfirmByIds never runs once StillHolds() is false.
+        Outcome refreshed;
+        using (listed.Stash.HoldStore())
+        {
+            refreshed = await listed.Handoff.RefreshAfterSave(cat);
+        }
+
+        Assert.IsTrue(refreshed.Succeeded, refreshed.Failure?.Sentence);
+        Assert.IsEmpty(listed.Clipboard.WrittenAgain, "no WriteAgain called");
+        Assert.IsEmpty(listed.Notices.Shown, "no false Store failure raised after another app replaced the clipboard");
+    }
+
     private static async Task<StashItem> Listed(ListedStash listed, string name, string fixture)
     {
         var item = await listed.Stash.ImportFixture(name, fixture);

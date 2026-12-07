@@ -40,8 +40,14 @@ public sealed class WindowsClipboardAndDropsTests
     /// <summary>The clipboard's owner, a window, and its sequence number, a counter: no data, read only for G26's refresh (How G26 holds, N9).</summary>
     private static readonly string[] OwnerAndNumber = ["GetClipboardOwner", "GetClipboardSequenceNumber"];
 
-    /// <summary>The write, which remembers the owner and the number after its close, and the write again, which compares them.</summary>
-    private static readonly string[] TheWrites = ["ImageStash.Windows.Seams.WindowsClipboardAndDrops.Write", "ImageStash.Windows.Seams.WindowsClipboardAndDrops.WriteAgain", "ImageStash.Windows.Seams.WindowsClipboardAndDrops.Empty"];
+    /// <summary>The write, which remembers the owner and the number after its close, and the write again, emptying, and precheck, which compare them.</summary>
+    private static readonly string[] TheWrites =
+    [
+        "ImageStash.Windows.Seams.WindowsClipboardAndDrops.Write",
+        "ImageStash.Windows.Seams.WindowsClipboardAndDrops.WriteAgain",
+        "ImageStash.Windows.Seams.WindowsClipboardAndDrops.Empty",
+        "ImageStash.Windows.Seams.WindowsClipboardAndDrops.StillHolds",
+    ];
 
     /// <summary>The paste's type, the one caller of the seam's read (N9, R5); its compiler-made state machines and lambdas are nested in it.</summary>
     private const string ThePaste = "ImageStash.Window.ClipboardPaste";

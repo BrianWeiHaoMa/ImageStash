@@ -18,6 +18,8 @@ public sealed partial class WindowsClipboardAndDrops
 
     public IReadOnlyList<long> LastWritten => remembered?.Items ?? [];
 
+    public bool StillHolds() => remembered is { } last && StillHolds(last);
+
     public Task<Outcome<bool>> WriteAgain(long savedItem, ClipboardContent content, TimeSpan heldClipboardRetry)
     {
         var last = remembered;

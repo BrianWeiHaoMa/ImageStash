@@ -109,6 +109,8 @@ public sealed class PresetDrags : IClipboardAndDrops
 
     public void ForgetWritten() => real.ForgetWritten();
 
+    public bool StillHolds() => real.StillHolds();
+
     public Task<Outcome<bool>> WriteAgain(long savedItem, ClipboardContent content, TimeSpan heldClipboardRetry) => real.WriteAgain(savedItem, content, heldClipboardRetry);
 
     public Task<Outcome<bool>> Empty(long removedItem, TimeSpan heldClipboardRetry) => real.Empty(removedItem, heldClipboardRetry);
@@ -214,9 +216,14 @@ public sealed class PresetTarget : ITarget
 
     public Outcome Confirm(PasteTarget target) => Confirms;
 
-    public Task<Outcome> ActivateAndPaste(PasteTarget target, TimeSpan bound)
+    public Task<Outcome> ActivateAndPaste(PasteTarget target, TimeSpan bound, Func<bool>? stillHoldsClipboard = null)
     {
         DuringPaste?.Invoke();
+        if (stillHoldsClipboard is not null && !stillHoldsClipboard())
+        {
+            return Task.FromResult<Outcome>(new Failure(PasteTargetReasons.Action, target.AppName, PasteTargetReasons.ClipboardReplaced));
+        }
+
         Pasted.Add(target);
         return Task.FromResult(Outcome.Done);
     }

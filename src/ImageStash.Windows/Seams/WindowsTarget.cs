@@ -16,7 +16,7 @@ namespace ImageStash.Windows.Seams;
 /// goes only through SendInput: the target is brought to the front and sent Ctrl down, V down, V up, Ctrl up, and
 /// nothing else (N3, R6). The caret of the target's focused control is found by <see cref="WindowsCaret"/>.
 /// </summary>
-public sealed class WindowsTarget : ITarget, IDisposable
+public sealed partial class WindowsTarget : ITarget, IDisposable
 {
     // The shell's own windows that are the desktop or the taskbar, which G8 makes no target: the desktop's Progman and
     // WorkerW, the taskbars, and Windows 11's overflow of the notification area, observed on build 26300 as the window
@@ -28,11 +28,6 @@ public sealed class WindowsTarget : ITarget, IDisposable
     // once the switch is done. G8 passes over it: a paste into it would land in a window nobody sees, and the app the
     // user came from is the window in front before it.
     private static readonly HashSet<string> TaskSwitcher = ["XamlExplorerHostIslandWindow", "ForegroundStaging"];
-
-    // A hosted app's window is a child of the frame host's window of this class, in the app's own process (observed on
-    // build 26300 with Calculator: CalculatorApp.exe, "Calculator", under ApplicationFrameHost.exe's frame).
-    private const string FrameHost = "ApplicationFrameHost.exe";
-    private const string HostedWindow = "Windows.UI.Core.CoreWindow";
 
     // The name shown when no executable can be read for the window, so the footer still says what Enter does.
     private const string UnnamedApp = "the app you came from";
@@ -53,29 +48,31 @@ public sealed class WindowsTarget : ITarget, IDisposable
     private const ushort VkV = 0x56;
     private const short KeyDown = unchecked((short)0x8000);
 
-    // Shift, Alt and the two Win keys: held, each makes another chord of Ctrl+V; Ctrl held keeps it a paste.
-    private static readonly int[] ChordChangers = [0x10, 0x12, 0x5B, 0x5C];
+    // Shift, Ctrl (aggregate + left/right), Alt, Win keys, and V: held, each alters Ctrl+V or would be logically
+    // released by synthetic VK_CONTROL up (R6).
+    private static readonly int[] ChordChangers = [0x10, 0x11, 0xA2, 0xA3, 0x12, 0x5B, 0x5C, 0x56];
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(10);
 
     // How long a read of the window before ImageStash's waits for the hook's thread to take the reports queued for it:
     // the bound G1's caret lookup has, so a busy hook delays Enter by at most that.
     private static readonly TimeSpan CatchUpBound = TimeSpan.FromMilliseconds(250);
 
-    // More reports than one activation, the shell's task switcher it came through (three reports seen for one Alt+Tab)
-    // and the windows of ImageStash's own around it make.
-    private const int Remembered = 16;
-
     private readonly uint ownProcess = (uint)Environment.ProcessId;
     private readonly Func<uint, uint?> integrityOf;
+    private readonly Func<nint> getForegroundWindow;
+    private readonly Func<nint, bool> isWindow;
+    private readonly Func<nint, bool> isIconic;
+    private readonly Func<nint, bool> setForegroundWindow;
+    private readonly Func<nint, int, bool> showWindowAsync;
+    private readonly Func<int, bool> isKeyDown;
+    private readonly Func<Input[], uint> sendPaste;
+    private readonly Func<nint, ForegroundReading?> readWindow;
+    private readonly Func<nint, TargetIdentity?> identityOf;
+    private readonly Func<bool> caughtUpCheck;
+    private readonly Func<int> tickCount;
     private readonly uint? ownIntegrity;
-    private readonly WinEventProc onForeground;
-    private readonly Thread thread;
-    // The latest reports, oldest first, each as read when it came, null for the shell's task switcher; touched under
-    // its own lock.
-    private readonly List<(nint Window, ForegroundReading? Reading)> reported = [];
-    // When LastBeforeMine last answered, on the clock the hook's event times are on (GetTickCount's), and whether it has.
-    private int lastAnswered;
-    private volatile bool answered;
+    private readonly WinEventProc? onForeground;
+    private readonly Thread? thread;
     // The latest catch-up asked for and the latest the hook's thread has answered, touched under catchUpGate.
     private ulong catchUpAsked;
     private ulong caughtUp;
@@ -92,14 +89,35 @@ public sealed class WindowsTarget : ITarget, IDisposable
 
     /// <param name="integrityOf">The integrity read; checks give one of their own to stand for a process of higher or unreadable rights.</param>
     internal WindowsTarget(Func<uint, uint?> integrityOf)
+        : this(integrityOf, probes: null, startHook: true)
+    {
+    }
+
+    internal WindowsTarget(Func<uint, uint?> integrityOf, TargetProbes? probes, bool startHook)
     {
         this.integrityOf = integrityOf;
+        getForegroundWindow = probes?.GetForegroundWindow ?? GetForegroundWindow;
+        isWindow = probes?.IsWindow ?? IsWindow;
+        isIconic = probes?.IsIconic ?? IsIconic;
+        setForegroundWindow = probes?.SetForegroundWindow ?? SetForegroundWindow;
+        showWindowAsync = probes?.ShowWindowAsync ?? ShowWindowAsync;
+        isKeyDown = probes?.IsKeyDown ?? (key => (GetAsyncKeyState(key) & KeyDown) != 0);
+        sendPaste = probes?.SendPasteCount is { } customSend
+            ? (paste => customSend(paste.Length))
+            : (paste => SendInput((uint)paste.Length, paste, Marshal.SizeOf<Input>()));
+        readWindow = probes?.ReadWindow ?? Read;
+        identityOf = probes?.IdentityOf ?? ReadIdentity;
+        caughtUpCheck = probes?.CaughtUp ?? CaughtUp;
+        tickCount = probes?.TickCount ?? (() => Environment.TickCount);
         ownIntegrity = integrityOf(ownProcess);
-        onForeground = (_, _, window, _, _, _, time) => Report(window, unchecked((int)time));
-        using var ready = new ManualResetEventSlim();
-        thread = new Thread(() => Loop(ready)) { IsBackground = true, Name = "Paste target" };
-        thread.Start();
-        ready.Wait();
+        if (startHook)
+        {
+            onForeground = (_, _, window, _, _, _, time) => Report(window, unchecked((int)time));
+            using var ready = new ManualResetEventSlim();
+            thread = new Thread(() => Loop(ready)) { IsBackground = true, Name = "Paste target" };
+            thread.Start();
+            ready.Wait();
+        }
     }
 
     /// <summary>The thread the foreground hook reports on; checks hold it to make its reports come late.</summary>
@@ -107,7 +125,7 @@ public sealed class WindowsTarget : ITarget, IDisposable
 
     public ForegroundReading Foreground()
     {
-        if (Read(GetForegroundWindow()) is { } reading)
+        if (readWindow(getForegroundWindow()) is { } reading)
         {
             return reading;
         }
@@ -119,100 +137,9 @@ public sealed class WindowsTarget : ITarget, IDisposable
         }
     }
 
-    /// <summary>
-    /// While another window is in front, that window under G8's rule; while one of ImageStash's is, the window reported
-    /// in front just before it, passing over the shell's task switcher, and none when that one too was ImageStash's own,
-    /// a notification or a dialog included (G8: "none when that window was ImageStash itself, one of its
-    /// notifications"), so a switch cancelled back to ImageStash's window leaves none. While one of ImageStash's is in
-    /// front, the history is read once the hook's thread has taken the reports queued for it, waiting at most
-    /// <see cref="CatchUpBound"/> (<see cref="CatchUp"/>); a history still behind then answers none, so Enter copies
-    /// rather than pasting into an app the user had left, and the late report then comes by <see cref="ReportedLate"/>.
-    /// </summary>
-    public PasteTarget? LastBeforeMine()
-    {
-        Answering();
-        var now = GetForegroundWindow();
-        if (Read(now) is { IsMine: false } other)
-        {
-            return other.Target;
-        }
-
-        if (!CaughtUp())
-        {
-            return null;
-        }
-
-        lock (reported)
-        {
-            // Past the switcher's reports the shell makes again once a switch is over, then the reports of the window in
-            // front, when they have come, then the switcher it came through.
-            return ReportedBefore(PassingOver(reported.Count - 1), now);
-        }
-    }
-
-    /// <summary>
-    /// The window in front now, held: while it is one of ImageStash's, each reading answers for it as
-    /// <see cref="LastBeforeMine"/> answers while it is in front, from the reports of its coming in front, whichever window
-    /// is in front by then and though it has closed since; else as <see cref="LastBeforeMine"/> answers now.
-    /// </summary>
-    public HeldBefore HoldBeforeMine()
-    {
-        var held = GetForegroundWindow();
-        if (Read(held) is not { IsMine: true })
-        {
-            var answer = LastBeforeMine();
-            return new HeldBefore(() => answer);
-        }
-
-        return new HeldBefore(() => LastBefore(held));
-    }
-
-    // The window reported in front just before the latest report of mine, passing over the shell's task switcher, as
-    // LastBeforeMine walks the history; none until mine's report has come, the late report then raising ReportedLate.
-    private PasteTarget? LastBefore(nint mine)
-    {
-        Answering();
-        if (!CaughtUp())
-        {
-            return null;
-        }
-
-        lock (reported)
-        {
-            // Mine's latest report: never one of the switcher's, whose window may have taken a closed window's handle.
-            var at = reported.Count - 1;
-            while (at >= 0 && (reported[at].Window != mine || reported[at].Reading is null))
-            {
-                at--;
-            }
-
-            return at < 0 ? null : ReportedBefore(at, mine);
-        }
-    }
-
-    // An answer about the window before ImageStash's is being made now: a report of an earlier change heard after it is late.
-    private void Answering()
-    {
-        Volatile.Write(ref lastAnswered, Environment.TickCount);
-        answered = true;
-    }
-
-    // The target of the report before window's reports that end at at, passing over the shell's task switcher; none
-    // when there is none. Called under the lock.
-    private PasteTarget? ReportedBefore(int at, nint window)
-    {
-        while (at >= 0 && reported[at].Window == window)
-        {
-            at--;
-        }
-
-        at = PassingOver(at);
-        return at < 0 ? null : reported[at].Reading!.Value.Target;
-    }
-
     public Outcome Confirm(PasteTarget target)
     {
-        if (!IsWindow(target.Handle))
+        if (!isWindow(target.Handle) || !MatchesIdentity(target))
         {
             return Refused(target, PasteTargetReasons.Gone);
         }
@@ -221,21 +148,41 @@ public sealed class WindowsTarget : ITarget, IDisposable
         return Refusal(integrityOf(process), ownIntegrity) is { } reason ? Refused(target, reason) : Outcome.Done;
     }
 
-    public Task<Outcome> ActivateAndPaste(PasteTarget target, TimeSpan bound) => Task.Run(() =>
+    public Task<Outcome> ActivateAndPaste(PasteTarget target, TimeSpan bound, Func<bool>? stillHoldsClipboard = null) => Task.Run(() =>
     {
         var clock = Stopwatch.StartNew();
         var window = target.Handle;
-        if (IsIconic(window))
+        if (!isWindow(window) || !MatchesIdentity(target))
+        {
+            return Refused(target, PasteTargetReasons.Gone);
+        }
+
+        if (stillHoldsClipboard is not null && !stillHoldsClipboard())
+        {
+            return Refused(target, PasteTargetReasons.ClipboardReplaced);
+        }
+
+        if (isIconic(window))
         {
             // Asked without waiting on the target's thread, which may be busy for longer than the bound (ShowWindowAsync).
-            ShowWindowAsync(window, SwRestore);
+            showWindowAsync(window, SwRestore);
         }
 
         // Refused, Windows leaves the foreground where it is (S6): the wait then runs out and nothing is sent. A window
         // still minimised has not answered its restore, and a keystroke sent to it would wait in its queue past the bound.
-        SetForegroundWindow(window);
-        while (GetForegroundWindow() != window || IsIconic(window))
+        setForegroundWindow(window);
+        while (getForegroundWindow() != window || isIconic(window))
         {
+            if (!isWindow(window) || !MatchesIdentity(target))
+            {
+                return Refused(target, PasteTargetReasons.Gone);
+            }
+
+            if (stillHoldsClipboard is not null && !stillHoldsClipboard())
+            {
+                return Refused(target, PasteTargetReasons.ClipboardReplaced);
+            }
+
             if (clock.Elapsed >= bound)
             {
                 return Refused(target, PasteTargetReasons.NotBroughtToFront);
@@ -245,12 +192,26 @@ public sealed class WindowsTarget : ITarget, IDisposable
         }
 
         // SendInput leaves the keyboard's state as it is, so a key the user still holds (Alt through a double-click,
-        // Shift or Win through the menu's click) would join the Ctrl+V and make another chord of it, and nothing else may
-        // be sent to undo it (R6): the paste waits for it to be let go, within the bound. Read with the target in front,
-        // whose rights the confirmation found no higher than ImageStash's, since the read answers "up" for any key while
-        // a window of higher rights is in front (GetAsyncKeyState: zero when UIPI prevents access to the foreground thread).
-        while (ChordChangers.Any(key => (GetAsyncKeyState(key) & KeyDown) != 0))
+        // Shift or Win through the menu's click, or Ctrl/V) would join the Ctrl+V or be logically released by synthetic
+        // VK_CONTROL up, and nothing else may be sent to undo it (R6): wait for release within the bound, rechecking
+        // target existence, identity, foreground/iconic state, and clipboard ownership throughout and right before SendInput.
+        while (ChordChangers.Any(isKeyDown))
         {
+            if (!isWindow(window) || !MatchesIdentity(target))
+            {
+                return Refused(target, PasteTargetReasons.Gone);
+            }
+
+            if (getForegroundWindow() != window || isIconic(window))
+            {
+                return Refused(target, PasteTargetReasons.NotBroughtToFront);
+            }
+
+            if (stillHoldsClipboard is not null && !stillHoldsClipboard())
+            {
+                return Refused(target, PasteTargetReasons.ClipboardReplaced);
+            }
+
             if (clock.Elapsed >= bound)
             {
                 return Refused(target, PasteTargetReasons.KeyHeld);
@@ -259,14 +220,34 @@ public sealed class WindowsTarget : ITarget, IDisposable
             Thread.Sleep(Poll);
         }
 
-        // Checked here too, on the thread that sends, so a step that took long never lets the keystroke out past the bound (R6).
+        // Final recheck right before SendInput closes the post-modifier window and UIPI early-exit gap (G8, N3, R6, S14).
+        if (!isWindow(window) || !MatchesIdentity(target))
+        {
+            return Refused(target, PasteTargetReasons.Gone);
+        }
+
+        if (getForegroundWindow() != window || isIconic(window))
+        {
+            return Refused(target, PasteTargetReasons.NotBroughtToFront);
+        }
+
+        if (stillHoldsClipboard is not null && !stillHoldsClipboard())
+        {
+            return Refused(target, PasteTargetReasons.ClipboardReplaced);
+        }
+
+        if (ChordChangers.Any(isKeyDown))
+        {
+            return Refused(target, PasteTargetReasons.KeyHeld);
+        }
+
         if (clock.Elapsed >= bound)
         {
             return Refused(target, PasteTargetReasons.NotBroughtToFront);
         }
 
         Input[] paste = [Key(VkControl, up: false), Key(VkV, up: false), Key(VkV, up: true), Key(VkControl, up: true)];
-        return SendInput((uint)paste.Length, paste, Marshal.SizeOf<Input>()) == paste.Length
+        return sendPaste(paste) == paste.Length
             ? Outcome.Done
             : Refused(target, PasteTargetReasons.KeystrokeRefused);
     });
@@ -312,7 +293,7 @@ public sealed class WindowsTarget : ITarget, IDisposable
             return null;
         }
 
-        return new ForegroundReading(false, new PasteTarget(window, AppNameOf(window)));
+        return new ForegroundReading(false, new PasteTarget(window, AppNameOf(window)) { Identity = identityOf(window) });
     }
 
     /// <summary>Whether <paramref name="window"/> is the shell's desktop or one of its taskbars (<see cref="DesktopAndTaskbar"/>).</summary>
@@ -322,25 +303,14 @@ public sealed class WindowsTarget : ITarget, IDisposable
         return GetWindowThreadProcessId(window, out var process) != 0 && process == shell && DesktopAndTaskbar.Contains(ClassName(window));
     }
 
-    // The index of the latest report up to at that is not of the shell's task switcher, or -1; called under the lock.
-    private int PassingOver(int at)
-    {
-        while (at >= 0 && reported[at].Reading is null)
-        {
-            at--;
-        }
-
-        return at;
-    }
-
     /// <summary>The app's name for <paramref name="window"/> (What crosses every boundary).</summary>
     internal static string AppNameOf(nint window)
     {
         GetWindowThreadProcessId(window, out var process);
-        var path = ImagePath(process);
-        if (path is not null && Path.GetFileName(path).Equals(FrameHost, StringComparison.OrdinalIgnoreCase))
+        var path = HostedAppWindow.ImagePath(process);
+        if (HostedAppWindow.IsFrameHostPath(path))
         {
-            path = HostedApp(window, process) is { } hosted ? ImagePath(hosted) : null;
+            path = HostedAppWindow.FindInFrame(window, process) is { } hosted ? HostedAppWindow.ImagePath(hosted.ProcessId) : null;
         }
 
         return path is null ? UnnamedApp : NameOf(path);
@@ -401,30 +371,6 @@ public sealed class WindowsTarget : ITarget, IDisposable
 
     private static Outcome Refused(PasteTarget target, string reason) => new Failure(PasteTargetReasons.Action, target.AppName, reason);
 
-    private void Report(nint window, int time)
-    {
-        // Every report of the switcher is kept, however late, since the hook can report late (the staging window seen 31
-        // to 78 ms late, or after the switch is over while the hook's thread is busy); left out, a switch cancelled back to
-        // ImageStash's own window would leave the app before it as the target (G8). The one the shell makes again after
-        // the window switched to (observed on build 26300 a millisecond after a held Alt+Tab ended) is passed over by
-        // LastBeforeMine.
-        var reading = Read(window);
-        lock (reported)
-        {
-            reported.Add((window, reading));
-            if (reported.Count > Remembered)
-            {
-                reported.RemoveAt(0);
-            }
-        }
-
-        // A change that came before LastBeforeMine's latest answer, heard only now: that answer may have missed it.
-        if (answered && unchecked(time - Volatile.Read(ref lastAnswered)) <= 0)
-        {
-            ReportedLate?.Invoke();
-        }
-    }
-
     /// <summary>
     /// Waits, for at most <see cref="CatchUpBound"/>, until the hook's thread has taken every report the system queued
     /// for it before this call (G8): a click from another app into ImageStash's window is then in the history read
@@ -434,7 +380,7 @@ public sealed class WindowsTarget : ITarget, IDisposable
     /// </summary>
     private bool CaughtUp()
     {
-        if (disposed || GetCurrentThreadId() == threadId)
+        if (disposed || thread is null || GetCurrentThreadId() == threadId)
         {
             return true;
         }
@@ -473,7 +419,7 @@ public sealed class WindowsTarget : ITarget, IDisposable
         threadId = GetCurrentThreadId();
         // The queue exists once the thread has called a message function, before the hook or Dispose can post to it.
         PeekMessageW(out _, 0, 0, 0, PmNoRemove);
-        var hook = SetWinEventHook(EventSystemForeground, EventSystemForeground, 0, onForeground, 0, 0, WinEventOutOfContext);
+        var hook = SetWinEventHook(EventSystemForeground, EventSystemForeground, 0, onForeground!, 0, 0, WinEventOutOfContext);
         // What was in front before the first report: the window ImageStash was started from.
         Report(GetForegroundWindow(), Environment.TickCount);
         ready.Set();
@@ -520,41 +466,6 @@ public sealed class WindowsTarget : ITarget, IDisposable
         return Path.GetFileNameWithoutExtension(path);
     }
 
-    /// <summary>The process of the hosted app's window inside a frame host's <paramref name="frame"/>, or null when it has none.</summary>
-    private static uint? HostedApp(nint frame, uint host)
-    {
-        for (var child = FindWindowExW(frame, 0, HostedWindow, null); child != 0; child = FindWindowExW(frame, child, HostedWindow, null))
-        {
-            GetWindowThreadProcessId(child, out var process);
-            if (process != host && process != 0)
-            {
-                return process;
-            }
-        }
-
-        return null;
-    }
-
-    private static string? ImagePath(uint process)
-    {
-        var handle = OpenProcess(ProcessQueryLimitedInformation, false, process);
-        if (handle == 0)
-        {
-            return null;
-        }
-
-        try
-        {
-            var path = new StringBuilder(32768);
-            var size = (uint)path.Capacity;
-            return QueryFullProcessImageNameW(handle, 0, path, ref size) ? path.ToString() : null;
-        }
-        finally
-        {
-            CloseHandle(handle);
-        }
-    }
-
     private static string ClassName(nint window)
     {
         var name = new StringBuilder(256);
@@ -575,8 +486,11 @@ public sealed class WindowsTarget : ITarget, IDisposable
         }
 
         disposed = true;
-        PostThreadMessageW(threadId, WmQuit, 0, 0);
-        thread.Join();
+        if (thread is not null)
+        {
+            PostThreadMessageW(threadId, WmQuit, 0, 0);
+            thread.Join();
+        }
     }
 
     private delegate void WinEventProc(nint hook, uint eventType, nint window, int objectId, int childId, uint thread, uint time);
@@ -672,9 +586,6 @@ public sealed class WindowsTarget : ITarget, IDisposable
     [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     private static extern int GetClassNameW(nint window, StringBuilder name, int capacity);
 
-    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
-    private static extern nint FindWindowExW(nint parent, nint after, string? className, string? title);
-
     [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
     private static extern uint SendInput(uint count, Input[] inputs, int size);
 
@@ -687,10 +598,6 @@ public sealed class WindowsTarget : ITarget, IDisposable
     [DllImport("kernel32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseHandle(nint handle);
-
-    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool QueryFullProcessImageNameW(nint process, uint flags, StringBuilder path, ref uint size);
 
     [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

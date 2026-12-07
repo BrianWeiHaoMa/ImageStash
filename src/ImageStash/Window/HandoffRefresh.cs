@@ -18,7 +18,7 @@ public sealed partial class Handoff
         {
             // Read inside the gate: a copy that ran before it may have put other items there since the Save was asked for.
             var written = clipboard.LastWritten;
-            if ((saved is null ? written.Count == 0 : !written.Contains(saved.Id)) || listing.Store is not { } store)
+            if ((saved is null ? written.Count == 0 : !written.Contains(saved.Id)) || listing.Store is not { } store || !clipboard.StillHolds())
             {
                 return Outcome.Done;
             }
@@ -33,7 +33,7 @@ public sealed partial class Handoff
             // LastWritten untouched.
             if (confirmed.Items.FirstOrDefault(answer => !answer.Succeeded && answer.Failure.Reason != ItemFactChange.NotInStash) is { } unconfirmed)
             {
-                return Named(unconfirmed.Failure!);
+                return clipboard.StillHolds() ? Named(unconfirmed.Failure!) : Outcome.Done;
             }
 
             var current = confirmed.Items.Where(answer => answer.Succeeded).Select(answer => answer.Value!).ToList();
@@ -45,7 +45,7 @@ public sealed partial class Handoff
             var content = await Content(current);
             if (!content.Succeeded)
             {
-                return Named(content.Failure);
+                return clipboard.StillHolds() ? Named(content.Failure) : Outcome.Done;
             }
 
             var again = await clipboard.WriteAgain(saved?.Id ?? current[0].Id, content.Value!, heldClipboardRetry);

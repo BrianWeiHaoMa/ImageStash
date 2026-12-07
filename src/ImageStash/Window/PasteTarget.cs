@@ -48,13 +48,13 @@ public sealed class PasteTargetHolder
     public static IReadOnlyList<string> Hints(PasteTarget? target, int selected) =>
         target is null ? [$"Enter{HintSeparator}{HandoffName(target, selected)}"] : [$"Enter{HintSeparator}{HandoffName(target, selected)}", $"Ctrl+C{HintSeparator}Copy"];
 
-    /// <summary>The open shortcut was pressed with <paramref name="reading"/> in front: ImageStash's own leaves the target as it is.</summary>
+    /// <summary>The open shortcut was pressed with <paramref name="reading"/> in front: ImageStash's own leaves the target and any pending late resolution as they are.</summary>
     public void FromPress(ForegroundReading reading)
     {
-        following = null;
-        held = null;
         if (!reading.IsMine)
         {
+            following = null;
+            held = null;
             Set(reading.Target);
         }
     }
@@ -145,9 +145,11 @@ public sealed class PasteTargetHolder
 
     private void Set(PasteTarget? target)
     {
-        if (target != current)
+        var changed = target != current;
+        // Always replace current so an updated opaque Identity stamp is kept even when (Handle, AppName) matches.
+        current = target;
+        if (changed)
         {
-            current = target;
             Changed?.Invoke();
         }
     }

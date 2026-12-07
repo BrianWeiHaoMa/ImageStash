@@ -73,12 +73,18 @@ public sealed class RecordingTarget(List<string> steps) : ITarget
         return Confirms;
     }
 
-    public async Task<Outcome> ActivateAndPaste(PasteTarget target, TimeSpan bound)
+    public async Task<Outcome> ActivateAndPaste(PasteTarget target, TimeSpan bound, Func<bool>? stillHoldsClipboard = null)
     {
         Steps.Add($"activate and paste {target.AppName}");
         if (HoldPaste is { } hold)
         {
             await hold;
+        }
+
+        if (stillHoldsClipboard is not null && !stillHoldsClipboard())
+        {
+            Steps.Add($"clipboard replaced {target.AppName}");
+            return new Failure(PasteTargetReasons.Action, target.AppName, PasteTargetReasons.ClipboardReplaced);
         }
 
         Pasted.Add((target, bound));

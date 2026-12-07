@@ -104,12 +104,11 @@ public sealed class PasteTargetTests
         Assert.AreEqual(RecordingTarget.App("Pressed over"), holder.Current, "set at the press, unchanged by any later report (G8)");
 
         holder.FromActivation(seam);
-        var activated = holder.Current;
         holder.FromPress(new ForegroundReading(true, null));
         seam.Before = RecordingTarget.App("Later still");
         seam.ReportLate();
 
-        Assert.AreEqual(activated, holder.Current, "a press with ImageStash in front leaves the target as it was, and no later report reads it again (G8)");
+        Assert.AreEqual(RecordingTarget.App("Later still"), holder.Current, "a press with ImageStash in front leaves pending late-target resolution intact (G8)");
     }
 
     [TestMethod]

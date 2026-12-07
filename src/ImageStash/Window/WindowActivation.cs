@@ -251,13 +251,16 @@ public sealed class WindowActivation
     /// the next idle when none comes. One that does not leaves none, so a click from another app right after it reads the
     /// target as any activation does.
     /// </summary>
-    public void WithOwnActivation(Action show, bool activates = true)
+    public void WithOwnActivation(Action show, bool activates = true, bool keepTarget = true)
     {
         var showing = ++ownShowings;
         var insideAnother = ownShowingRuns;
         ownActivationExpected = activates;
         ownShowingRuns = true;
-        pasteTarget.Keep();
+        if (keepTarget)
+        {
+            pasteTarget.Keep();
+        }
         try
         {
             show();

@@ -58,11 +58,11 @@ public interface ITarget
     /// Brings <paramref name="target"/> to the front, waits up to <paramref name="bound"/> until it is the window in
     /// front, then sends it one paste keystroke and nothing else (N3, R6); a key the user still holds that would make
     /// another chord of that keystroke is waited for, with the target in front, within the same bound. When the target
-    /// does not come to the front, or the key is not let go, in time, nothing is sent and the failure says so. The
-    /// waiting happens off the calling thread; the task completes once the keystroke has been sent or the failure is
-    /// known.
+    /// does not come to the front, the key is not let go, or <paramref name="stillHoldsClipboard"/> reports that
+    /// another program replaced the clipboard in time, nothing is sent and the failure says so. The waiting happens off
+    /// the calling thread; the task completes once the keystroke has been sent or the failure is known.
     /// </summary>
-    Task<Outcome> ActivateAndPaste(PasteTarget target, TimeSpan bound);
+    Task<Outcome> ActivateAndPaste(PasteTarget target, TimeSpan bound, Func<bool>? stillHoldsClipboard = null);
 
     /// <summary>
     /// The text caret of the focused control in <paramref name="target"/>'s window, on the screen in physical pixels,
@@ -76,7 +76,19 @@ public interface ITarget
 /// A paste target as it crosses the seam: the platform's handle of the window, opaque to everything but the seam, and
 /// the app's name as the footer and the menu show it (What crosses every boundary).
 /// </summary>
-public sealed record PasteTarget(nint Handle, string AppName);
+public sealed record PasteTarget(nint Handle, string AppName)
+{
+    /// <summary>
+    /// Opaque seam-owned identity stamp verifying that <see cref="Handle"/> still names the same window instance;
+    /// excluded from value equality so <c>(Handle, AppName)</c> comparisons stay unchanged.
+    /// </summary>
+    public object? Identity { get; init; }
+
+    public bool Equals(PasteTarget? other) =>
+        other is not null && Handle == other.Handle && AppName == other.AppName;
+
+    public override int GetHashCode() => HashCode.Combine(Handle, AppName);
+}
 
 /// <summary>The window that had focus just before one window of ImageStash's, as <see cref="ITarget.HoldBeforeMine"/> held it: <see cref="Read"/> asks again for that window.</summary>
 public sealed class HeldBefore(Func<PasteTarget?> read)
@@ -97,4 +109,5 @@ public static class PasteTargetReasons
     public const string NotBroughtToFront = "it could not be brought to the front";
     public const string KeystrokeRefused = "the keystroke was refused";
     public const string KeyHeld = "a key was still held, which would have changed the paste";
+    public const string ClipboardReplaced = "another program replaced the clipboard";
 }

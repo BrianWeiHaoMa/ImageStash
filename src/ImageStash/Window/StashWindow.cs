@@ -284,18 +284,20 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
             else if (editing.IsOpen)
             {
                 // G2: during an edit the shortcut brings the flyout forward instead of hiding it.
+                // FromPress already updated or preserved pending late-target resolution for this press.
                 ReadForSummon(flyout: false);
                 activation.WithOwnActivation(() =>
                 {
                     Activate();
                     FocusContent();
-                });
+                }, keepTarget: false);
             }
 
             return;
         }
 
-        activation.WithOwnActivation(() => SummonFlyoutAt(() => Summon.AtAnchor(anchor, chrome.Displays(), settings.Current.FlyoutSize.UsableOr(WindowSize.FlyoutDefault))));
+        // FromPress already cleared or preserved pending late-target resolution for this press.
+        activation.WithOwnActivation(() => SummonFlyoutAt(() => Summon.AtAnchor(anchor, chrome.Displays(), settings.Current.FlyoutSize.UsableOr(WindowSize.FlyoutDefault))), keepTarget: false);
     }
 
     /// <summary>The first run with an empty stash opens the window pinned (G2).</summary>

@@ -189,6 +189,11 @@ public sealed partial class Handoff
                     return Named(copied.Failure);
                 }
 
+                if (!clipboard.StillHolds())
+                {
+                    return ClipboardReplaced(target, hidden: false, stoodOn);
+                }
+
                 fallback.Raise(kept, target.AppName, stoodOn);
                 if (replacements == listing.Replacements && ReferenceEquals(listing.Store, store))
                 {
@@ -216,6 +221,11 @@ public sealed partial class Handoff
 
             if (await Kept(hide) is { } since)
             {
+                if (!clipboard.StillHolds())
+                {
+                    return ClipboardReplaced(target, hidden, stoodOn);
+                }
+
                 fallback.Raise(since, target.AppName, stoodOn);
                 await Recorded(items, hidden, shownBefore, hide, store, replacements);
                 return NotPasted(since, target);
@@ -228,15 +238,25 @@ public sealed partial class Handoff
 
             if (!reachable.Succeeded)
             {
+                if (!clipboard.StillHolds())
+                {
+                    return ClipboardReplaced(target, hidden, stoodOn);
+                }
+
                 fallback.Raise(reachable.Failure!.Reason, target.AppName, stoodOn);
                 await Recorded(items, hidden, shownBefore, hide, store, replacements);
                 return reachable;
             }
 
             SetBusy($"Bringing {target.AppName} to the front…");
-            var pasted = await targets.ActivateAndPaste(target, PasteBound);
+            var pasted = await targets.ActivateAndPaste(target, PasteBound, clipboard.StillHolds);
             if (!pasted.Succeeded)
             {
+                if (pasted.Failure!.Reason == PasteTargetReasons.ClipboardReplaced || !clipboard.StillHolds())
+                {
+                    return ClipboardReplaced(target, hidden, stoodOn);
+                }
+
                 fallback.Raise(pasted.Failure!.Reason, target.AppName, stoodOn);
             }
 
@@ -258,6 +278,19 @@ public sealed partial class Handoff
         !await LetGoInTime(Task.WhenAll(hide.OriginatingRelease, hide.CurrentRelease)) || !hide.CurrentRelease.IsCompleted
             ? PasteFallback.EnterHeld
             : hide.RefusalBeforePaste?.Invoke();
+
+    /// <summary>Another program replaced the clipboard before the paste ran: never claim "Copied" or record a G10 use.</summary>
+    private Outcome ClipboardReplaced(PasteTarget target, bool hidden, Display? stoodOn)
+    {
+        var failure = new Failure(PasteTargetReasons.Action, target.AppName, PasteTargetReasons.ClipboardReplaced);
+        if (hidden)
+        {
+            fallback.RaiseFailure(failure, stoodOn);
+            return failure;
+        }
+
+        return Named(failure);
+    }
 
     /// <summary>The paste's outcome when <see cref="Kept"/> kept it: Enter held is said by the notification alone; an open edit declines it in the window too (G35).</summary>
     private Outcome NotPasted(string reason, PasteTarget target) => reason == PasteFallback.EnterHeld

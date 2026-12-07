@@ -65,6 +65,12 @@ public interface IClipboardAndDrops
     void ForgetWritten();
 
     /// <summary>
+    /// Whether the clipboard still holds this seam's latest completed write, checked without opening the clipboard or
+    /// reading its data (S14, N9, R5).
+    /// </summary>
+    bool StillHolds();
+
+    /// <summary>
     /// G26's refresh: replaces the clipboard's contents with <paramref name="content"/> as <see cref="Write"/> does, with
     /// the owner of that latest write, only when, with the clipboard held open, nothing has changed it since that write
     /// and its identities include <paramref name="savedItem"/>: true when written; false, writing nothing, when anything
