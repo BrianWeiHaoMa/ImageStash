@@ -15,7 +15,7 @@ namespace ImageStash.Windows.Seams;
 /// once more when its hot key fires, before it acts; one that would then type a character is released, reported, and
 /// its press swallowed (How G33 holds). One function judges at registration, at each sample and at each press.
 /// </summary>
-public sealed class WindowsShortcuts : IShortcuts, IDisposable
+public sealed partial class WindowsShortcuts : IShortcuts, IDisposable
 {
     private const uint WmQuit = 0x0012;
     private const uint WmTimer = 0x0113;
@@ -32,6 +32,7 @@ public sealed class WindowsShortcuts : IShortcuts, IDisposable
     private const uint MapVkToScanCode = 0;
     // ToUnicodeEx's flag bit 2: keyboard state is not changed (Windows 10, version 1607 and newer).
     private const uint KeepKeyboardState = 0x4;
+    private const int VkReturn = 0x0D;
     private const int VkShift = 0x10;
     private const int VkControl = 0x11;
     private const int VkMenu = 0x12;
@@ -40,7 +41,8 @@ public sealed class WindowsShortcuts : IShortcuts, IDisposable
     private const int VkLeftControl = 0xA2;
     private const int VkLeftMenu = 0xA4;
 
-    private readonly Func<Combination, nint, ShortcutRefusal?> typing;
+    private readonly Func<Combination, nint, bool, ShortcutRefusal?> typing;
+    private readonly LayoutProbes? probes;
     private readonly Thread thread;
     private readonly ConcurrentQueue<Action> work = new();
     // Touched only on the seam's thread.
@@ -51,14 +53,20 @@ public sealed class WindowsShortcuts : IShortcuts, IDisposable
     private volatile Action<Shortcut, ShortcutRefusal>? released;
 
     public WindowsShortcuts()
-        : this(Typing)
+        : this((LayoutProbes?)null)
     {
     }
 
     /// <param name="typing">The layout judgement, with the character typed; checks give one of their own to change what the layout in use types.</param>
     internal WindowsShortcuts(Func<Combination, nint, ShortcutRefusal?> typing)
+        : this(new LayoutProbes { Typing = (combination, layout, _) => typing(combination, layout) })
     {
-        this.typing = typing;
+    }
+
+    internal WindowsShortcuts(LayoutProbes? probes)
+    {
+        this.probes = probes;
+        typing = probes?.Typing ?? Typing;
         using var ready = new ManualResetEventSlim();
         thread = new Thread(() => Loop(ready)) { IsBackground = true, Name = "Shortcuts" };
         thread.Start();
@@ -81,7 +89,7 @@ public sealed class WindowsShortcuts : IShortcuts, IDisposable
     {
         foreach (var (id, registration) in registered.Where(r => r.Value.Shortcut == shortcut).ToList())
         {
-            UnregisterHotKey(0, id);
+            UnregisterNative(id);
             registered.Remove(id);
         }
 
@@ -101,7 +109,10 @@ public sealed class WindowsShortcuts : IShortcuts, IDisposable
     /// character there, with the character its one translation yields (none for a dead key, whose translation is the
     /// accent waiting for the next key); null when it types none. Judged as <see cref="TypesACharacter(uint, int, ReadOnlySpan{char})"/> judges.
     /// </summary>
-    internal static ShortcutRefusal? Typing(Combination combination, nint layout)
+    internal static ShortcutRefusal? Typing(Combination combination, nint layout) =>
+        Typing(combination, layout, CapsLockOn());
+
+    internal static ShortcutRefusal? Typing(Combination combination, nint layout, bool capsLock)
     {
         var state = new byte[256];
         void Down(params int[] keys)
@@ -132,31 +143,36 @@ public sealed class WindowsShortcuts : IShortcuts, IDisposable
             Down(VkLeftWin);
         }
 
+        if (capsLock)
+        {
+            state[VkCapital] = 0x01;
+        }
+
         var buffer = new char[8];
         var scanCode = MapVirtualKeyExW(combination.Key, MapVkToScanCode, layout);
         var count = ToUnicodeEx(combination.Key, scanCode, state, buffer, buffer.Length, KeepKeyboardState, layout);
-        return Typing(combination.Modifiers, count, buffer);
+        return Typing(combination.Modifiers, count, buffer, combination.Key);
     }
 
     /// <summary>
     /// Why a combination of <paramref name="modifiers"/> cannot be a shortcut, given its translation, when
-    /// <see cref="TypesACharacter(uint, int, ReadOnlySpan{char})"/> judges that it types: with the characters the translation
-    /// counts, none for a dead key; null when it types none.
+    /// <see cref="TypesACharacter(uint, int, ReadOnlySpan{char}, uint)"/> judges that it types: with the characters the
+    /// translation counts, none for a dead key; null when it types none.
     /// </summary>
-    internal static ShortcutRefusal? Typing(uint modifiers, int count, ReadOnlySpan<char> translation) =>
-        !TypesACharacter(modifiers, count, translation) ? null
+    internal static ShortcutRefusal? Typing(uint modifiers, int count, ReadOnlySpan<char> translation, uint key = 0) =>
+        !TypesACharacter(modifiers, count, translation, key) ? null
         : ShortcutRefusal.TypesACharacter(count > 0 ? new string(translation[..Math.Min(count, translation.Length)]) : null);
 
     /// <summary>
     /// Whether a combination of <paramref name="modifiers"/> types a character, given its translation: ToUnicodeEx's
     /// <paramref name="count"/>, negative for a dead key, of the characters in <paramref name="translation"/>. A dead key
     /// or a character types, other than the control code <c>Ctrl</c> makes of a key (<c>Ctrl</c> with a letter yields
-    /// one, and no text receives it); without <c>Ctrl</c>, a control character is the key's own, Enter's, Tab's,
-    /// Backspace's and Esc's, and is typed. The Windows key with Alt and without <c>Ctrl</c> types none, whatever the
-    /// translation (for a letter, the letter alone): Windows delivers that press as a system keystroke, a menu mnemonic
-    /// with no typed text (S5).
+    /// one, and no text receives it; <c>Ctrl+Enter</c> is the exception, inserting a newline in edit controls); without
+    /// <c>Ctrl</c>, a control character is the key's own, Enter's, Tab's, Backspace's and Esc's, and is typed. The
+    /// Windows key with Alt and without <c>Ctrl</c> types none, whatever the translation (for a letter, the letter
+    /// alone): Windows delivers that press as a system keystroke, a menu mnemonic with no typed text (S5).
     /// </summary>
-    internal static bool TypesACharacter(uint modifiers, int count, ReadOnlySpan<char> translation)
+    internal static bool TypesACharacter(uint modifiers, int count, ReadOnlySpan<char> translation, uint key = 0)
     {
         var withCtrl = (modifiers & ModControl) != 0;
         if (!withCtrl && (modifiers & (ModWin | ModAlt)) == (ModWin | ModAlt))
@@ -171,7 +187,7 @@ public sealed class WindowsShortcuts : IShortcuts, IDisposable
 
         foreach (var character in translation[..Math.Min(count, translation.Length)])
         {
-            if (!char.IsControl(character) || !withCtrl)
+            if (!char.IsControl(character) || !withCtrl || (key == VkReturn && character is '\n' or '\r'))
             {
                 return true;
             }
@@ -179,9 +195,6 @@ public sealed class WindowsShortcuts : IShortcuts, IDisposable
 
         return false;
     }
-
-    /// <summary>The keyboard layout of the foreground window's thread, the layout keystrokes are typed in now (S13).</summary>
-    internal static nint ForegroundLayout() => GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), 0));
 
     /// <summary>The combination Windows registers for <paramref name="shortcut"/>; its key is 0 for a key Windows has no code for.</summary>
     internal static Combination CombinationOf(Shortcut shortcut) =>
@@ -195,15 +208,21 @@ public sealed class WindowsShortcuts : IShortcuts, IDisposable
 
     private ShortcutRefusal? RegisterHere(Registration registration)
     {
-        if (typing(registration.Combination, ForegroundLayout()) is { } types)
+        var layout = SampleForegroundLayout(probes);
+        if (layout == 0)
+        {
+            layout = DefaultLayout(probes);
+        }
+
+        if (typing(registration.Combination, layout, CurrentCapsLock()) is { } types)
         {
             return types;
         }
 
         var id = nextId++;
-        if (!RegisterHotKey(0, id, registration.Combination.Modifiers | ModNoRepeat, registration.Combination.Key))
+        var (ok, error) = RegisterNative(id, registration.Combination.Modifiers | ModNoRepeat, registration.Combination.Key);
+        if (!ok)
         {
-            var error = Marshal.GetLastPInvokeError();
             return error == ErrorHotkeyAlreadyRegistered ? ShortcutRefusal.HeldByAnotherProgram : ShortcutRefusal.Stated(new Win32Exception(error).Message);
         }
 
@@ -216,7 +235,7 @@ public sealed class WindowsShortcuts : IShortcuts, IDisposable
         threadId = GetCurrentThreadId();
         // The thread's message queue exists once it has called a message function: made before anything is posted to it.
         PeekMessageW(out _, 0, 0, 0, PmNoRemove);
-        var timer = SetTimer(0, 0, SampleMilliseconds, 0);
+        var timer = probes?.DisableTimer == true ? (nuint)0 : SetTimer(0, 0, SampleMilliseconds, 0);
         ready.Set();
         while (GetMessageW(out var message, 0, 0, 0) > 0)
         {
@@ -238,22 +257,51 @@ public sealed class WindowsShortcuts : IShortcuts, IDisposable
             }
         }
 
-        KillTimer(0, timer);
+        if (timer != 0)
+        {
+            KillTimer(0, timer);
+        }
         foreach (var id in registered.Keys)
         {
-            UnregisterHotKey(0, id);
+            UnregisterNative(id);
         }
 
         registered.Clear();
     }
 
+    internal void JudgeAllNow() => OnThread(() =>
+    {
+        JudgeAll();
+        return true;
+    }, () => false);
+
+    internal void FireNow(Shortcut shortcut) => OnThread(() =>
+    {
+        foreach (var (id, registration) in registered.ToList())
+        {
+            if (registration.Shortcut == shortcut)
+            {
+                Fire(id);
+                break;
+            }
+        }
+
+        return true;
+    }, () => false);
+
     /// <summary>The once-a-second check (G33): every registered combination under the layout in use now.</summary>
     private void JudgeAll()
     {
-        var layout = ForegroundLayout();
+        var layout = SampleForegroundLayout(probes);
+        if (layout == 0)
+        {
+            return;
+        }
+
+        var capsLock = CurrentCapsLock();
         foreach (var (id, registration) in registered.ToList())
         {
-            if (typing(registration.Combination, layout) is { } types)
+            if (typing(registration.Combination, layout, capsLock) is { } types)
             {
                 ReleaseHere(id, registration, types);
             }
@@ -268,7 +316,14 @@ public sealed class WindowsShortcuts : IShortcuts, IDisposable
             return;
         }
 
-        if (typing(registration.Combination, ForegroundLayout()) is { } types)
+        var layout = SampleForegroundLayout(probes);
+        if (layout == 0)
+        {
+            // Indeterminate foreground layout (focus transition): swallow once without acting or releasing (G33).
+            return;
+        }
+
+        if (typing(registration.Combination, layout, CurrentCapsLock()) is { } types)
         {
             ReleaseHere(id, registration, types);
             return;
@@ -279,7 +334,7 @@ public sealed class WindowsShortcuts : IShortcuts, IDisposable
 
     private void ReleaseHere(int id, Registration registration, ShortcutRefusal types)
     {
-        UnregisterHotKey(0, id);
+        UnregisterNative(id);
         registered.Remove(id);
         released?.Invoke(registration.Shortcut, types);
     }
@@ -370,15 +425,6 @@ public sealed class WindowsShortcuts : IShortcuts, IDisposable
 
     [DllImport("kernel32.dll", ExactSpelling = true)]
     private static extern uint GetCurrentThreadId();
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern nint GetForegroundWindow();
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern uint GetWindowThreadProcessId(nint window, nint processId);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern nint GetKeyboardLayout(uint thread);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern uint MapVirtualKeyExW(uint code, uint mapType, nint layout);

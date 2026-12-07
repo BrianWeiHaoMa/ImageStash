@@ -136,7 +136,13 @@ public sealed class ShortcutRecording
             return;
         }
 
-        Judged(shortcuts.JudgeSeenComingUp(Act, readings.Select(modifiers => Shortcut.Of(new KeyGesture(key, modifiers))).ToList(), letGoFirst));
+        var refused = shortcuts.JudgeSeenComingUp(Act, readings.Select(modifiers => Shortcut.Of(new KeyGesture(key, modifiers))).ToList(), letGoFirst, out var stayRecording);
+        if (refused is null && stayRecording)
+        {
+            return;
+        }
+
+        Judged(refused);
     }
 
     /// <summary>Ends the recording with nothing changed, its refusal no longer said: the row says only what is still true.</summary>

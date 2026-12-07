@@ -46,6 +46,9 @@ public sealed class ShortcutField : Button
     // a press it never saw came in one of them.
     private readonly List<KeyModifiers> states = [];
     private int pressedAt;
+    // Set once a non-modifier attempt has been judged while recording, so releasing its keys clears per-attempt modifier
+    // state and a subsequent plain PrtScn is not misread with modifiers from the earlier refused attempt (G32).
+    private bool attemptJudged;
     private IDisposable? ring;
 
     public ShortcutField(ShortcutRecording recording)
@@ -86,9 +89,7 @@ public sealed class ShortcutField : Button
             // A click while recording begins nothing, so it forgets nothing the field saw held.
             if (!recording.IsRecording)
             {
-                chord = KeyModifiers.None;
-                states.Clear();
-                pressedAt = 0;
+                ResetAttempt();
             }
 
             recording.Begin();
@@ -97,6 +98,7 @@ public sealed class ShortcutField : Button
         {
             down.Clear();
             taken.Clear();
+            ResetAttempt();
             recording.Cancel();
         };
         Show();
@@ -128,6 +130,14 @@ public sealed class ShortcutField : Button
     protected override void OnKeyDown(KeyEventArgs e)
     {
         var repeated = !down.Add(e.Key);
+        // A key held down repeats its KeyDown: swallow repeats while recording or while the key was already taken by the
+        // field (e.g. Esc cancelling recording or a key that ended it), so repeats never close Settings or restart recording.
+        if (repeated && (recording.IsRecording || taken.Contains(e.Key)))
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (!recording.IsRecording)
         {
             taken.Remove(e.Key);
@@ -135,16 +145,14 @@ public sealed class ShortcutField : Button
             return;
         }
 
-        // A key held down repeats its KeyDown: no new press, so never the retry after a refusal (G32).
-        if (repeated)
-        {
-            e.Handled = true;
-            return;
-        }
-
         var modifier = ShortcutRecording.ModifierOf(e.Key);
         if (modifier != KeyModifiers.None)
         {
+            if (attemptJudged)
+            {
+                attemptJudged = false;
+            }
+
             Saw(e.KeyModifiers & ~modifier);
             Saw(e.KeyModifiers | modifier);
             pressedAt = states.Count - 1;
@@ -154,6 +162,10 @@ public sealed class ShortcutField : Button
         if (!IsThePagesKey(e.Key, e.KeyModifiers))
         {
             recording.Press(e.Key, e.KeyModifiers);
+            if (modifier == KeyModifiers.None && recording.IsRecording)
+            {
+                attemptJudged = true;
+            }
         }
         else if (e.Key == Key.Tab)
         {
@@ -173,11 +185,19 @@ public sealed class ShortcutField : Button
     protected override void OnKeyUp(KeyEventArgs e)
     {
         var modifier = ShortcutRecording.ModifierOf(e.Key);
+        var remainingModifiers = e.KeyModifiers & ~modifier;
         if (recording.IsRecording && modifier != KeyModifiers.None)
         {
-            chord |= modifier | e.KeyModifiers;
-            Saw(e.KeyModifiers | modifier);
-            Saw(e.KeyModifiers & ~modifier);
+            if (attemptJudged)
+            {
+                chord = remainingModifiers;
+            }
+            else
+            {
+                chord |= modifier | e.KeyModifiers;
+                Saw(e.KeyModifiers | modifier);
+                Saw(remainingModifiers);
+            }
         }
 
         if (!down.Remove(e.Key))
@@ -189,8 +209,18 @@ public sealed class ShortcutField : Button
                 PressSeenComingUp(e.Key, e.KeyModifiers);
             }
 
+            if (recording.IsRecording && attemptJudged && down.Count == 0 && remainingModifiers == KeyModifiers.None)
+            {
+                ResetAttempt();
+            }
+
             e.Handled = true;
             return;
+        }
+
+        if (recording.IsRecording && attemptJudged && down.Count == 0 && remainingModifiers == KeyModifiers.None)
+        {
+            ResetAttempt();
         }
 
         if (taken.Remove(e.Key))
@@ -231,6 +261,18 @@ public sealed class ShortcutField : Button
         readings.AddRange(Enumerable.Reverse(states.Skip(key == Key.PrintScreen ? pressedAt : 0)));
 
         recording.PressSeenComingUp(key, readings.Where(modifiers => !IsThePagesKey(key, modifiers)).Distinct().ToList(), letGoFirst);
+        if (recording.IsRecording)
+        {
+            attemptJudged = true;
+        }
+    }
+
+    private void ResetAttempt()
+    {
+        chord = KeyModifiers.None;
+        states.Clear();
+        pressedAt = 0;
+        attemptJudged = false;
     }
 
     /// <summary>Esc alone, and Tab with or without Shift: the page's keys, which G32 never reads as a press.</summary>

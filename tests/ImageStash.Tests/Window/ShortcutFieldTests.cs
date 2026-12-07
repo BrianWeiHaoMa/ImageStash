@@ -264,6 +264,154 @@ public sealed class ShortcutFieldTests
         Assert.AreEqual("Stop recording a shortcut", ToolTip.GetTip(stop), "a control shown as a glyph alone carries a tip naming its action");
     }
 
+    [TestMethod]
+    public void PlainPrtScnBindsCleanlyAfterARefusedChordAttempt()
+    {
+        var (started, recording, field) = Recording();
+
+        // Attempt Ctrl+V (refused), release both keys, then release plain PrtScn (KeyUp only).
+        Down(field, Key.LeftCtrl, Ctrl);
+        Down(field, Key.V, Ctrl);
+        Up(field, Key.V, Ctrl);
+        Up(field, Key.LeftCtrl, KeyModifiers.None);
+        Assert.IsTrue(recording.IsRecording, "still recording after refusal (G32)");
+        Assert.IsNotNull(recording.WarningWords);
+
+        Up(field, Key.PrintScreen, KeyModifiers.None);
+
+        Assert.IsFalse(recording.IsRecording, "plain PrtScn binds cleanly after a refused chord (G32)");
+        Assert.IsNull(recording.WarningWords);
+        Assert.AreEqual("PrtScn", started.Settings.Current.Shortcuts.Screenshot);
+        CollectionAssert.Contains(started.Seam.Registered.ToList(), Shortcut.Parse("PrtScn").Value!);
+    }
+
+    [TestMethod]
+    public void PlainPrtScnBindsCleanlyAfterARefusedKeyUpAttemptAndWhenModifierReleasedBeforeKey()
+    {
+        var (started, recording, field) = Recording(held: "Ctrl+F9");
+
+        // Refused KeyUp-only attempt followed by modifier release, then plain PrtScn.
+        Down(field, Key.LeftCtrl, Ctrl);
+        Up(field, Key.F9, Ctrl);
+        Up(field, Key.LeftCtrl, KeyModifiers.None);
+        Assert.AreEqual(HeldCtrlF9, recording.WarningWords);
+
+        Up(field, Key.PrintScreen, KeyModifiers.None);
+
+        Assert.IsFalse(recording.IsRecording);
+        Assert.AreEqual("PrtScn", started.Settings.Current.Shortcuts.Screenshot);
+
+        // Refused KeyDown attempt where modifier releases before the non-modifier key, then plain PrtScn.
+        var (started2, recording2, field2) = Recording();
+        Down(field2, Key.LeftCtrl, Ctrl);
+        Down(field2, Key.V, Ctrl);
+        Up(field2, Key.LeftCtrl, KeyModifiers.None);
+        Up(field2, Key.V, KeyModifiers.None);
+        Assert.IsTrue(recording2.IsRecording);
+
+        Up(field2, Key.PrintScreen, KeyModifiers.None);
+
+        Assert.IsFalse(recording2.IsRecording);
+        Assert.AreEqual("PrtScn", started2.Settings.Current.Shortcuts.Screenshot);
+    }
+
+    [TestMethod]
+    public void ModifiersLetGoBeforePrtScnWithoutAnInterveningAttemptStillJudgeTheChord()
+    {
+        var (started, recording, field) = Recording();
+
+        Down(field, Key.LeftCtrl, Ctrl);
+        Up(field, Key.LeftCtrl, KeyModifiers.None);
+        Up(field, Key.PrintScreen, KeyModifiers.None);
+
+        // Ctrl+PrtScn is the screenshot field's own shortcut (G32); with Alt instead it is refused as let go first.
+        Assert.IsFalse(recording.IsRecording);
+        Assert.AreEqual("Ctrl+PrtScn", started.Settings.Current.Shortcuts.Screenshot);
+
+        var (started2, recording2, field2) = Recording();
+        Down(field2, Key.LeftAlt, Alt);
+        Up(field2, Key.LeftAlt, KeyModifiers.None);
+        Up(field2, Key.PrintScreen, KeyModifiers.None);
+
+        Assert.AreEqual("Alt+PrtScn wasn't recorded because a modifier came up first. Hold Ctrl, Alt or Shift until the key is up.", recording2.WarningWords);
+        RefusedStillRecording(started2, recording2, field2);
+    }
+
+    [TestMethod]
+    public void UnpressedNonPrtScnKeyUpStaysRecordingWhenFreeAndWarnsWhenExternallyHeld()
+    {
+        var (freeStarted, freeRecording, freeField) = Recording();
+
+        // F8 was pressed before recording began; no external program holds Ctrl+F8.
+        Up(freeField, Key.F8, Ctrl);
+
+        Assert.IsTrue(freeRecording.IsRecording, "must not end recording or bind a key pressed before recording (G32)");
+        Assert.IsNull(freeRecording.WarningWords);
+        Assert.AreEqual("Ctrl+PrtScn", freeStarted.Settings.Current.Shortcuts.Screenshot);
+        Assert.IsEmpty(freeStarted.Seam.Registered, "still suspended while recording");
+
+        // When another program holds Ctrl+F8, the same KeyUp surfaces the conflict warning and stays recording.
+        var (heldStarted, heldRecording, heldField) = Recording(held: "Ctrl+F8");
+        Up(heldField, Key.F8, Ctrl);
+
+        Assert.AreEqual("Ctrl+F8 is already used by another app. Press a different combination.", heldRecording.WarningWords);
+        RefusedStillRecording(heldStarted, heldRecording, heldField);
+    }
+
+    [TestMethod]
+    public void HeldEscapeCancelsRecordingAndSwallowsRepeatsUntilReleased()
+    {
+        var (started, recording, field) = Recording();
+
+        var first = new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape, KeyModifiers = KeyModifiers.None };
+        field.RaiseEvent(first);
+        Assert.IsTrue(first.Handled, "initial Esc cancels recording and is handled (G32)");
+        Assert.IsFalse(recording.IsRecording);
+
+        var repeat1 = new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape, KeyModifiers = KeyModifiers.None };
+        var repeat2 = new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape, KeyModifiers = KeyModifiers.None };
+        field.RaiseEvent(repeat1);
+        field.RaiseEvent(repeat2);
+        Assert.IsTrue(repeat1.Handled, "held Esc repeat must not bubble to close SettingsWindow");
+        Assert.IsTrue(repeat2.Handled, "subsequent held Esc repeats stay handled until KeyUp");
+        Assert.IsFalse(recording.IsRecording);
+
+        var up = new KeyEventArgs { RoutedEvent = InputElement.KeyUpEvent, Key = Key.Escape, KeyModifiers = KeyModifiers.None };
+        field.RaiseEvent(up);
+        Assert.IsTrue(up.Handled);
+
+        // Once released, a fresh Esc press while idle bubbles normally so SettingsWindow can close.
+        var fresh = new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape, KeyModifiers = KeyModifiers.None };
+        field.RaiseEvent(fresh);
+        Assert.IsFalse(fresh.Handled, "fresh Esc while idle bubbles to SettingsWindow");
+        Unchanged(started, recording);
+    }
+
+    [TestMethod]
+    public void HeldBindingKeyRepeatAfterRecordingEndsIsSwallowedWithoutRestartingRecording()
+    {
+        var (started, recording, field) = Recording();
+
+        Down(field, Key.LeftCtrl, Ctrl);
+        var bind = new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Space, KeyModifiers = Ctrl };
+        field.RaiseEvent(bind);
+        Assert.IsTrue(bind.Handled);
+        Assert.IsFalse(recording.IsRecording);
+        Assert.AreEqual("Ctrl+Space", started.Settings.Current.Shortcuts.Screenshot);
+
+        Up(field, Key.LeftCtrl, KeyModifiers.None);
+        // Space still held after Ctrl released: OS repeat must stay handled and never re-click the Button.
+        var repeat = new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Space, KeyModifiers = KeyModifiers.None };
+        field.RaiseEvent(repeat);
+        Assert.IsTrue(repeat.Handled, "held binding key repeat is swallowed");
+        Assert.IsFalse(recording.IsRecording, "must not restart recording");
+
+        var up = new KeyEventArgs { RoutedEvent = InputElement.KeyUpEvent, Key = Key.Space, KeyModifiers = KeyModifiers.None };
+        field.RaiseEvent(up);
+        Assert.IsTrue(up.Handled);
+        Assert.IsFalse(recording.IsRecording);
+    }
+
     /// <summary>The screenshot field, recording after a click, over the default shortcuts with <paramref name="held"/> another program's.</summary>
     private static (StartedShortcuts Started, ShortcutRecording Recording, ShortcutField Field) Recording(string? held = null)
     {

@@ -364,8 +364,9 @@ public sealed class GlobalShortcuts
     /// may have pressed it, and when nothing refuses it it is refused as let go first, unless it is the act's own, which
     /// changes nothing. The act's own shortcut, while due, refused by the seam here is unavailable. Null when nothing was refused.
     /// </summary>
-    public ShortcutProblem? JudgeSeenComingUp(ShortcutAct act, IReadOnlyList<Shortcut> candidates, bool letGoFirst)
+    public ShortcutProblem? JudgeSeenComingUp(ShortcutAct act, IReadOnlyList<Shortcut> candidates, bool letGoFirst, out bool stayRecording)
     {
+        stayRecording = false;
         var each = Of(act);
         var likeliest = candidates[0];
         lock (gate)
@@ -404,7 +405,30 @@ public sealed class GlobalShortcuts
 
         if (!letGoFirst)
         {
-            return likeliestRefused is null && Refusal(each, likeliest) is null && PlainTaken() is { } taken ? taken : Rebind(act, likeliest);
+            if (likeliest.Gesture.Key == Key.PrintScreen)
+            {
+                return likeliestRefused is null && Refusal(each, likeliest) is null && PlainTaken() is { } taken ? taken : Rebind(act, likeliest);
+            }
+
+            if (Refusal(each, likeliest) is { } nonPrtRefused)
+            {
+                return new ShortcutProblem(act, likeliest.Text, nonPrtRefused);
+            }
+
+            if (likeliestRefused is not null)
+            {
+                return Refused(likeliest, likeliestRefused);
+            }
+
+            if (PlainTaken() is { } plainRefused)
+            {
+                return plainRefused;
+            }
+
+            // Only PrtScn has its KeyDown withheld by Windows and may bind from KeyUp alone (G32); any other key
+            // whose KeyDown was never seen and that no external holder refused was pressed before recording began.
+            stayRecording = true;
+            return null;
         }
 
         bool own;

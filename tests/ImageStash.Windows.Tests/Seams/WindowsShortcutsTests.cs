@@ -269,4 +269,226 @@ public sealed class WindowsShortcutsTests
         Assert.IsNotNull(refused);
         Assert.AreEqual(ShortcutRefusal.NotAKey(Avalonia.Input.Key.FnLeftArrow), refused);
     }
+
+    [TestMethod]
+    public void ForegroundLayoutResolvesFocusedChildThenHostedCoreWindowThenForegroundThread()
+    {
+        const nint frame = 0x1000, child = 0x2000, unrelated = 0x3000;
+        const uint frameTid = 101, childTid = 202, hostedTid = 303;
+        const nint frameLayout = 0x04090409, childLayout = 0x04070407, hostedLayout = 0x040C040C;
+
+        // 1. GetGUIThreadInfo(0) focused child within foreground wins.
+        var focusedChildProbes = new WindowsShortcuts.LayoutProbes
+        {
+            GetForegroundWindow = () => frame,
+            GetWindowThreadProcessId = w => w == child ? childTid : w == frame ? frameTid : 0u,
+            GetFocusedWindow = () => child,
+            GetRootAncestor = w => w == child ? frame : w,
+            FindHostedWindow = _ => new HostedWindow(0x4000, hostedTid, 900),
+            GetKeyboardLayout = tid => tid == childTid ? childLayout : tid == hostedTid ? hostedLayout : frameLayout,
+        };
+        Assert.AreEqual(childLayout, WindowsShortcuts.SampleForegroundLayout(focusedChildProbes));
+
+        // 2. When focus is the host frame itself (or null/outside foreground), ApplicationFrameHost's hosted CoreWindow wins.
+        foreach (var focus in new nint?[] { frame, null, unrelated })
+        {
+            var hostedProbes = new WindowsShortcuts.LayoutProbes
+            {
+                GetForegroundWindow = () => frame,
+                GetWindowThreadProcessId = w => w == frame ? frameTid : 0u,
+                GetFocusedWindow = () => focus,
+                GetRootAncestor = w => w,
+                FindHostedWindow = w => w == frame ? new HostedWindow(0x4000, hostedTid, 900) : null,
+                GetKeyboardLayout = tid => tid == hostedTid ? hostedLayout : frameLayout,
+            };
+            Assert.AreEqual(hostedLayout, WindowsShortcuts.SampleForegroundLayout(hostedProbes));
+        }
+
+        // 3. When no hosted CoreWindow exists, falls back to the foreground window's own thread.
+        var fallbackProbes = new WindowsShortcuts.LayoutProbes
+        {
+            GetForegroundWindow = () => frame,
+            GetWindowThreadProcessId = w => w == frame ? frameTid : 0u,
+            GetFocusedWindow = () => null,
+            FindHostedWindow = _ => null,
+            GetKeyboardLayout = tid => tid == frameTid ? frameLayout : 0,
+        };
+        Assert.AreEqual(frameLayout, WindowsShortcuts.SampleForegroundLayout(fallbackProbes));
+    }
+
+    [TestMethod]
+    public void TransientNullForegroundSkipsJudgeAllSwallowsFireAndJudgesRegisterAgainstDefaultLayout()
+    {
+        const nint defaultHkl = 0x04090409, typingHkl = 0x04070407, threadFallbackHkl = 0x04100410, validWindow = 0x1000;
+        const uint validTid = 101;
+        nint foreground = 0, activeHkl = defaultHkl;
+        uint tid = 0;
+        var seenLayouts = new List<nint>();
+        var releases = new List<(Shortcut Shortcut, ShortcutRefusal Reason)>();
+        var presses = 0;
+
+        // When SPI_GETDEFAULTINPUTLANG returns 0, DefaultLayout falls back to GetKeyboardLayout(0).
+        Assert.AreEqual(threadFallbackHkl, WindowsShortcuts.DefaultLayout(new WindowsShortcuts.LayoutProbes
+        {
+            GetDefaultInputLang = () => 0,
+            GetKeyboardLayout = t => t == 0 ? threadFallbackHkl : 0,
+        }));
+
+        var probes = new WindowsShortcuts.LayoutProbes
+        {
+            GetForegroundWindow = () => Volatile.Read(ref foreground),
+            GetWindowThreadProcessId = _ => Volatile.Read(ref tid),
+            GetFocusedWindow = () => null,
+            FindHostedWindow = _ => null,
+            GetKeyboardLayout = t => t == 0 ? threadFallbackHkl : Volatile.Read(ref activeHkl),
+            GetDefaultInputLang = () => defaultHkl,
+            CapsLockOn = () => false,
+            Typing = (_, layout, _) =>
+            {
+                seenLayouts.Add(layout);
+                return layout == typingHkl ? ShortcutRefusal.TypesACharacter("@") : null;
+            },
+            RegisterHotKey = (_, _, _) => (true, 0),
+            UnregisterHotKey = _ => { },
+            DisableTimer = true,
+        };
+
+        using var shortcuts = new WindowsShortcuts(probes);
+        shortcuts.ListenForReleases((shortcut, reason) => releases.Add((shortcut, reason)));
+
+        // Register during null-foreground transition judges synchronously against SPI_GETDEFAULTINPUTLANG.
+        Assert.IsNull(shortcuts.Register(Open, () => Interlocked.Increment(ref presses)));
+        CollectionAssert.AreEqual(new[] { defaultHkl }, seenLayouts);
+
+        // JudgeAll during null-foreground (hwnd == 0) and dead-window (tid == 0) skips unregistration.
+        seenLayouts.Clear();
+        shortcuts.JudgeAllNow();
+        Volatile.Write(ref foreground, validWindow);
+        Volatile.Write(ref tid, 0u);
+        shortcuts.JudgeAllNow();
+        Assert.IsEmpty(seenLayouts, "indeterminate samples never judge or release");
+        Assert.IsEmpty(releases);
+
+        // Fire during null-foreground swallows the press once without firing Pressed() or releasing.
+        Volatile.Write(ref foreground, 0);
+        shortcuts.FireNow(Open);
+        Assert.AreEqual(0, presses, "swallowed once during indeterminate focus transition (G33)");
+        Assert.IsEmpty(releases, "not released on indeterminate sample");
+
+        // Recovery on valid sample: fires when non-typing, then releases when layout comes to type.
+        Volatile.Write(ref foreground, validWindow);
+        Volatile.Write(ref tid, validTid);
+        shortcuts.FireNow(Open);
+        Assert.AreEqual(1, presses, "fires normally once foreground layout is valid");
+        Volatile.Write(ref activeHkl, typingHkl);
+        shortcuts.JudgeAllNow();
+        Assert.HasCount(1, releases);
+        Assert.AreEqual((Open, ShortcutRefusal.TypesACharacter("@")), releases[0]);
+    }
+
+    [TestMethod]
+    public void ConsoleZeroHklThreadResolvesNonZeroDefaultLayoutInRegisterJudgeAndFire()
+    {
+        const nint consoleWindow = 0x5000, systemDefaultHkl = 0x04070407;
+        const uint consoleTid = 505;
+        var seenLayouts = new List<nint>();
+        var typesOnDefault = false;
+        var presses = 0;
+        var releases = new List<Shortcut>();
+
+        var probes = new WindowsShortcuts.LayoutProbes
+        {
+            GetForegroundWindow = () => consoleWindow,
+            GetWindowThreadProcessId = w => w == consoleWindow ? consoleTid : 0u,
+            GetFocusedWindow = () => null,
+            FindHostedWindow = _ => null,
+            GetKeyboardLayout = t => t == consoleTid ? 0 : 0x04090409,
+            GetDefaultInputLang = () => systemDefaultHkl,
+            CapsLockOn = () => false,
+            Typing = (_, layout, _) =>
+            {
+                seenLayouts.Add(layout);
+                return Volatile.Read(ref typesOnDefault) ? ShortcutRefusal.TypesACharacter("@") : null;
+            },
+            RegisterHotKey = (_, _, _) => (true, 0),
+            UnregisterHotKey = _ => { },
+            DisableTimer = true,
+        };
+
+        Assert.AreEqual(systemDefaultHkl, WindowsShortcuts.SampleForegroundLayout(probes), "console 0 HKL resolves SPI_GETDEFAULTINPUTLANG");
+        using var shortcuts = new WindowsShortcuts(probes);
+        shortcuts.ListenForReleases((shortcut, _) => releases.Add(shortcut));
+
+        Assert.IsNull(shortcuts.Register(Open, () => Interlocked.Increment(ref presses)));
+        shortcuts.FireNow(Open);
+        Assert.AreEqual(1, presses);
+        Volatile.Write(ref typesOnDefault, true);
+        shortcuts.FireNow(Open);
+        Assert.AreEqual(1, presses, "swallowed when default layout types");
+        Assert.HasCount(1, releases);
+        Assert.IsTrue(seenLayouts.All(layout => layout == systemDefaultHkl), "never passed 0 HKL to typing judgment");
+    }
+
+    [TestMethod]
+    public void CtrlEnterIsRefusedAsTypingWhileCtrlACtrlVCtrlJAndWinAltEnterStayNonTyping()
+    {
+        var layout = WindowsShortcuts.ForegroundLayout();
+        var ctrlEnter = WindowsShortcuts.CombinationOf(Shortcut.Parse("Ctrl+Enter").Value!);
+        Assert.IsTrue(WindowsShortcuts.TypesACharacter(ctrlEnter, layout), "Ctrl+Enter types a newline in edit controls (G32, G33)");
+        Assert.AreEqual(ShortcutRefusalKind.TypesACharacter, WindowsShortcuts.Typing(ctrlEnter, layout)?.Kind);
+        foreach (var text in new[] { "Ctrl+A", "Ctrl+V", "Ctrl+J", "Ctrl+M", "Win+Alt+Enter" })
+        {
+            Assert.IsFalse(WindowsShortcuts.TypesACharacter(WindowsShortcuts.CombinationOf(Shortcut.Parse(text).Value!), layout), $"{text} must remain non-typing");
+        }
+    }
+
+    [TestMethod]
+    public void CapsLockToggleChangesTypingJudgmentAcrossRegisterJudgeAllAndFireAtTheSameLayout()
+    {
+        // Real Win32 ToUnicodeEx check: VK_CAPITAL toggle bit (state[0x14] = 0x01) flips Shift+A between "A" and "a".
+        var liveLayout = WindowsShortcuts.ForegroundLayout();
+        var shiftACombo = WindowsShortcuts.CombinationOf(ShiftA);
+        var withoutCaps = WindowsShortcuts.Typing(shiftACombo, liveLayout, capsLock: false);
+        var withCaps = WindowsShortcuts.Typing(shiftACombo, liveLayout, capsLock: true);
+        Assert.AreEqual(ShortcutRefusalKind.TypesACharacter, withoutCaps?.Kind);
+        Assert.AreEqual(ShortcutRefusalKind.TypesACharacter, withCaps?.Kind);
+        Assert.AreNotEqual(withoutCaps!.Character, withCaps!.Character, "VK_CAPITAL toggle bit reaches ToUnicodeEx");
+
+        // Seam lifecycle at a constant HKL: toggling Caps Lock changes Register, JudgeAll, and Fire.
+        const nint sameHkl = 0x04090409;
+        var capsOn = true;
+        var presses = 0;
+        var releases = new List<(Shortcut Shortcut, ShortcutRefusal Reason)>();
+        var probes = new WindowsShortcuts.LayoutProbes
+        {
+            GetForegroundWindow = () => 0x1000,
+            GetWindowThreadProcessId = _ => 101u,
+            GetFocusedWindow = () => null,
+            FindHostedWindow = _ => null,
+            GetKeyboardLayout = _ => sameHkl,
+            CapsLockOn = () => Volatile.Read(ref capsOn),
+            Typing = (_, _, caps) => caps ? ShortcutRefusal.TypesACharacter("£") : null,
+            RegisterHotKey = (_, _, _) => (true, 0),
+            UnregisterHotKey = _ => { },
+            DisableTimer = true,
+        };
+
+        using var shortcuts = new WindowsShortcuts(probes);
+        shortcuts.ListenForReleases((shortcut, reason) => releases.Add((shortcut, reason)));
+        Assert.AreEqual(ShortcutRefusal.TypesACharacter("£"), shortcuts.Register(Open, () => Interlocked.Increment(ref presses)));
+
+        Volatile.Write(ref capsOn, false);
+        Assert.IsNull(shortcuts.Register(Open, () => Interlocked.Increment(ref presses)));
+        Volatile.Write(ref capsOn, true);
+        shortcuts.JudgeAllNow();
+        Assert.HasCount(1, releases);
+        Assert.AreEqual((Open, ShortcutRefusal.TypesACharacter("£")), releases[0]);
+
+        Volatile.Write(ref capsOn, false);
+        Assert.IsNull(shortcuts.Register(Open, () => Interlocked.Increment(ref presses)));
+        Volatile.Write(ref capsOn, true);
+        shortcuts.FireNow(Open);
+        Assert.AreEqual(0, presses, "Fire checks VK_CAPITAL before acting");
+        Assert.HasCount(2, releases);
+    }
 }
