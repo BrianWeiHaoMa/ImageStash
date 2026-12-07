@@ -48,7 +48,7 @@ Two assemblies. `ImageStash` holds every part below and the declaration of every
 - *Fonts*: installed family names and whether a family is installed.
 - *Dialogs and Explorer*: open and save pickers, the Open-with dialog, reveal a file, open a folder.
 - *Locations*: the default stash and settings folders (F6).
-- *One instance*: hold the session's instance; tell the running instance to show its window.
+- *One instance*: hold the session's instance, at once or once it is let go; tell the running instance to show its window, and learn that it has.
 
 **Outside parts.** The paste target: any app window; it receives activation and one Ctrl+V and nothing else. The outside editor opened through Open with…: it rewrites the copy it was opened on, in place or by replacement, while ImageStash watches that copy. The Windows shell: owns the Recycle Bin's contents and File Explorer.
 
@@ -101,7 +101,7 @@ The window is created at start and kept hidden; summon shows it. The paste targe
 
 ### G3. One instance
 
-The One-instance seam holds a `Local\` named mutex for the process's lifetime; a second launch finds it held, signals a `Local\` named event, and exits; the running instance shows the window as a tray click would. A start whose command line carries the Run entry's argument (`State` Settings) is the start at sign-in (G3): finding the mutex held, it exits without signalling. By construction. Limit: E1, one session per user (S7); a Run entry written by a build from before the argument carries none, so the start it makes is taken as a launch, as G3 says.
+The One-instance seam holds a `Local\` named mutex for the process's lifetime; a second launch finds it held, signals a `Local\` named event, and exits once the running instance has answered by showing the window as a tray click would. An instance already exiting answers nothing: a launch still unanswered when the mutex is let go goes on as any launch does, taking the mutex and starting, or finding it held by another and signalling that one. A start whose command line carries the Run entry's argument (`State` Settings) is the start at sign-in (G3): finding the mutex held, it exits without signalling. By construction. Failure direction: an instance killed in the instant between showing its window and answering is taken as one that showed nothing, and the launch starts ImageStash. Limit: E1, one session per user (S7); a Run entry written by a build from before the argument carries none, so the start it makes is taken as a launch, as G3 says.
 
 ### G8. The handoff
 
