@@ -8,35 +8,20 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 
 ### Added
 
-- In the editor, with a text, hide or draw layer of a clip selected and a tool other than Trim chosen, `[` moves that layer's start, and `]` its end, to the frame the playhead is on, when that frame is not past the layer's other end, each one Undo step.
+- In the editor, `[` and `]` now also move the selected text, hide or draw layer's start and end to the frame showing on a clip, as they already do for Trim's kept range.
 
 ### Changed
 
-- Quit ImageStash now also asks first while a Move…, Export stash… or Import stash… is copying: the stash window comes forward with a notice naming it and Quit anyway, as it already did for an unsaved edit, a recording or an import still adding files. A transfer still waiting for something in its way is not named. Quit anyway asks the transfer to stop: an export stopped before it is written leaves the chosen file untouched, a Move… or an import stopped before it switched your stash over leaves your stash as it was, and what remains of one that had switched is finished at the next start.
+- Quit ImageStash now asks first while a Move…, Export stash… or Import stash… is copying, as it already did for an unsaved edit or a recording. Quit anyway stops the transfer, leaving your stash as it was or finishing the switch at the next start.
 
 ### Fixed
 
-- Starting ImageStash by hand while a copy of it is still quitting now waits for that copy to exit and then starts, ending with ImageStash running and its window open, instead of not running at all.
-- Start-up says the stash could not be opened, instead of staying on "Opening your stash…", when the saved stash folder is not a valid path or opening it fails unexpectedly.
-- Installing a new version over an old one now rolls back to the old one if the upgrade fails, instead of leaving neither installed; a second build of the same version replaces the first instead of being listed twice; and the installer waits for a running ImageStash to finish closing before it replaces any file.
-- Before it pastes, ImageStash checks that the window you chose is still the same window and that its picture is still on the clipboard, and refuses the paste, saying why, when either has changed.
-- The flyout finds the caret, and opens beside it, in more Windows Store apps and apps built on WebView2.
-- Shortcuts are judged against the keyboard layout of the window you are typing in, Windows Store apps included, falling back to the default layout for console windows, and `Ctrl+Enter` is refused as a shortcut when it types a line break. While Settings records a shortcut, plain `PrtScn` binds after a refused combination, and a key still held when recording ends no longer repeats into Settings.
-- Start with Windows says why it cannot be turned on when the command Windows would run at sign-in does not fit Windows' 260-character limit, instead of writing an entry that cannot start ImageStash, and Quit saves again a settings change that failed to save earlier.
-- A recording no longer stops with a failure when the mouse pointer changes at the moment a frame is taken; that frame may show no pointer. The recording bar stays wholly on the screen for a thin selection beside the taskbar.
-- A maximized pinned window comes back maximized, behind your chat and without taking the focus, when a screenshot or a recording returns you to the chat.
-- On displays at different scales, the pinned window takes the scale of the display it reopens on; notifications move to a remaining display when theirs is unplugged; and notices no longer vanish early or stay up when the PC's clock changes. Unpin opens the flyout at its own size instead of a little wider.
-- A notification, or a notice in the window, stays while the pointer rests on it even when the pointer came straight onto it, as onto a notification shown where the pointer already stood, instead of its time and its Undo running out under the pointer.
-- An animated PNG pasted from the clipboard is saved as a still picture. A bitmap copied from another program that is shorter than it declares, or whose compressed data is cut short, is refused instead of read wrongly, and some bitmaps no longer come in transparent or with pixels missing.
-- Hot no longer counts the uses of deleted pictures or uses dated ahead by a clock change. Turning Untagged on or off refreshes the order of the tag chips offered for the search, and a tag field keeps its highlighted suggestion when the counts refresh and it is still offered.
-- Tiles of very wide or very tall pictures are cropped to their middle before they are scaled, using less memory.
-- Holding Enter in the preview's ⋯ menu or the `+` menu no longer repeats into a paste; a double-click counts only on the tile pressed first; a drag or click begun before the selection changed no longer acts on the new selection; a menu left open when Import stash… replaces your stash closes instead of acting on a picture of the new one; and a name left untouched in the preview no longer puts back an older name over a newer one.
-- In the editor, clicks and drags on a clip reach only the layers shown on the frame showing; the eyedropper samples the picture as shown, Shrink included; Crop, Hide and Draw drags that stay outside the picture add nothing, and pen and marker strokes no longer trace the picture's edge while the pointer is outside it; a rotated text's outline and handles line up with it in a picture shown smaller; Undo and Redo keep Crop's 1:1 in step; and pasted words keep Unicode line and paragraph breaks.
-- Saving after the Undo of a Discard over a replaced original works; the Undo of Revert to original no longer overwrites a newer Save; Save as new item lets go of the source picture's file at once; and a Save interrupted once its finished picture was in place is finished at the next start on that picture instead of rendering it again.
-- Import stash… checks every file of the export against its checksum, and the stash it holds, before replacing yours; Export stash… and Import stash… also refuse a file inside the folders of an unfinished Move…; and a Move… away from the root of a drive no longer tries to remove the root itself.
-- Save a copy… replaces an existing file only once you confirmed that in its dialog, and Reveal in File Explorer finds the picture after a rename, a Save or a Move….
-- Dragging a browser's or a chat's attachment over the window no longer fetches it before you drop it, and a drop of several attachments names each one that could not be read.
-- A stash briefly locked by a sync client or a scanner is opened once the lock lets go, instead of opening read-only; a GIF whose frames do not all decode is refused instead of kept with frames missing; and a picture too large to show no longer stops ImageStash.
+- Installing a new version over an older one now rolls back if the upgrade fails, instead of leaving ImageStash uninstalled.
+- Starting ImageStash while a copy of it is still quitting now opens it, instead of leaving it not running.
+- A paste is refused, saying why, when the chat window you chose or the clipboard changed just before it.
+- The flyout finds the text caret in more Windows Store and WebView2 apps.
+- A notification no longer runs out while the pointer rests on it.
+- Many smaller fixes across the editor, Import stash… and Export stash…, notifications, and setups with several displays.
 
 ## [0.3.2] - 2026-12-04
 
