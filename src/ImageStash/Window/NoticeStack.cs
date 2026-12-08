@@ -200,11 +200,8 @@ public sealed class NoticeStack
     /// </summary>
     public void Held(bool over)
     {
-        if (areaHeld == over)
-        {
-            return;
-        }
-
+        // No early return when nothing changed: a card can hold the clocks with the area never told the pointer came
+        // (ShouldHold), so a leaving or a hide the area is told of must still clear every card's hover.
         areaHeld = over;
         if (!over)
         {
@@ -236,16 +233,13 @@ public sealed class NoticeStack
 
     private bool ShouldHold()
     {
-        if (!areaHeld)
-        {
-            return false;
-        }
-
+        // A card under the pointer holds the clocks on its own: put straight onto a card, as onto a notification shown
+        // where it already stood, the pointer enters the card but the window around it may not hear of it (G16).
         // Ignore leaving cards when per-room pointer tracking is active so a dismissed card's transparent placeholder
         // never keeps another live card's Undo clock frozen under a stationary pointer (G16).
         return rooms.Any(room => room.PointerOver)
             ? rooms.Any(room => !room.Leaving && room.PointerOver)
-            : rooms.Any(room => !room.Leaving);
+            : areaHeld && rooms.Any(room => !room.Leaving);
     }
 
     private bool SyncHold()

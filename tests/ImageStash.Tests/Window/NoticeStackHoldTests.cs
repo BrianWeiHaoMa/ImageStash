@@ -137,6 +137,30 @@ public sealed class NoticeStackHoldTests
     }
 
     [TestMethod]
+    public async Task ThePointerOnACardHoldsItsClockThoughTheAreaAroundItWasNotToldThePointerCame()
+    {
+        using var listed = await ListedStash.Open();
+        ControlThread.Run(() =>
+        {
+            var (status, _) = Shown(listed, effectsShown: false);
+            var notice = listed.Notices.Raise("Deleted “one”.", "Undo", () => Task.FromResult(Outcome.Done));
+            status.ShowNotices();
+
+            // The pointer put straight onto the card, as onto a notification shown where it already stood: the card hears
+            // of it, the window around it does not.
+            Enter(status, notice, reachesArea: false);
+            listed.Stash.Clock.Now += Notices.LastingAtMost * 2;
+            listed.Notices.Sweep();
+            Assert.IsTrue(listed.Notices.OffersUndo(notice), "the hovered card's clock is held, its Undo with it (G16)");
+
+            Leave(status, notice, reachesArea: false);
+            listed.Stash.Clock.Now += Notices.LastingFor(notice.Words);
+            listed.Notices.Sweep();
+            Assert.IsEmpty(listed.Notices.Shown, "once the pointer has left the card its clock runs on");
+        });
+    }
+
+    [TestMethod]
     public async Task TheHoldEndsWithTheWindowsShowing()
     {
         using var listed = await ListedStash.Open();
@@ -171,17 +195,21 @@ public sealed class NoticeStackHoldTests
         return (status, (StackPanel)status.NoticeArea.Content!);
     }
 
-    /// <summary>The pointer comes onto <paramref name="notice"/>'s card: entered from the card out to the notices' area.</summary>
-    private static void Enter(WindowStatus status, Notice notice) => Raise(InputElement.PointerEnteredEvent, status, notice);
+    /// <summary>
+    /// The pointer comes onto <paramref name="notice"/>'s card: entered from the card out to the notices' area, or, unless
+    /// <paramref name="reachesArea"/>, to the card's room alone.
+    /// </summary>
+    private static void Enter(WindowStatus status, Notice notice, bool reachesArea = true) => Raise(InputElement.PointerEnteredEvent, status, notice, reachesArea);
 
-    /// <summary>The pointer leaves the notices altogether, from <paramref name="notice"/>'s card out to the notices' area.</summary>
-    private static void Leave(WindowStatus status, Notice notice) => Raise(InputElement.PointerExitedEvent, status, notice);
+    /// <summary>The pointer leaves the notices altogether, from <paramref name="notice"/>'s card out to the notices' area, or to its room alone.</summary>
+    private static void Leave(WindowStatus status, Notice notice, bool reachesArea = true) => Raise(InputElement.PointerExitedEvent, status, notice, reachesArea);
 
-    private static void Raise(RoutedEvent<PointerEventArgs> routedEvent, WindowStatus status, Notice notice)
+    private static void Raise(RoutedEvent<PointerEventArgs> routedEvent, WindowStatus status, Notice notice, bool reachesArea)
     {
         var pointer = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, true);
         var room = status.NoticeCards.RoomOf(notice)!;
-        foreach (var element in new InputElement[] { room.Child!, room, status.NoticeCards.View, status.NoticeArea })
+        InputElement[] reached = reachesArea ? [room.Child!, room, status.NoticeCards.View, status.NoticeArea] : [room.Child!, room];
+        foreach (var element in reached)
         {
             element.RaiseEvent(new PointerEventArgs(routedEvent, element, pointer, null, default, 0, PointerPointProperties.None, KeyModifiers.None));
         }
