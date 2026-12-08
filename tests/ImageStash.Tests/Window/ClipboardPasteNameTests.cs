@@ -233,8 +233,9 @@ public sealed class ClipboardPasteNameTests
     }
 
     [TestMethod]
-    public async Task CtrlVFromPreviewOrItsFieldsKeepsF12AutoNameWithoutOpeningInlineRename()
+    public async Task CtrlVFromThePreviewOrItsFieldsClosesItAndOpensThePastedImagesAutoNameInEdit()
     {
+        // The import's end closes the preview onto the grid, so its end hands the grid focus and the name opens (G12, G13).
         using var pasting = await ListedStash.Open(SetClock.Ahead);
         var older = await pasting.Stash.ImportFixture("older", "still.png");
         await pasting.Summon();
@@ -255,11 +256,20 @@ public sealed class ClipboardPasteNameTests
                     pasting.Clipboard.Reading = Picture(MediaFixtures.Bytes("transparent.png"), null);
                     await host.Press(Key.V, KeyModifiers.Control);
                     await pasting.Listing.Settle();
+                    await host.Preview.Refresh();
 
                     var pasted = (await pasting.Stash.All()).Single(item => item.Name == expectedName);
-                    Assert.IsFalse(host.Preview.IsOpen, $"{startPlace}: Preview closed without re-opening inline rename (G13)");
-                    Assert.IsFalse(host.Preview.EditingName, $"{startPlace}: inline rename must not open when Ctrl+V started in Preview");
-                    Assert.AreEqual(expectedName, pasted.Name, $"{startPlace}: keeps F12 Pasted auto-name");
+                    CollectionAssert.AreEqual(new[] { pasted.Id }, pasting.Listing.Selection.ToList(), $"{startPlace}: the pasted item selected");
+                    Assert.IsTrue(host.Preview.IsOpen, $"{startPlace}: the preview open again");
+                    Assert.AreEqual(pasted.Id, host.Preview.Item?.Id, $"{startPlace}: on the pasted item, not the one it showed");
+                    Assert.IsTrue(host.Preview.EditingName, $"{startPlace}: with its name in edit (G13)");
+                    Assert.AreEqual(KeyPlace.PreviewName, host.Place);
+                    Assert.AreEqual(expectedName, host.NameBox.SelectedText, $"{startPlace}: its F12 auto name, selected");
+
+                    await host.Press(Key.Escape);
+                    Assert.AreEqual(expectedName, (await pasting.Stash.Store!.Item(pasted.Id)).Value!.Name, $"{startPlace}: Esc keeps the auto name");
+                    await host.Press(Key.Escape);
+                    Assert.IsFalse(host.Preview.IsOpen);
                 }
             }
             finally

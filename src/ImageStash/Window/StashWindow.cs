@@ -628,11 +628,11 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
                 break;
             case KeyAction.Paste:
                 var focused = FocusManager?.GetFocusedElement();
-                var offerPastedName = ImportEnd.TakesFocusFrom(place);
+                // Whether a pasted image's name opens is judged at the batch's end (BatchShown), not here: from the preview,
+                // which the import's end closes onto the grid, it opens on the pasted item (G13, ClipboardPasteTests).
                 AfterScopeChoice(place, () => _ = pasteKey.Press(editor.OpenTextAt(focused),
                     place == KeyPlace.SearchBox ? words => search.SelectedText = words : TagFieldAt(focused)?.PasteNow(),
-                    editor.HexPasteAt(focused),
-                    offerPastedName));
+                    editor.HexPasteAt(focused)));
                 break;
             case KeyAction.Held:
                 break;
@@ -643,7 +643,8 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
             case KeyAction.StepOn:
                 var stepWay = action == KeyAction.StepBack ? StepWay.Back : StepWay.On;
                 var field = PreviewStepFromField.FieldFor(place);
-                if (field != PreviewField.None || previewStepFromField.InFlight || preview.PendingCommit is not null)
+                // An Enter commit alone in flight does not hold the key: it steps at once from the list as it stands, the commit staying on its item (G19, E3).
+                if (field != PreviewField.None || previewStepFromField.InFlight)
                 {
                     // When queued behind an in-flight field step, read ActiveField once that step restores it.
                     _ = previewStepFromField.Step(stepWay, field != PreviewField.None ? field : null);

@@ -173,18 +173,9 @@ public sealed class Preview : Border
         name.Committed += text =>
         {
             picture.Focus(NavigationMethod.Tab);
-            if (name.LastCommitEdited)
-            {
-                _ = Rename(text);
-            }
+            CommitName(text);
         };
-        name.Left += text =>
-        {
-            if (name.LastCommitEdited)
-            {
-                _ = Rename(text);
-            }
-        };
+        name.Left += CommitName;
         name.Cancelled += () => picture.Focus(NavigationMethod.Tab);
         pictureFacts = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Opacity = 0.85 };
         useFacts = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Opacity = 0.6 };
@@ -702,6 +693,23 @@ public sealed class Preview : Border
     /// (G17, G28, R9).
     /// </summary>
     private Task<Outcome> Rename(string text) => Committing(Act(ItemRename.Action, item => renaming.Rename(item, text)));
+
+    /// <summary>
+    /// The name field's Enter, or focus leaving it as Enter (G19): a name typed is renamed; the name shown, committed again
+    /// untouched, still reaches the store, which finishes a rename a held file stopped, without reverting a newer name
+    /// (<see cref="Renaming.Rename"/>'s <c>again</c>). Text left as it was while the name shown changed commits nothing.
+    /// </summary>
+    private void CommitName(string text)
+    {
+        if (name.LastCommitEdited)
+        {
+            _ = Rename(text);
+        }
+        else if (text == name.Shown)
+        {
+            _ = Committing(Act(ItemRename.Action, item => renaming.Rename(item, text, again: true)));
+        }
+    }
 
     /// <summary>The tag field's Enter, a suggestion's click, or focus leaving it: the tags typed onto the item, as every tag field commits them (G17).</summary>
     private Task<Outcome> AddTags(string text) => Committing(Act(ItemTags.AddAction, item => FieldLeaving.AddTags(organising, [item], text)));

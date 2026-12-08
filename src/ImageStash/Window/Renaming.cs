@@ -26,7 +26,11 @@ public sealed class Renaming(Listing listing, Notices notices, Handoff handoff, 
     /// named through the notices, else done. While the stash is not open the item is refused by name and nothing is
     /// asked of the store.
     /// </summary>
-    public async Task<Outcome> Rename(StashItem item, string name)
+    /// <param name="again">
+    /// The name shown, committed again untouched: asked of the store, which finishes a rename a held file stopped (State:
+    /// A live failure), only while the item still has that name once no other rename runs, so it never reverts a newer one.
+    /// </param>
+    public async Task<Outcome> Rename(StashItem item, string name, bool again = false)
     {
         using var acting = UserAct.Begin(ItemRename.Action);
         if (listing.CannotStartReason is { } refused)
@@ -40,6 +44,11 @@ public sealed class Renaming(Listing listing, Notices notices, Handoff handoff, 
         await oneAtATime.WaitAsync();
         try
         {
+            if (again && await store.Item(item.Id) is { Succeeded: true, Value: { } now } && now.Name != name)
+            {
+                return Outcome.Done;
+            }
+
             SetBusy($"Renaming {Notices.Describe([item])}…");
             var renamed = await handoff.DuringItemMutation(item.Id, () => store.Rename(item, name));
             // A failure after the commit has changed the name too; the listing shows it with its file where it is.

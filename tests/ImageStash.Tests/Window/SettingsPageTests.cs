@@ -316,6 +316,35 @@ public sealed class SettingsPageTests
     }
 
     [TestMethod]
+    public async Task WhileTheStartCouldNotReadTheFileStartWithWindowsChangesTheRunEntryNowForTheRunItsRowShowingWhatTheEntryAnswered()
+    {
+        using var scratch = new ScratchFolder();
+        var path = scratch.File(Settings.FileName);
+        File.WriteAllText(path, """{"version":1,"theme":""");
+        var load = Settings.Load(scratch.Path, ShortRetry);
+        var keeper = new SettingsKeeper(scratch.Path, load, ShortRetry, TimeSpan.Zero, failures.Add);
+        var refused = new Failure("Stop starting with Windows", "Run entry ImageStash", "Windows refused the change");
+        var run = new RecordingStartWithWindows { Refusal = refused };
+        var page = Page(keeper, load, run: run);
+
+        var outcome = await page.SetStartWithWindows(false);
+
+        Assert.AreEqual(refused, outcome.Failure, "the Run entry's answer, not the start's read failure");
+        Assert.AreEqual(refused.Sentence, page.WarningOf(SettingsPage.StartWithWindowsTitle), "named on its row as the seam named it (G35)");
+        CollectionAssert.AreEqual(new[] { "clear" }, run.Calls, "the Run entry removed now (F1)");
+        Assert.IsFalse(page.StartWithWindows, "the choice in effect for the run whatever the entry answered");
+        Assert.AreEqual(load.Failure, page.ReadFailure, "the read failure still named at the top (G35)");
+
+        run.Refusal = null;
+        Assert.IsTrue((await page.SetStartWithWindows(true)).Succeeded);
+        CollectionAssert.AreEqual(new[] { "clear", $"set {Executable} {Launch.SignInArgument}" }, run.Calls, "the running executable registered now (F1)");
+        Assert.IsTrue(page.StartWithWindows);
+        Assert.IsNull(page.WarningOf(SettingsPage.StartWithWindowsTitle), "cleared by the row's next success");
+        await keeper.Flush();
+        Assert.AreEqual("""{"version":1,"theme":""", File.ReadAllText(path), "and the file the user may still repair left as it is");
+    }
+
+    [TestMethod]
     public async Task AWriteRefusedAfterItsRetryIsShownAtTheTopUntilTheNextChangeWritesAgain()
     {
         using var scratch = new ScratchFolder();

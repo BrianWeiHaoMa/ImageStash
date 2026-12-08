@@ -58,7 +58,7 @@ public sealed class PreviewStepClicks
 
     /// <summary>
     /// A click on the button stepping <paramref name="way"/>, a PageUp/PageDown from inside a preview field, or an
-    /// outside-field step key while a commit is in flight, after every earlier turn: awaits any in-flight commit and
+    /// outside-field step key pressed while an earlier turn runs, after every earlier turn: awaits any in-flight commit and
     /// commits what the preview's name or tag field holds via <paramref name="commitDraft"/> until settled, then
     /// recomputes the neighbor on the settled list (falling back to the item's former index if it left the list) and
     /// moves once nothing has closed, hidden, covered, or independently reopened the preview meanwhile, returning focus

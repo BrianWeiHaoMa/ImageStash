@@ -133,7 +133,7 @@ public sealed class PreviewRunHost
             case KeyAction.StepOn:
                 var way = action == KeyAction.StepBack ? StepWay.Back : StepWay.On;
                 var field = PreviewStepFromField.FieldFor(Place);
-                if (field != PreviewField.None || StepFromField.InFlight || Preview.PendingCommit is not null)
+                if (field != PreviewField.None || StepFromField.InFlight)
                 {
                     LastStep = StepFromField.Step(way, field != PreviewField.None ? field : null);
                     await LastStep;
@@ -151,7 +151,7 @@ public sealed class PreviewRunHost
                 FocusNameField();
                 break;
             case KeyAction.Paste:
-                await listed.Paste.Paste(offerPastedName: ImportEnd.TakesFocusFrom(Place));
+                await listed.Paste.Paste();
                 break;
             case KeyAction.UndoNotice:
                 await listed.Notices.UndoNewest();

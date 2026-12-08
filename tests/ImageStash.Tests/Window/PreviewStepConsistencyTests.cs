@@ -6,15 +6,15 @@ using ImageStash.Window;
 namespace ImageStash.Tests.Window;
 
 /// <summary>
-/// <see cref="PreviewStepClicks"/> awaiting in-flight Enter commits on both button clicks and outside-field step keys,
-/// recomputing post-commit neighbors (with former-index fallback when leaving the list), and dropping queued turns on
+/// <see cref="PreviewStepClicks"/> awaiting in-flight Enter commits on button clicks while outside-field step keys step at
+/// once, recomputing post-commit neighbors (with former-index fallback when leaving the list), and dropping queued turns on
 /// window hide/minimise or independent preview close/reopen (G1, G2, G17, G19).
 /// </summary>
 [TestClass]
 public sealed class PreviewStepConsistencyTests
 {
     [TestMethod]
-    public async Task OutsideFieldStepKeyAwaitsInFlightEnterRenameAndStepsToPostCommitNeighbor()
+    public async Task OutsideFieldStepKeyDuringInFlightEnterRenameStepsAtOnceAndTheRenameLandsOnItsItem()
     {
         using var listed = await ListedStash.Open(storeRetry: TimeSpan.FromSeconds(30));
         foreach (var name in new[] { "cat a", "cat b", "bobcat", "wildcat" })
@@ -36,23 +36,30 @@ public sealed class PreviewStepConsistencyTests
                 await host.Press(Key.F2);
                 host.NameBox.Text = "cat wild";
 
-                Task<KeyAction> step;
+                Task<Outcome> renaming;
                 using (TestStash.Hold(results[2].FilePath))
                 {
                     // Enter commits the rename and returns focus outside the field to Preview.
                     await host.Press(Key.Enter);
                     Assert.AreEqual(KeyPlace.Preview, host.Place);
-                    Assert.IsNotNull(host.Preview.PendingCommit, "Enter rename is in flight");
+                    var pending = host.Preview.PendingCommit;
+                    Assert.IsNotNull(pending, "Enter rename is in flight");
+                    renaming = pending;
 
-                    // Outside-field Right key must await the in-flight commit before stepping.
-                    step = host.Press(Key.Right);
-                    Assert.IsFalse(step.IsCompleted, "outside-field step awaits in-flight Enter commit");
-                    Assert.AreEqual(results[2].Id, host.Preview.Item?.Id);
+                    // G19: Right outside the fields steps at once, from the list as it stands, while the rename is retried (E3).
+                    var step = host.Press(Key.Right);
+                    Assert.IsTrue(step.IsCompleted, "outside-field step does not wait for the in-flight Enter commit");
+                    Assert.AreEqual(KeyAction.StepOn, await step);
+                    Assert.AreEqual(results[3].Id, host.Preview.Item?.Id, "stepped to bobcat, next in the list as it stands");
+                    CollectionAssert.AreEqual(new[] { results[3].Id }, listed.Listing.Selection.ToList());
+                    Assert.IsFalse(renaming.IsCompleted, "the rename is still held");
                 }
 
-                Assert.AreEqual(KeyAction.StepOn, await step);
+                var renamed = await renaming;
+                Assert.IsTrue(renamed.Succeeded, renamed.Failure?.Sentence);
                 CollectionAssert.AreEqual(new[] { "cat wild", "cat b", "cat a", "bobcat" }, listed.Listing.Items.Select(i => i.Name).ToList());
-                Assert.AreEqual(results[0].Id, host.Preview.Item?.Id, "stepped to post-commit neighbor cat b");
+                Assert.AreEqual("cat wild", listed.Listing.Items.Single(i => i.Id == results[2].Id).Name, "the rename lands on the item it was typed for");
+                Assert.AreEqual(results[3].Id, host.Preview.Item?.Id, "the preview stays on the item stepped to");
                 Assert.AreEqual(KeyPlace.Preview, host.Place, "outside-field step keeps focus outside fields");
             }
             finally
@@ -285,7 +292,7 @@ public sealed class PreviewStepConsistencyTests
     }
 
     [TestMethod]
-    public async Task OutsideFieldStepAtOldBoundaryAwaitsInFlightEnterCommitThatMovesItemOffBoundary()
+    public async Task OutsideFieldStepAtTheLastItemDuringInFlightEnterRenameDoesNothingAtOnceThoughTheRenameMovesItOff()
     {
         using var listed = await ListedStash.Open(storeRetry: TimeSpan.FromSeconds(30));
         foreach (var name in new[] { "cat a", "cat b", "bobcat", "wildcat" })
@@ -307,20 +314,27 @@ public sealed class PreviewStepConsistencyTests
                 await host.Press(Key.F2);
                 host.NameBox.Text = "cat bob";
 
-                Task<KeyAction> step;
+                Task<Outcome> renaming;
                 using (TestStash.Hold(results[3].FilePath))
                 {
                     await host.Press(Key.Enter);
-                    Assert.IsNotNull(host.Preview.PendingCommit);
+                    var pending = host.Preview.PendingCommit;
+                    Assert.IsNotNull(pending, "Enter rename is in flight");
+                    renaming = pending;
 
-                    // Pressed while bobcat is still at the old boundary: must await the in-flight Enter rename first.
-                    step = host.Press(Key.Right);
-                    Assert.IsFalse(step.IsCompleted, "awaits in-flight Enter commit even at the old boundary");
+                    // G19: at the last item of the list as it stands, Right does nothing, at once, while the rename is retried (E3).
+                    var step = host.Press(Key.Right);
+                    Assert.IsTrue(step.IsCompleted, "the step at the last item does not wait for the in-flight Enter commit");
+                    Assert.AreEqual(KeyAction.StepOn, await step);
+                    Assert.AreEqual(results[3].Id, host.Preview.Item?.Id, "bobcat, the last item, stays shown");
+                    Assert.IsFalse(renaming.IsCompleted, "the rename is still held");
                 }
 
-                Assert.AreEqual(KeyAction.StepOn, await step);
+                var renamed = await renaming;
+                Assert.IsTrue(renamed.Succeeded, renamed.Failure?.Sentence);
                 CollectionAssert.AreEqual(new[] { "cat bob", "cat b", "cat a", "wildcat" }, listed.Listing.Items.Select(i => i.Name).ToList());
-                Assert.AreEqual(results[0].Id, host.Preview.Item?.Id, "stepped to cat b after rename moved bobcat to head");
+                Assert.AreEqual(results[3].Id, host.Preview.Item?.Id, "the step that did nothing is not made once the rename moves bobcat to the head");
+                CollectionAssert.AreEqual(new[] { results[3].Id }, listed.Listing.Selection.ToList());
             }
             finally
             {

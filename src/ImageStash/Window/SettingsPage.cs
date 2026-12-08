@@ -312,13 +312,25 @@ public sealed class SettingsPage
     /// Persists the choice in <c>settings.json</c> via <see cref="SettingsKeeper.ChangeNow"/> and updates the Run entry
     /// (F1, G28), serialized on the shared keeper across rapid toggles and window reopen: disabling writes <c>false</c>
     /// before calling <c>Clear</c> (leaving <c>Clear</c> uncalled if persistence fails); enabling sets the Run entry
-    /// before persisting <c>true</c> so no crash window leaves the setting on without a Run entry.
+    /// before persisting <c>true</c> so no crash window leaves the setting on without a Run entry. The outcome is drawn
+    /// under the row once that write has landed (G35). While the start could not read the file the keeper writes
+    /// nothing: the Run entry follows the choice at once, the choice holds until ImageStash quits (<see cref="NotKept"/>),
+    /// and the row shows what the Run entry answered.
     /// </summary>
     public Task<Outcome> SetStartWithWindows(bool on) =>
         keeper.RunStartWithWindows(() => ApplyStartWithWindowsAsync(on));
 
     private async Task<Outcome> ApplyStartWithWindowsAsync(bool on)
     {
+        // No write to order the Run entry against: the keeper would only answer the read failure, which is not this row's.
+        if (!load.AsSaved)
+        {
+            var applied = StartWithWindowsRule.Apply(on, startWithWindows, executablePath);
+            Change(s => s with { StartWithWindows = on });
+            Show(StartWithWindowsTitle, applied);
+            return applied;
+        }
+
         if (!on)
         {
             var written = await keeper.ChangeNow(s => s with { StartWithWindows = false });

@@ -28,7 +28,7 @@ public sealed class ClipboardPaste(Listing listing, Notices notices, Import impo
 
     /// <summary>One paste: the user's act, from the keys or the <c>+</c> menu.</summary>
     /// <param name="intoField">Takes the clipboard's words when the paste is the <c>Ctrl+V</c> of the search box or a tag field and it holds neither files nor a picture; else null (G13).</param>
-    /// <param name="offerPastedName">Whether a pasted clipboard image may open inline rename when shown selected (captured before Preview closes, G13).</param>
+    /// <param name="offerPastedName">Whether a pasted clipboard image may open its name when the batch's end shows it selected and hands the grid focus (<see cref="ImportEnd.ApplyBatchShown"/>, G13); false keeps it shut.</param>
     public async Task Paste(Action<string>? intoField = null, bool offerPastedName = true)
     {
         // The paste's act, which its refusal and the batch's result alike carry (G16).

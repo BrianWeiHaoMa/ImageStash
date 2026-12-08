@@ -111,4 +111,33 @@ public sealed class NameFieldBaselineTests
             Assert.AreEqual("typed in preview", (await listed.Stash.All()).Single(i => i.Id == item.Id).Name);
         }));
     }
+
+    [TestMethod]
+    public async Task PreviewUntouchedNameShownCommittedAgainNeverRevertsARenameStillRunning()
+    {
+        using var listed = await ListedStash.Open(storeRetry: TimeSpan.FromSeconds(5));
+        var item = await listed.Stash.ImportFixture("cat", "still.png");
+        await listed.Listing.ShowScope(Scope.All);
+
+        ControlThread.Run(() => ControlThread.FinishOnDispatcher(async () =>
+        {
+            var host = new PreviewRunHost(listed);
+            host.Preview.Open(item);
+
+            // A capture card's rename retried for a held file while Enter commits the untouched name the preview still shows.
+            Task<Outcome> running;
+            using (new FileStream(item.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                running = listed.Renaming.Rename(item, "card name");
+                host.Preview.EditName();
+                Assert.AreEqual("cat", host.NameBox.Text);
+                host.NameField.CommitAsEnter();
+            }
+
+            Assert.IsTrue((await running).Succeeded);
+            await Handing.Eventually(() => host.Preview.PendingCommit is null);
+            var stored = (await listed.Stash.All()).Single(i => i.Id == item.Id);
+            Assert.AreEqual(("card name", "card name.png"), (stored.Name, stored.FileName), "the name shown committed again never reverts a rename still running");
+        }));
+    }
 }

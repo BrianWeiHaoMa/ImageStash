@@ -383,7 +383,7 @@ public sealed class ListedStash : IDisposable
         }
     }
 
-    /// <summary>An already-submitted name or tag commit still in flight, as a check sets it to test outside-field stepping.</summary>
+    /// <summary>An already-submitted name or tag commit still in flight, as a check sets it, which a step click waits for.</summary>
     public Task<Outcome>? PreviewPendingCommit { get; set; }
 
     private bool previewOpen;
@@ -475,7 +475,7 @@ public sealed class ListedStash : IDisposable
 
                 break;
             case KeyAction.Paste:
-                await PasteKey.Press(LayerTextCaret, intoField: null, offerPastedName: ImportEnd.TakesFocusFrom(place));
+                await PasteKey.Press(LayerTextCaret, intoField: null);
                 break;
             case KeyAction.UndoNotice:
                 await Notices.UndoNewest();
@@ -505,7 +505,7 @@ public sealed class ListedStash : IDisposable
             case KeyAction.StepBack:
             case KeyAction.StepOn:
                 var stepWay = action == KeyAction.StepBack ? StepWay.Back : StepWay.On;
-                if (!PreviewStepClicks.Idle || PreviewPendingCommit is { IsCompleted: false })
+                if (!PreviewStepClicks.Idle)
                 {
                     await PreviewStepClicks.Click(stepWay, () => null);
                 }

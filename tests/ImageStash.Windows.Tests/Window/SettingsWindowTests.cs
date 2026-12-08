@@ -350,10 +350,19 @@ public sealed class SettingsWindowTests
 
                 settings.Run.Refusal = new Failure("Stop starting with Windows", "Run entry ImageStash", "Windows refused the change");
                 Control(window, SettingsPage.StartWithWindowsTitle).SetValue(ToggleSwitch.IsCheckedProperty, false);
+            });
+            // A toggle's outcome is drawn once its choice is written, a turn after the toggle (F1, G28).
+            await ShownWindow.Eventually(() => !settings.Keeper.HasPendingWrite);
+            TrayDesktop.Run(() =>
+            {
                 Assert.AreEqual("Couldn't stop starting with Windows (Run entry ImageStash): Windows refused the change.", WarningUnder(window, SettingsPage.StartWithWindowsTitle), "drawn under its row (G35)");
                 Assert.IsFalse(((ToggleSwitch)Control(window, SettingsPage.StartWithWindowsTitle)).IsChecked, "the choice shown as recorded");
                 settings.Run.Refusal = null;
                 Control(window, SettingsPage.StartWithWindowsTitle).SetValue(ToggleSwitch.IsCheckedProperty, true);
+            });
+            await ShownWindow.Eventually(() => !settings.Keeper.HasPendingWrite);
+            TrayDesktop.Run(() =>
+            {
                 Assert.IsNull(WarningUnder(window, SettingsPage.StartWithWindowsTitle), "gone with the row's next success");
                 CollectionAssert.AreEqual(new[] { "clear", $"set {SettingsFolder.Executable} {Launch.SignInArgument}" }, settings.Run.Calls);
             });
