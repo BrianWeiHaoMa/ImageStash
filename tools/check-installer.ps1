@@ -445,12 +445,13 @@ try {
     $copy = OneCopy
     Check (($null -ne $copy) -and ($copy.Id -ne $earlier.Id) -and ($copy.StartTime -gt $sameStarted) -and ((AnyCopies).Count -eq 1)) "the same-version upgrade ended the running copy and started one new copy of $installedExe (G3): $(@(AnyCopies | ForEach-Object { $_.Id }) -join ', ')"
     if ($null -eq $copy) { throw 'nothing further can be checked without the installed copy running' }
-    Check (WaitFor { [StashWindows]::Showing($copy.Id) -eq 'flyout' } 10000) "that copy shows the stash window above the tray as a launch by hand does (G3): '$([StashWindows]::Showing($copy.Id))'"
+    Check (WaitFor { [StashWindows]::Showing($copy.Id) -eq 'pinned' } 10000) "that copy shows the stash window pinned, as a launch by hand does after a run that ended pinned (G3): '$([StashWindows]::Showing($copy.Id))'"
     Check ((Tree $personal) -eq $personalTree) "a folder the person keeps in $installDir survives the same-version upgrade, byte for byte (G31, E2)"
     Check ((SettledAppData) -eq $beforeUpgrade) "every file under $appData is byte-identical after the same-version upgrade (G31, F6, G28)"
 
     # G31, F6, G3, E3: the newer MSI over the running copy ends it, keeps the stash and settings byte for byte, and
-    # starts the new copy, which shows its window as a launch by hand does now the first run is over.
+    # starts the new copy, which shows its window as a launch by hand does now the first run is over: pinned, since every
+    # run so far ended pinned, the first run opening so and nothing unpinning it (G3).
     $earlier = $copy
     $upgradeStarted = Get-Date
     $log = Join-Path $work 'upgrade.log'
@@ -461,7 +462,7 @@ try {
     $copy = OneCopy
     Check (($null -ne $copy) -and ($copy.Id -ne $earlier.Id) -and ($copy.StartTime -gt $upgradeStarted) -and ((AnyCopies).Count -eq 1)) "the upgrade ended the running copy and started one new copy of $installedExe, the only ImageStash.Windows process (G3): $(@(AnyCopies | ForEach-Object { $_.Id }) -join ', ')"
     if ($null -eq $copy) { throw 'nothing further can be checked without the installed copy running' }
-    Check (WaitFor { [StashWindows]::Showing($copy.Id) -eq 'flyout' } 10000) "before this script starts or clicks anything, that copy shows the stash window above the tray, as a launch by hand does once the first run is over (G3): '$([StashWindows]::Showing($copy.Id))'"
+    Check (WaitFor { [StashWindows]::Showing($copy.Id) -eq 'pinned' } 10000) "before this script starts or clicks anything, that copy shows the stash window pinned, as a launch by hand does once the first run is over and the run before it ended pinned (G3): '$([StashWindows]::Showing($copy.Id))'"
     Check ((Tree $personal) -eq $personalTree) "a folder the person keeps in $installDir is there after the upgrade, byte for byte (G31, E2)"
     if (Test-Path -LiteralPath $personal) { Remove-Item -LiteralPath $personal -Recurse -Force }
     Check ((Tree $installDir) -eq $to.Files) "$installDir holds exactly the upgrade's published files, each by SHA-256 (G31)"
@@ -477,13 +478,13 @@ try {
     }
     Check ((StoredRunValue) -eq $runValue) 'the Run value is unchanged (F1)'
 
-    # G3, G2: quit, then started again by hand, the first run over, it shows the window as a tray click would, above the
-    # tray.
+    # G3, G2: quit, then started again by hand, the first run over, it shows the window, pinned as the run before it
+    # ended.
     StopCopies
     $copy = StartFromShortcut
     Check ($null -ne $copy) 'the shortcut started the upgraded copy'
     if ($null -eq $copy) { throw 'nothing further can be checked without the installed copy running' }
-    Check (WaitFor { [StashWindows]::Showing($copy.Id) -eq 'flyout' } 5000) "launched by hand, it shows the stash window above the tray as a tray click would, and no other (G3, F4): '$([StashWindows]::Showing($copy.Id))'"
+    Check (WaitFor { [StashWindows]::Showing($copy.Id) -eq 'pinned' } 5000) "launched by hand, it shows the stash window pinned, as the run before it ended, and no other (G3, F4): '$([StashWindows]::Showing($copy.Id))'"
 
     # G3, G1, G31, G28: started as Windows starts it at sign-in, nothing shows until the tray's click lists the item.
     StopCopies
@@ -504,7 +505,7 @@ try {
     Check (($exit -eq 0) -and (Test-Path -LiteralPath $dll) -and ((HashOf $dll) -eq (HashOf (Join-Path $to.Published 'ImageStash.dll')))) "with ImageStash.dll deleted, msiexec /fa /qn /norestart exited 0 and put it back with its SHA-256 (N8): $exit"
     $copy = OneCopy
     Check ($null -ne $copy) "the repair started one copy of $installedExe again (G3)"
-    Check (($null -ne $copy) -and (WaitFor { [StashWindows]::Showing($copy.Id) -eq 'flyout' } 10000)) "before this script clicks anything, that copy shows the stash window above the tray, a launch by hand (G3)"
+    Check (($null -ne $copy) -and (WaitFor { [StashWindows]::Showing($copy.Id) -eq 'pinned' } 10000)) "before this script clicks anything, that copy shows the stash window pinned, a launch by hand after a run that ended pinned (G3)"
 
     # The agreement's downgrade refusal: the older MSI over the newer is refused by name and changes nothing.
     $log = Join-Path $work 'downgrade.log'
