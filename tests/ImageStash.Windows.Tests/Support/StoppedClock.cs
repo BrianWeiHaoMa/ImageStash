@@ -6,6 +6,13 @@ public sealed class StoppedClock : TimeProvider
     private DateTimeOffset now = DateTimeOffset.UtcNow;
     private long ticks;
 
+    /// <summary>
+    /// This clock's time of day, moved on with it, beside time stamps that run as real time does: a recording names its
+    /// clip by the time of day but times its samples and its cap by the stamps, which, stopped, would keep it at its
+    /// first sample for good.
+    /// </summary>
+    public TimeProvider WithRealTimestamps => new RealTimestamps(this);
+
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
     public override DateTimeOffset GetUtcNow() => now;
@@ -19,5 +26,12 @@ public sealed class StoppedClock : TimeProvider
         {
             ticks += by.Ticks;
         }
+    }
+
+    private sealed class RealTimestamps(StoppedClock stopped) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => stopped.GetUtcNow();
+
+        public override TimeZoneInfo LocalTimeZone => stopped.LocalTimeZone;
     }
 }

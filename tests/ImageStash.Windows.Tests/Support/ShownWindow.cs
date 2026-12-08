@@ -462,10 +462,16 @@ public sealed class ShownWindow : IDisposable
     public static void Release(Control target, Key key) =>
         target.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyUpEvent, Key = key, Source = target });
 
-    /// <summary>The second press of a double-click with the left button at the centre of the item's tile, with <paramref name="modifiers"/> held.</summary>
+    /// <summary>
+    /// A double-click with the left button at the centre of the item's tile, with <paramref name="modifiers"/> held: its first
+    /// press and release, then its second press, which the grid takes as one only after a first on that tile (G8, G19, N3).
+    /// </summary>
     public void DoubleClick(long id, KeyModifiers modifiers = KeyModifiers.None)
     {
         var properties = new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed);
+        Grid.RaiseEvent(new PointerPressedEventArgs(Grid, mouse, Window, Centre(id), 0, properties, modifiers, 1));
+        Grid.RaiseEvent(new PointerReleasedEventArgs(Grid, mouse, Window, Centre(id), 0,
+            new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), modifiers, MouseButton.Left));
         Grid.RaiseEvent(new PointerPressedEventArgs(Grid, mouse, Window, Centre(id), 0, properties, modifiers, 2));
     }
 

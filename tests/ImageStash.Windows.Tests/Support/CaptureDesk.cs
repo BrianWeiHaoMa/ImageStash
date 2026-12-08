@@ -41,7 +41,8 @@ public sealed class CaptureDesk : IDisposable
         Chat = chat;
         Frame = TrayDesktop.Get(() => new RecordingFrame(new WindowsQuietWindows(tray), new WindowsScreen(), TimeProvider.System));
         Timed = new TimedFrame(Frame);
-        Session = TrayDesktop.Get(() => new CaptureSession(new WindowsScreen(), Overlay, Timed, GifEncoder.Opener(HeldFileRetry.Duration), clock, failure => notifications.Raise(failure)));
+        // Names on the desk's clock, samples and the cap in real time: the stopped stamps keep notices from expiring.
+        Session = TrayDesktop.Get(() => new CaptureSession(new WindowsScreen(), Overlay, Timed, GifEncoder.Opener(HeldFileRetry.Duration), clock.WithRealTimestamps, failure => notifications.Raise(failure)));
         Screenshot = TrayDesktop.Get(() => new Screenshot(shown.Listing, notifications, capture, shown.Handoff, Session, shown.Settings, shown.Window.CaptureHiding, shown.Window, HeldFileRetry.Duration));
         RecordClip = TrayDesktop.Get(() => new RecordClip(shown.Listing, notifications, capture, shown.Handoff, Session, shown.Settings, shown.Window.CaptureHiding, shown.Window,
             trayRecording.Add, HeldFileRetry.Duration));

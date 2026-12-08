@@ -315,7 +315,9 @@ public sealed class NameFieldTests
         });
 
         var root = shown.Listing.Store!.Folder.Root;
-        CollectionAssert.AreEqual(new[] { Path.Combine(root, "dog 2.png") }, dialogs.Revealed, "File Explorer is shown the file by the item's name, \" 2\" while taken (P1)");
+        // Reveal reads the item's live file from the store first, so File Explorer is asked once that read answers (G9).
+        await ShownWindow.Eventually(() => TrayDesktop.Get(() => dialogs.Revealed.Count > 0));
+        CollectionAssert.AreEqual(new[] { Path.Combine(root, "dog 2.png") }, TrayDesktop.Get(() => dialogs.Revealed.ToList()), "File Explorer is shown the file by the item's name, \" 2\" while taken (P1)");
         Assert.IsTrue(File.Exists(Path.Combine(root, "dog.png")) && File.Exists(Path.Combine(root, "dog 2.png")) && !File.Exists(cat.FilePath));
 
         TrayDesktop.Run(() =>

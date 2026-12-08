@@ -165,7 +165,7 @@ public sealed class WindowsTargetTests
         app.Messages().Skip(before).Where(message => (message.StartsWith("WM_KEY") || message.StartsWith("WM_SYSKEY")) && !message.EndsWith(":0x12")).ToList();
 
     [TestMethod]
-    public async Task AClosedTargetIsGoneAndAHandleThatNeverComesToTheFrontFailsWithinTheBoundSendingNothing()
+    public async Task AClosedTargetIsGoneAtItsConfirmationAndAPasteToItFailsAtOnceSendingNothing()
     {
         using var pointer = TestMouse.PutBackAfterwards();
         using var seam = new WindowsTarget();
@@ -182,9 +182,8 @@ public sealed class WindowsTargetTests
         var took = clock.ElapsedMilliseconds;
 
         Assert.AreEqual($"Couldn't paste ({other.AppName}): the window is gone.", confirmed.Failure?.Sentence);
-        Assert.AreEqual($"Couldn't paste: {other.AppName} could not be brought to the front.", pasted.Failure?.Sentence);
-        Assert.IsGreaterThanOrEqualTo(300, took, "it waited the bound");
-        Assert.IsLessThan(1300, took, "and no longer than the bound and a margin");
+        Assert.AreEqual($"Couldn't paste ({other.AppName}): the window is gone.", pasted.Failure?.Sentence, "a paste to it says the same, never that it did not come to the front (G8: why the paste was not made)");
+        Assert.IsLessThan(300, took, "at once, with no window to wait the bound for");
         Assert.IsEmpty(own.Keys(), "no keystroke went to the window in front (N3)");
     }
 
