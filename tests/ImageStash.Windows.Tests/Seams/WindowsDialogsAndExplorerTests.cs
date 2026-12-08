@@ -386,7 +386,20 @@ public sealed class WindowsDialogsAndExplorerTests
         Assert.IsFalse(declined.WasOverwritten(@"C:\temp\existing.png"), "declined overwrite must not authorize a later unprompted overwrite");
 
         Assert.AreNotEqual(0u, WindowsDialogsAndExplorer.SaveDialogFlags & WindowsDialogsAndExplorer.FosOverwritePrompt, "native save dialog sets FOS_OVERWRITEPROMPT (S16)");
-        Assert.AreEqual(@"\\?\C:\temp\literal-dot.", WindowsDialogsAndExplorer.FinalPath(@"\\?\C:\temp\literal-dot."), "FinalPath preserves \\\\?\\ when the leaf ends in a dot");
+
+        // A folder of the check's own: an existing folder is spelled as the disk spells it, so a fixed C:\temp would
+        // pass or fail by whether that PC has one and how its name is cased.
+        var folder = Path.Combine(Path.GetTempPath(), "imagestash-literal-dot-check-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var dotted = @"\\?\" + Path.Combine(folder, "literal-dot.");
+            Assert.AreEqual(dotted, WindowsDialogsAndExplorer.FinalPath(dotted), true, "FinalPath preserves \\\\?\\ when the leaf ends in a dot");
+        }
+        finally
+        {
+            Directory.Delete(folder);
+        }
     }
 
     private sealed class FakeSaveShellItem(string path) : WindowsDialogsAndExplorer.IShellItem
