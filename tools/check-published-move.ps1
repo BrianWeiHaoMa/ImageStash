@@ -582,12 +582,13 @@ try {
     $root = Summon
     Need ((Elements $root 'Crop' $button).Count -eq 1) 'the open shortcut brought the stash window forward with the edit as it was left (G2, G20)'
     # G20: only an edit whose layers differ from the item's puts up the notice, and Esc asks once before it discards one,
-    # so a hide is drawn across the middle of the canvas, which the fitted picture always covers.
-    ClickOn (One (Elements $root 'Hide' $button) "the editor's Hide tool")
+    # so a hide is drawn. The picture is small and shown unenlarged at the canvas's centre, and a drag wholly beside it
+    # draws nothing, so the drag spans most of the canvas, from below the title to below the window's middle. The tool
+    # is chosen through UI Automation, as a click on it would choose it: the notices the earlier Moves left can cover the
+    # tool row, so a click aimed at the tool lands on a notice.
+    Flip (One (Elements $root 'Hide' $button) "the editor's Hide tool")
     $rect = [PasteDesk]::WindowRect((StashWindow))
-    $middleX = [int](($rect[0] + $rect[2]) / 2)
-    $middleY = [int](($rect[1] + $rect[3]) / 2) - 40
-    $null = [CaptureDesk]::Drag($middleX - 60, $middleY - 30, $middleX + 60, $middleY + 30)
+    $null = [CaptureDesk]::Drag($rect[0] + 40, $rect[1] + 90, $rect[2] - 40, [int](($rect[1] + $rect[3]) / 2) + 40)
     Start-Sleep -Milliseconds 300
     # The first Esc deselects the new hide, the second asks.
     $null = [PasteDesk]::Press([uint16[]]@(0x1B))
