@@ -48,7 +48,11 @@ public sealed class CaptureReturnMaximizedTests
         TrayDesktop.Run(() => window.WindowState = WindowState.Maximized);
         await Eventually(() => TrayDesktop.Get(() => window.WindowState == WindowState.Maximized));
         var stash = TrayDesktop.Get(() => window.TryGetPlatformHandle()!.Handle);
-        desk.Chat.ClickTitleBar();
+        TestMouse.Click(TestMouse.Centre(TrayDesktop.Get(() => desk.Shown.Search)));
+        await Eventually(() => FrontWindow.GetForegroundWindow() == stash && TrayDesktop.Get(() => window.IsActive));
+        // Maximised and not topmost, it covers the chat's title bar, where a click reaches the stash window: a person
+        // brings the chat back in front of it with Alt+Tab, the chat being the window in front just before it.
+        TestHotKeys.SwitchWindows(TimeSpan.Zero, () => { });
         await Eventually(() => TrayDesktop.Get(() => !window.IsActive) && FrontWindow.GetForegroundWindow() == desk.Chat.Window);
 
         var taking = desk.Take();

@@ -31,7 +31,11 @@ public sealed class WindowsBorderDrag : IBorderDrag
         {
             if (message == WmGetMinMaxInfo)
             {
-                if (!TryFrame(handle, out var frame))
+                // A window with no decorations has no frame. Avalonia 12.1.4 changes a hidden window's style without having
+                // Windows recalculate its rectangles, so they still tell of the frame it had: read then, the flyout turned
+                // from the pinned window would be held that much wider than its size.
+                var frame = default(PixelSize);
+                if (window.WindowDecorations != WindowDecorations.None && !TryFrame(handle, out frame))
                 {
                     return 0;
                 }

@@ -156,6 +156,31 @@ public sealed class WindowsBorderDragTests
         }
     });
 
+    [TestMethod]
+    public void AHiddenWindowGivenNoDecorationsAnswersItsMinimumWithNoFrame() => TrayDesktop.Run(() =>
+    {
+        var window = new Avalonia.Controls.Window { Width = 500, Height = 400, MinWidth = 400, MinHeight = 300, ShowActivated = false, Position = new PixelPoint(-8000, 100) };
+        new WindowsBorderDrag().StopAtMinimum(window);
+        window.Show();
+        try
+        {
+            var handle = window.TryGetPlatformHandle()!.Handle;
+            // As the pinned window turns into the flyout: while it is hidden Windows recalculates no rectangle, so they still tell of the frame.
+            window.Hide();
+            window.WindowDecorations = Avalonia.Controls.WindowDecorations.None;
+            var least = WindowsBorderDrag.Least(new Size(400, 300), window.RenderScaling, default);
+            var info = new WindowsBorderDrag.MinMaxInfo();
+
+            SendMinMaxInfo(handle, WindowsBorderDrag.WmGetMinMaxInfo, 0, ref info);
+
+            Assert.AreEqual((least.Width, least.Height), (info.MinTrackSize.X, info.MinTrackSize.Y), "the frame the window had is not held over: the flyout would show wider than its size (G1)");
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
     [DllImport("user32.dll", EntryPoint = "SendMessageW", ExactSpelling = true)]
     private static extern nint SendMessage(nint window, uint message, nint wParam, ref WindowsBorderDrag.Rectangle rectangle);
 

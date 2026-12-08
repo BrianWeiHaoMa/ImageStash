@@ -105,7 +105,9 @@ public sealed class WindowsOneInstance : IOneInstance, IDisposable
 
         listener = new Thread(() =>
         {
-            while (WaitHandle.WaitAny([showRequests, stopping]) == 0)
+            // The stop is asked first: a waiting launch signals again every SignalRetryInterval, so a request taken ahead of
+            // the stop whenever both are set would keep this thread handling them, and Dispose's wait for it, without end.
+            while (WaitHandle.WaitAny([stopping, showRequests]) == 1)
             {
                 showRequested(AcknowledgeShow);
             }

@@ -1,4 +1,6 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Avalonia.Controls;
 using ImageStash.Seams;
 
 namespace ImageStash.Windows.Seams;
@@ -25,6 +27,15 @@ public sealed class WindowsWindowOrder : IWindowOrder
     private const int WhCbt = 5;
     private const int HcbtActivate = 5;
     private const int HcbtSetFocus = 9;
+    private const long WsExNoActivate = 0x08000000;
+    private const uint WmActivate = 0x0006;
+    private const int WaInactive = 0;
+
+    /// <summary>The windows a <see cref="WithoutActivating"/> showing runs for now, by handle. UI thread only.</summary>
+    private static readonly HashSet<nint> showingInactive = [];
+
+    /// <summary>The windows given the styles callback and the message hook <see cref="WithoutActivating"/> needs, once each.</summary>
+    private readonly ConditionalWeakTable<Avalonia.Controls.Window, object> guarded = [];
 
     public nint? InFrontOf(Avalonia.Controls.Window window)
     {
@@ -98,7 +109,17 @@ public sealed class WindowsWindowOrder : IWindowOrder
 
         // Avalonia's Win32 WindowImpl.ShowWindow calls ShowWindow(SW_MAXIMIZE) even when ShowActivated is false,
         // which activates the window; a thread-local CBT hook refuses HCBT_ACTIVATE/HCBT_SETFOCUS for this handle
-        // while still letting Windows maximise and show it (G3).
+        // while still letting Windows maximise and show it (G3). Probed on build 26300, the hook alone is not enough
+        // when ImageStash may come in front (a capture's Esc went to its overlay): Windows takes the foreground from the
+        // app in front before asking the hook. WS_EX_NOACTIVATE while the showing runs keeps the foreground there, added
+        // by Avalonia's styles callback too, since Avalonia rewrites the extended style as it shows; and the WM_ACTIVATE
+        // Windows sends even so, without making the window active, is kept from Avalonia, which would read it active.
+        if (guarded.TryAdd(window, window))
+        {
+            Win32Properties.AddWindowStylesCallback(window, (style, extended) => (style, showingInactive.Contains(target) ? extended | (uint)WsExNoActivate : extended));
+            Win32Properties.AddWndProcHookCallback(window, ActivationNotTaken);
+        }
+
         var front = GetForegroundWindow();
         nint hook = 0;
         CbtProcedure refuse = (code, wParam, lParam) =>
@@ -106,6 +127,8 @@ public sealed class WindowsWindowOrder : IWindowOrder
                 ? 1
                 : CallNextHookEx(hook, code, wParam, lParam);
         hook = SetWindowsHookExW(WhCbt, refuse, 0, GetCurrentThreadId());
+        showingInactive.Add(target);
+        SetWindowLongPtrW(target, GwlExStyle, GetWindowLongPtrW(target, GwlExStyle) | (nint)WsExNoActivate);
         try
         {
             show();
@@ -116,6 +139,8 @@ public sealed class WindowsWindowOrder : IWindowOrder
         }
         finally
         {
+            showingInactive.Remove(target);
+            SetWindowLongPtrW(target, GwlExStyle, GetWindowLongPtrW(target, GwlExStyle) & ~(nint)WsExNoActivate);
             if (hook != 0)
             {
                 UnhookWindowsHookEx(hook);
@@ -123,6 +148,21 @@ public sealed class WindowsWindowOrder : IWindowOrder
 
             GC.KeepAlive(refuse);
         }
+    }
+
+    /// <summary>
+    /// A guarded window's message hook: while its <see cref="WithoutActivating"/> showing runs, a WM_ACTIVATE telling it
+    /// it is active when Windows has not made it its thread's active window is not passed on. Every other message, and
+    /// that one at any other time, goes on as if the hook were not there.
+    /// </summary>
+    private static nint ActivationNotTaken(nint window, uint message, nint wParam, nint lParam, ref bool handled)
+    {
+        if (message == WmActivate && (wParam & 0xFFFF) != WaInactive && showingInactive.Contains(window) && GetActiveWindow() != window)
+        {
+            handled = true;
+        }
+
+        return 0;
     }
 
     /// <summary>Whether <paramref name="window"/> can go directly behind <paramref name="other"/>: it stands, is neither topmost nor the desktop or a taskbar, and is neither the window nor one it owns.</summary>
@@ -175,6 +215,12 @@ public sealed class WindowsWindowOrder : IWindowOrder
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern nint GetWindowLongPtrW(nint window, int index);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint SetWindowLongPtrW(nint window, int index, nint value);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint GetActiveWindow();
 
     [DllImport("user32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
