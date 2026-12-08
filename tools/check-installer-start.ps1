@@ -11,7 +11,8 @@ Judges, without installing it, the MSI -Msi from the package's own tables (G3, F
 - Close-and-wait: SetWixQuietExecCmdLine and immediate CloseImageStash run unconditionally after LaunchConditions and
   before InstallValidate, InstallInitialize, RemoveExistingProducts, RemoveFiles and InstallFiles, terminating any
   running ImageStash.Windows in the user's session and waiting boundedly for its process handles to exit without
-  touching %LOCALAPPDATA%\ImageStash or the Run key.
+  touching %LOCALAPPDATA%\ImageStash or the Run key; its script, formatted as Windows Installer formats it before
+  handing it to PowerShell, parses.
 Prints an ok or FAIL line per judgement and exits with the number that failed. The release check's assets phase runs it
 on each MSI it builds; it needs no desktop.
 
@@ -133,6 +134,14 @@ function JudgeUpgradeAndClose([string] $package) {
         $closeArgs.Contains('exit 1') -and
         ($closeArgs -notmatch 'LOCALAPPDATA|CurrentVersion\\Run')
     Check $argsOk "${name}: CloseImageStashArgs ends and waits boundedly (5 s) for ImageStash.Windows handles in the user's session, fails on timeout, and touches neither LOCALAPPDATA nor Run (E1, G3, G29, E3)"
+    # SetWixQuietExecCmdLine puts the script in verbatim and WixQuietExec formats the command line again before running
+    # it, so what PowerShell parses is the script formatted twice; an empty {} dropped there fails every install (1603).
+    $handed = MsiFormatted $package '[CloseImageStashArgs]' 2
+    $script = if ($handed -match '-Command "(.*)"$') { $Matches[1] } else { '' }
+    $tokens = $null
+    $errors = $null
+    $null = [Management.Automation.Language.Parser]::ParseInput($script, [ref] $tokens, [ref] $errors)
+    Check (($script -ne '') -and ($errors.Count -eq 0)) "${name}: the close-and-wait script, formatted twice as Windows Installer hands it to PowerShell, parses (F1, G3): $(if ($script -eq '') { 'no -Command found' } else { "$($errors.Count) error(s) $(@($errors | ForEach-Object { $_.Message }) -join '; ')" })"
 
     $sequence = @(MsiRows $package 'SELECT Action, Condition, Sequence FROM InstallExecuteSequence')
     $seqOf = @{}

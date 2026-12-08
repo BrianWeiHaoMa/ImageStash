@@ -28,10 +28,12 @@
       the running copy, prevents Restart Manager from seeing locked files (no reboot prompt), ensures the copy is
       gone before RemoveExistingProducts removes any earlier version's files, and leaves nothing between
       InstallInitialize and RemoveExistingProducts (ICE63). Keeping the script in Property.Value avoids CustomAction
-      Target's 255-char ICE03 limit and passes braces verbatim through single-pass MSI property expansion.
+      Target's 255-char ICE03 limit. SetWixQuietExecCmdLine puts the script into WixQuietExecCmdLine verbatim, but
+      WixQuietExec formats that command line again before running it, which drops an empty {} pair, so the script holds
+      none: an empty catch block reads catch{$null}. tools/check-installer-start.ps1 parses the script as handed over.
     -->
     <Property Id="CloseImageStashArgs"
-              Value="-NoLogo -NoProfile -NonInteractive -OutputFormat Text -Command &quot;$sid=(Get-Process -Id $PID).SessionId;$sw=New-Object Diagnostics.Stopwatch;$sw.Start();$gone=$false;while($sw.ElapsedMilliseconds -lt 5000){$ps=@(Get-Process -Name 'ImageStash.Windows' -ErrorAction SilentlyContinue|Where-Object{$_.SessionId -eq $sid});if($ps.Count -eq 0){$gone=$true;break};foreach($p in $ps){try{$l=(5000-$sw.ElapsedMilliseconds) -as 'int';if($l -le 0){break};try{if(-not $p.HasExited){$p.Kill()}}catch{};try{if(-not $p.WaitForExit($l)){break}}catch{Start-Sleep -Milliseconds 50}}finally{$p.Dispose()}}};if(-not $gone){$gone=@(Get-Process -Name 'ImageStash.Windows' -ErrorAction SilentlyContinue|Where-Object{$_.SessionId -eq $sid}).Count -eq 0};if($gone){Write-Output ('CloseImageStash: exited ('+$sw.ElapsedMilliseconds+' ms)');exit 0}else{Write-Output ('CloseImageStash: timed out ('+$sw.ElapsedMilliseconds+' ms)');exit 1}&quot;" />
+              Value="-NoLogo -NoProfile -NonInteractive -OutputFormat Text -Command &quot;$sid=(Get-Process -Id $PID).SessionId;$sw=New-Object Diagnostics.Stopwatch;$sw.Start();$gone=$false;while($sw.ElapsedMilliseconds -lt 5000){$ps=@(Get-Process -Name 'ImageStash.Windows' -ErrorAction SilentlyContinue|Where-Object{$_.SessionId -eq $sid});if($ps.Count -eq 0){$gone=$true;break};foreach($p in $ps){try{$l=(5000-$sw.ElapsedMilliseconds) -as 'int';if($l -le 0){break};try{if(-not $p.HasExited){$p.Kill()}}catch{$null};try{if(-not $p.WaitForExit($l)){break}}catch{Start-Sleep -Milliseconds 50}}finally{$p.Dispose()}}};if(-not $gone){$gone=@(Get-Process -Name 'ImageStash.Windows' -ErrorAction SilentlyContinue|Where-Object{$_.SessionId -eq $sid}).Count -eq 0};if($gone){Write-Output ('CloseImageStash: exited ('+$sw.ElapsedMilliseconds+' ms)');exit 0}else{Write-Output ('CloseImageStash: timed out ('+$sw.ElapsedMilliseconds+' ms)');exit 1}&quot;" />
     <SetProperty Id="WixQuietExecCmdLine"
                  Value="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; [CloseImageStashArgs]"
                  Before="CloseImageStash"
