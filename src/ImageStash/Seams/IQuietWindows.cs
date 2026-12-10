@@ -38,7 +38,9 @@ public interface IQuietWindows
     /// Brings <paramref name="window"/>, a shown window of ImageStash's, to the foreground with keyboard focus so typing
     /// and Esc reach it and clicking outside deactivates it (G1, G2). Returns whether the platform reports the window as
     /// the foreground window afterwards; false when the platform refuses activation (for example, while an elevated window
-    /// is in front). Sends no synthetic input (N3). Called on the UI thread.
+    /// is in front), which the caller may retry. Sends no synthetic input (N3), and never waits on another app's thread, so
+    /// an app in front that stops answering as it loses the activation leaves ImageStash answering (G1, G34). Called on
+    /// the UI thread.
     /// </summary>
     bool BringToFront(Avalonia.Controls.Window window);
 

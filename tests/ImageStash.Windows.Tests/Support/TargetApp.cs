@@ -14,7 +14,8 @@ namespace ImageStash.Windows.Tests.Support;
 /// where a click reaches it, until disposed. Its window is per-monitor aware, so it lands where it is asked in physical
 /// pixels whatever the display's scale and however the scale was reached, its size 400 × 260 and its edit box at
 /// (10, 10) 360 × 190 on a display at 100 %, scaled with the display; or DPI-unaware when asked, as some real chat apps
-/// are, which Windows scales from the display's origin.
+/// are, which Windows scales from the display's origin. Asked, it holds the foreground against the check, and it stops
+/// answering as its window loses the activation until the check lets it go, as a busy chat does.
 /// </summary>
 public sealed class TargetApp : IDisposable
 {
@@ -31,6 +32,10 @@ public sealed class TargetApp : IDisposable
             struct WindowClass { public uint Size, Style; public WndProc Procedure; public int ClassExtra, WindowExtra; public IntPtr Instance, Icon, Cursor, Background; public string Menu, Name; public IntPtr SmallIcon; }
             [StructLayout(LayoutKind.Sequential)]
             struct Message { public IntPtr Window; public uint Id; public IntPtr W, L; public uint Time; public int X, Y; public uint Private; }
+            [StructLayout(LayoutKind.Explicit, Size = 40)]
+            struct MouseInput { [FieldOffset(0)] public uint Type; [FieldOffset(8)] public int Dx; [FieldOffset(12)] public int Dy; [FieldOffset(20)] public uint Flags; }
+            [DllImport("user32.dll")] static extern uint SendInput(uint count, MouseInput[] inputs, int size);
+            [DllImport("user32.dll")] static extern bool LockSetForegroundWindow(uint mode);
             [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern ushort RegisterClassExW(ref WindowClass c);
             [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
             [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowExW(uint ex, string cls, string title, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
@@ -51,6 +56,9 @@ public sealed class TargetApp : IDisposable
             static readonly WndProc mainProcedure = TopWindow;
             static readonly SubclassProc editProcedure = Edit;
             static IntPtr main, edit;
+            static readonly ManualResetEvent release = new ManualResetEvent(false);
+            static volatile int stallFor;
+            static bool stalled;
             public static void Run(string title, int awareness, int x, int y, int width, int height, int editX, int editY, int editWidth, int editHeight, bool withEdit) {
                 // The thread's own awareness decides where its windows land and what DPI they answer, not powershell.exe's.
                 SetThreadDpiAwarenessContext((IntPtr)awareness);
@@ -78,13 +86,34 @@ public sealed class TargetApp : IDisposable
             static void Read() {
                 string line;
                 while ((line = Console.In.ReadLine()) != null) {
+                    // Answered on this thread, so they reach the process while its window's thread stalls.
+                    if (line.StartsWith("stall ")) { stallFor = int.Parse(line.Substring(6)); Say("stalling"); continue; }
+                    if (line == "release") { release.Set(); continue; }
+                    if (line == "hold foreground") {
+                        // A relative mouse move of nothing, an input event of its own which moves nothing, then the lock
+                        // (LSFW_LOCK): either alone, Windows was seen granting another process the foreground after other checks.
+                        MouseInput[] move = new MouseInput[1];
+                        move[0].Flags = 1;
+                        Say("held foreground " + SendInput(1, move, Marshal.SizeOf(typeof(MouseInput))) + " " + LockSetForegroundWindow(1));
+                        continue;
+                    }
+                    // A stalled window closes only once let go.
+                    if (line == "close") { release.Set(); }
                     uint code = line == "text" ? 1u : line == "close" ? 2u : 0u;
                     PostMessageW(main, App + code, IntPtr.Zero, IntPtr.Zero);
                 }
+                release.Set();
                 PostMessageW(main, App + 2, IntPtr.Zero, IntPtr.Zero);
             }
             static IntPtr TopWindow(IntPtr window, uint message, IntPtr w, IntPtr l) {
                 Log("window", message, w);
+                // WM_NCACTIVATE with FALSE, or WM_ACTIVATE with WA_INACTIVE: losing the activation, where it stalls once if asked.
+                if (stallFor > 0 && !stalled && ((message == 0x86 && w == IntPtr.Zero) || (message == 6 && (w.ToInt64() & 0xFFFF) == 0))) {
+                    stalled = true;
+                    Say("stalled");
+                    release.WaitOne(stallFor);
+                    Say("released");
+                }
                 if (message == 7 && edit != IntPtr.Zero) { SetFocus(edit); }
                 if (message == App + 1) { StringBuilder text = new StringBuilder(4096); GetWindowTextW(edit, text, text.Capacity); Say("text=" + text); return IntPtr.Zero; }
                 if (message == App + 2) { DestroyWindow(window); return IntPtr.Zero; }
@@ -213,6 +242,51 @@ public sealed class TargetApp : IDisposable
         }
 
         CollectionAssert.Contains(Messages().Skip(before).ToList(), "WM_KEYDOWN:0x41", $"a letter typed {when} reaches the chat");
+    }
+
+    /// <summary>
+    /// It sends itself an input event, a mouse move of nothing, and locks the foreground, so the check's process is refused
+    /// the foreground from then on until the person's next input changes it, as a program in the background is. Call it
+    /// while its window is in front.
+    /// </summary>
+    public void HoldTheForeground() => Assert.AreEqual("held foreground 1 True", Ask("hold foreground", "held foreground "), "it sent itself the input event and locked the foreground");
+
+    /// <summary>
+    /// From now on, the first time its window loses the activation it stops answering, inside that message, until the
+    /// returned stall is disposed or <paramref name="bound"/> passes; until then it answers every message. Disposing this
+    /// app lets it go too.
+    /// </summary>
+    public DeactivationStall StallWhenDeactivated(TimeSpan bound)
+    {
+        Ask($"stall {(int)bound.TotalMilliseconds}", "stalling");
+        return new DeactivationStall(this);
+    }
+
+    /// <summary>A <see cref="TargetApp"/>'s stall on losing the activation; disposed, it is let go.</summary>
+    public sealed class DeactivationStall(TargetApp app) : IDisposable
+    {
+        /// <summary>Whether its window has stopped answering as it lost the activation and has not been let go since.</summary>
+        public bool Stalled => app.said.Contains("stalled") && !app.said.Contains("released");
+
+        /// <summary>Whether it stalls within <paramref name="within"/>.</summary>
+        public bool WaitUntilStalled(TimeSpan within)
+        {
+            var clock = Stopwatch.StartNew();
+            while (!app.said.Contains("stalled") && clock.Elapsed < within)
+            {
+                Thread.Sleep(10);
+            }
+
+            return Stalled;
+        }
+
+        public void Dispose()
+        {
+            if (!app.process.HasExited)
+            {
+                app.Tell("release");
+            }
+        }
     }
 
     /// <summary>Closes its window, which ends it.</summary>

@@ -4,6 +4,10 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 
 ## [Unreleased]
 
+### Fixed
+
+- ImageStash, its tray menu included, no longer stops responding when you summon it while the app in front is busy, such as a chat app as you type.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added

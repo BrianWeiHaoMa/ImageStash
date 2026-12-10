@@ -1,7 +1,10 @@
 using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Threading;
+using ImageStash.Seams;
 using ImageStash.Window;
+using ImageStash.Windows.Seams;
 using ImageStash.Windows.Tests.Support;
 
 namespace ImageStash.Windows.Tests.Window;
@@ -9,7 +12,8 @@ namespace ImageStash.Windows.Tests.Window;
 /// <summary>
 /// The open shortcut through the real stash window (F5, G1, G2): it shows the flyout beside the caret, else at the
 /// pointer, wholly on the display, as it was left and focused as every summon is, within a second; again, it hides it; a pinned window, even
-/// minimised, comes forward instead; a flyout whose dialog is up stays; after Close the next press shows the flyout.
+/// minimised, comes forward instead; a flyout whose dialog is up stays; after Close the next press shows the flyout; a
+/// chat in front that stops answering as it loses the activation leaves ImageStash answering, its tray menu included.
 /// These summons show the window on the primary display for a moment.
 /// </summary>
 [TestClass]
@@ -153,6 +157,81 @@ public sealed class ShortcutSummonTests
         });
     }
 
+    /// <summary>
+    /// G1, G34: Windows refuses the summon the activation it asks for, so the flyout shows without it and the chat keeps
+    /// the foreground; the person clicks into the search box, and the chat, losing the activation, stops answering until
+    /// the check lets it go. Meanwhile ImageStash's UI thread runs work and a right-click on its tray icon opens the menu,
+    /// since no activation of ImageStash's waits on the chat's thread. The real seam activates the window.
+    /// </summary>
+    [TestMethod]
+    public async Task WhileTheChatStallsLosingTheActivationImageStashStillAnswersAndItsTrayMenuOpens()
+    {
+        using var pointer = TestMouse.PutBackAfterwards();
+        using var shown = ShownWindow.Open();
+        await shown.OpenStash(shown.Picture("stalled chat.png"));
+        var tray = new WindowsTray();
+        shown.QuietWindows.Activation = new WindowsQuietWindows(tray);
+        var primary = DisplayPlaces.Primary();
+        var anchor = DisplayPlaces.At(primary, 650, 120);
+        try
+        {
+            // Read while the UI thread answers: the search box's centre once the flyout's top-left corner stands at the anchor.
+            var searchBox = TrayDesktop.Get(() =>
+            {
+                shown.Window.Hide();
+                tray.Show([new TrayMenuEntry("Stalled chat check", () => { })], "ImageStash stalled chat check", () => { });
+                var centre = shown.Search.TranslatePoint(new Point(shown.Search.Bounds.Width / 2, shown.Search.Bounds.Height / 2), shown.Window)!.Value;
+                return anchor + new PixelPoint((int)Math.Round(centre.X * shown.Window.RenderScaling), (int)Math.Round(centre.Y * shown.Window.RenderScaling));
+            });
+            var flyout = TrayDesktop.Get(() => shown.Window.TryGetPlatformHandle()!.Handle);
+            using var chat = TargetApp.Start("ImageStash check stalled chat", DisplayPlaces.At(primary, 60, 70));
+            chat.ClickTitleBar();
+            using var refused = new ForegroundRefusal(flyout, chat.Window);
+            Task summon;
+            nint menu;
+            using (var stall = chat.StallWhenDeactivated(TimeSpan.FromSeconds(20)))
+            {
+                chat.HoldTheForeground();
+                summon = Task.Run(() => TrayDesktop.Run(() => shown.Window.SummonFromShortcut(default, new SummonAnchor(anchor))));
+                await ShownWindow.Eventually(() => ProcessWindows.VisibleHandles().Contains(flyout), TimeSpan.FromSeconds(5));
+                await ShownWindow.Eventually(() => summon.IsCompleted || stall.Stalled, TimeSpan.FromSeconds(5));
+                Assert.IsGreaterThan(0, refused.Refused, "Windows refused the summon the activation it asked for");
+                TestMouse.Click(searchBox);
+                Assert.IsTrue(stall.WaitUntilStalled(TimeSpan.FromSeconds(5)), "the chat stopped answering as it lost the activation");
+
+                var answered = Answers(() => true, TimeSpan.FromSeconds(1));
+                // The click's activation handled first: handled after the menu opened, it would close the menu, as the
+                // menu closes on losing the activation. A UI thread that does not answer handles neither.
+                var clock = Stopwatch.StartNew();
+                while (answered && !Answers(() => shown.Window.IsActive, TimeSpan.FromSeconds(1)) && clock.Elapsed < TimeSpan.FromSeconds(2))
+                {
+                    Thread.Sleep(20);
+                }
+
+                var before = ProcessWindows.VisibleHandles();
+                TrayDesktop.PostTrayMouse(tray, 0x0205); // WM_RBUTTONUP
+                clock.Restart();
+                while (!ProcessWindows.VisibleHandles().Except(before).Any() && clock.Elapsed < TimeSpan.FromSeconds(2))
+                {
+                    Thread.Sleep(20);
+                }
+
+                menu = ProcessWindows.VisibleHandles().Except(before).FirstOrDefault();
+                Assert.IsTrue(stall.Stalled, "the chat still stalled meanwhile");
+                Assert.IsTrue(answered && menu != 0, $"while the chat stalled, ImageStash's UI thread ran work within a second ({answered}, G1) and a right-click on its tray icon opened the menu within two seconds ({menu != 0}, G34)");
+            }
+
+            await summon.WaitAsync(TimeSpan.FromSeconds(10));
+            // Out of the way of the checks after: the menu closes as it loses the activation, here to the chat.
+            chat.ClickTitleBar();
+            await ShownWindow.Eventually(() => !ProcessWindows.VisibleHandles().Contains(menu));
+        }
+        finally
+        {
+            TrayDesktop.Run(tray.Dispose);
+        }
+    }
+
     [TestMethod]
     public void AfterClosingThePinnedWindowThePressShowsTheFlyout()
     {
@@ -171,5 +250,15 @@ public sealed class ShortcutSummonTests
             Assert.IsTrue(shown.Window.IsVisible, "the shortcut brings it back");
             Assert.IsFalse(shown.Window.ShowInTaskbar, "as the flyout");
         });
+    }
+
+    /// <summary>
+    /// What <paramref name="read"/> answers on the UI thread within <paramref name="within"/>, else false: asked of the
+    /// dispatcher directly, since <see cref="TrayDesktop"/> waits two minutes on a UI thread that does not answer.
+    /// </summary>
+    private static bool Answers(Func<bool> read, TimeSpan within)
+    {
+        var answer = Dispatcher.UIThread.InvokeAsync(read).GetTask();
+        return answer.Wait(within) && answer.Result;
     }
 }

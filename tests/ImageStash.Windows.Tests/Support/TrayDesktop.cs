@@ -140,7 +140,23 @@ public sealed class TrayDesktop
 
     public static void SendTrayMouse(WindowsTray tray, int mouseMessage)
     {
-        // Match Avalonia 12.1.4 TrayIconImpl: WM_USER + 1024, wParam = icon ID, lParam = button message.
+        var (handle, uniqueId) = TrayCallback(tray);
+        SendMessage(handle, 0x0400 + 1024, uniqueId, mouseMessage);
+    }
+
+    /// <summary>
+    /// The tray icon's mouse message posted from any thread, so it waits in the UI thread's queue behind what runs there,
+    /// where a sent one would be handled even while the thread waits inside a call to another thread.
+    /// </summary>
+    public static void PostTrayMouse(WindowsTray tray, int mouseMessage)
+    {
+        var (handle, uniqueId) = TrayCallback(tray);
+        Assert.IsTrue(PostMessage(handle, 0x0400 + 1024, uniqueId, mouseMessage), "the tray icon's message was posted");
+    }
+
+    /// <summary>The window and icon identity Avalonia 12.1.4's TrayIconImpl answers: WM_USER + 1024, wParam = icon ID, lParam = button message.</summary>
+    private static (nint Handle, int UniqueId) TrayCallback(WindowsTray tray)
+    {
         const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
         var impl = typeof(TrayIcon).GetField("_impl", instance)!.GetValue(tray.Icon)!;
         var implType = impl.GetType();
@@ -149,7 +165,7 @@ public sealed class TrayDesktop
         var platform = platformType.GetProperty("Instance", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
         var handle = (nint)platformType.GetProperty("Handle", instance)!.GetValue(platform)!;
         Assert.AreNotEqual(nint.Zero, handle);
-        SendMessage(handle, 0x0400 + 1024, uniqueId, mouseMessage);
+        return (handle, uniqueId);
     }
 
     /// <summary>
@@ -230,6 +246,10 @@ public sealed class TrayDesktop
 
     [DllImport("user32.dll", EntryPoint = "SendMessageW", ExactSpelling = true)]
     private static extern nint SendMessage(nint window, uint message, nint wParam, nint lParam);
+
+    [DllImport("user32.dll", EntryPoint = "PostMessageW", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern int GetSystemMetrics(int index);

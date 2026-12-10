@@ -301,8 +301,16 @@ public sealed class NoTrayIcon : IQuietWindows
         return Outcome<IDisposable>.Of(new MemoryStream());
     }
 
+    /// <summary>The seam that brings the window to the front in place of Avalonia's activation, when a check needs the real one.</summary>
+    public IQuietWindows? Activation { get; set; }
+
     public bool BringToFront(Avalonia.Controls.Window window)
     {
+        if (Activation is { } activation)
+        {
+            return activation.BringToFront(window);
+        }
+
         window.Activate();
         return window.IsActive;
     }
