@@ -67,4 +67,5 @@ You can also drag files or folders straight onto the window to add them, and cus
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+MIT — see [`LICENSE`](LICENSE). ImageStash ships with third-party libraries under their own licenses, listed in
+[`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt); every download carries both files.

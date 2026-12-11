@@ -4,6 +4,10 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 
 ## [Unreleased]
 
+### Added
+
+- The ImageStash folder, zip, and installer now carry `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt`, the licenses of ImageStash and of the libraries it ships with.
+
 ### Fixed
 
 - ImageStash, its tray menu included, no longer stops responding when you summon it while the app in front is busy, such as a chat app as you type.

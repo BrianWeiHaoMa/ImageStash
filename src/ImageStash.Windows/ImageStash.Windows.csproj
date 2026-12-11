@@ -24,4 +24,29 @@
     <ProjectReference Include="..\ImageStash\ImageStash.csproj" />
   </ItemGroup>
 
+  <!-- Every published copy, the zip and the MSI included, carries ImageStash's license and the licenses of what ships with it. -->
+  <ItemGroup>
+    <None Include="..\..\LICENSE" Link="LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\THIRD-PARTY-NOTICES.txt" Link="THIRD-PARTY-NOTICES.txt" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- A package added or bumped cannot ship until THIRD-PARTY-NOTICES.txt's component list names it with its version, as
+       "  <id> <version>", and the notices below that list carry its license. -->
+  <Target Name="RequireThirdPartyNotices" AfterTargets="ComputeResolvedFilesToPublishList">
+    <PropertyGroup>
+      <ThirdPartyNoticesText>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)\..\..\THIRD-PARTY-NOTICES.txt'))</ThirdPartyNoticesText>
+      <!-- Only the component list counts: it ends at the first section rule, the first run of 40 '='. Lowercased, since a
+           pack restored into the NuGet cache sits in a lowercase folder. -->
+      <ThirdPartyComponentList>$(ThirdPartyNoticesText.Substring(0, $(ThirdPartyNoticesText.IndexOf('========================================'))).ToLowerInvariant())</ThirdPartyComponentList>
+    </PropertyGroup>
+    <ItemGroup>
+      <PublishedPackage Include="%(ResolvedFileToPublish.NuGetPackageId) %(ResolvedFileToPublish.NuGetPackageVersion)" Condition="'%(ResolvedFileToPublish.NuGetPackageId)' != ''" />
+      <!-- ImageStash.Windows.exe is built from the app host pack's launcher, which ResolvedFileToPublish does not name and whose
+           item carries no package metadata: its folder is <id>\<version>. -->
+      <PublishedPackage Include="$([System.IO.Path]::GetFileName($([System.IO.Path]::GetDirectoryName('%(ResolvedAppHostPack.PackageDirectory)')))) $([System.IO.Path]::GetFileName('%(ResolvedAppHostPack.PackageDirectory)'))" Condition="'%(ResolvedAppHostPack.PackageDirectory)' != ''" />
+      <UnnoticedPackage Include="@(PublishedPackage->Distinct())" Condition="!$(ThirdPartyComponentList.Contains($([MSBuild]::ValueOrDefault('  %(PublishedPackage.Identity) ', '').ToLowerInvariant())))" />
+    </ItemGroup>
+    <Error Condition="'@(UnnoticedPackage)' != ''" Text="THIRD-PARTY-NOTICES.txt does not name these published packages with their versions; add each, with its license, before publishing: @(UnnoticedPackage, ', ')" />
+  </Target>
+
 </Project>
