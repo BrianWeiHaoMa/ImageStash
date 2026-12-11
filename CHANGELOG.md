@@ -4,6 +4,8 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-10
+
 ### Added
 
 - The ImageStash folder, zip, and installer now carry `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt`, the licenses of ImageStash and of the libraries it ships with.
