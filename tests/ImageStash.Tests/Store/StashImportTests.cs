@@ -49,6 +49,7 @@ public sealed class StashImportTests
         FlyoutSize = new WindowSize(502, 702),
         PinnedSize = new WindowSize(902, 652),
         PinnedPosition = new WindowPosition(42, 52),
+        HardwareAcceleration = false,
     };
 
     private readonly List<Failure> failures = [];

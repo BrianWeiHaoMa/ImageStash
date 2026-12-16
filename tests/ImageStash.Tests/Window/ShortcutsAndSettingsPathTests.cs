@@ -159,7 +159,7 @@ public sealed class ShortcutsAndSettingsPathTests
             {
                 SettingsPage.OpenTitle, SettingsPage.TakeScreenshotTitle, SettingsPage.RecordClipTitle, SettingsPage.StashClipboardImageTitle, SettingsPage.SearchLooksInTitle, SettingsPage.AlsoCopyTitle,
                 SettingsPage.MaximumLengthTitle, SettingsPage.RecordPointerTitle, SettingsPage.StashFolderTitle, SettingsPage.ExportTitle, SettingsPage.ImportTitle,
-                SettingsPage.StartWithWindowsTitle, SettingsPage.ThemeTitle, SettingsPage.ThumbnailSizeTitle,
+                SettingsPage.StartWithWindowsTitle, SettingsPage.HardwareAccelerationTitle, SettingsPage.ThemeTitle, SettingsPage.ThumbnailSizeTitle,
             },
             page.Rows.Select(row => row.Title).ToList(), "every row of G32's list, once");
         Assert.AreEqual($"ImageStash {RunningBuild.Version}", SettingsPage.VersionLine, "the running version at its foot");

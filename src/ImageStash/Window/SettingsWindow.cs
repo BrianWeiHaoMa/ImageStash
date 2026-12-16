@@ -52,6 +52,8 @@ public sealed class SettingsWindow : Avalonia.Controls.Window
     private readonly StackPanel content;
     private readonly PausedShortcutsLine pausedShortcuts;
     private readonly ToggleSwitch startWithWindows;
+    private readonly ToggleSwitch hardwareAcceleration;
+    private readonly TextBlock hardwareAccelerationLine = Line();
     private readonly ComboBox theme;
     private readonly ComboBox thumbnailSize;
     private readonly ComboBox searchLooksIn;
@@ -93,6 +95,7 @@ public sealed class SettingsWindow : Avalonia.Controls.Window
         };
         AutomationProperties.SetName(folder, SettingsPage.StashFolderTitle);
         startWithWindows = Toggle(SettingsPage.StartWithWindowsTitle, on => _ = page.SetStartWithWindows(on));
+        hardwareAcceleration = Toggle(SettingsPage.HardwareAccelerationTitle, on => page.SetHardwareAcceleration(on));
         theme = Choices(SettingsPage.ThemeTitle, SettingsPage.Themes.Select(choice => ((object)choice.Theme, choice.Words)), value => page.SetTheme((Theme)value));
         thumbnailSize = Choices(SettingsPage.ThumbnailSizeTitle, SettingsPage.ThumbnailSizes.Select(choice => ((object)choice.Size, choice.Words)), value => page.SetThumbnailSize((ThumbnailSize)value));
         searchLooksIn = Choices(SettingsPage.SearchLooksInTitle, SettingsPage.SearchLooksInChoices.Select(choice => ((object)choice.Choice, choice.Words)),
@@ -265,6 +268,8 @@ public sealed class SettingsWindow : Avalonia.Controls.Window
             // the stash window's notices.
             content.IsEnabled = !page.WholeStashActAsked;
             startWithWindows.IsChecked = page.StartWithWindows;
+            hardwareAcceleration.IsChecked = page.HardwareAcceleration;
+            Show(hardwareAccelerationLine, page.HardwareAccelerationLine);
             Select(theme, page.Theme);
             Select(thumbnailSize, page.ThumbnailSize);
             Select(searchLooksIn, page.SearchLooksIn);
@@ -322,6 +327,7 @@ public sealed class SettingsWindow : Avalonia.Controls.Window
             SettingsPage.ExportTitle => NamedButton.Of(SettingsPage.ExportWords, () => _ = page.Export(this)),
             SettingsPage.ImportTitle => NamedButton.Of(SettingsPage.ImportWords, () => _ = page.Import(this)),
             SettingsPage.StartWithWindowsTitle => startWithWindows,
+            SettingsPage.HardwareAccelerationTitle => hardwareAcceleration,
             SettingsPage.ThemeTitle => (Control)theme,
             SettingsPage.ThumbnailSizeTitle => thumbnailSize,
             SettingsPage.SearchLooksInTitle => searchLooksIn,
@@ -341,6 +347,10 @@ public sealed class SettingsWindow : Avalonia.Controls.Window
         {
             words.Children.Add(importLine);
             words.Children.Add(offer);
+        }
+        else if (row.Title == SettingsPage.HardwareAccelerationTitle)
+        {
+            words.Children.Add(hardwareAccelerationLine);
         }
 
         control.VerticalAlignment = VerticalAlignment.Center;

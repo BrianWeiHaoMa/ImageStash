@@ -14,7 +14,8 @@ shortcut.") are its retries, each refused on the spot, the field still recording
 Shift+A nor Ctrl+V left registered; Esc then ends the recording, the row's refusal gone, settings.json's shortcuts
 unchanged, and the real Ctrl+PrtScn shows the screenshot's overlay again. With the holder gone the real Ctrl+Shift+F8
 is recorded: the field and settings.json hold it. Start with Windows switched off removes the Run value and writes false, on writes the Run
-value naming the copy's executable and true; Theme set to Dark and back to Use system setting, Thumbnail size to Huge
+value naming the copy's executable and true; Hardware acceleration switched off writes false and shows "Restart ImageStash for
+this change to take effect." under its row, on writes true and the note goes; Theme set to Dark and back to Use system setting, Thumbnail size to Huge
 and back to Medium, and Search looks in to Your whole stash and back to The chosen scope first, are written each time; Open
 folder opens a File Explorer window on the stash folder, which the phase closes. Another PowerShell takes Win+Alt+V
 while the Stash clipboard image field records, so registering it again at the recording's end is refused and its row
@@ -48,7 +49,7 @@ $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 # The rows' controls in the page's order, each named by its row's title, the stash location's with its Open folder, the
 # export's and the import's by their buttons' words: the shortcuts first, the stash's replacement last.
 $rows = "Open ImageStash | Take a screenshot | Record a clip | Stash clipboard image | Search looks in | Also copy it to the clipboard | Maximum length | Record the mouse pointer | " +
-    "Theme | Thumbnail size | Start with Windows | Where your stash is stored | Open folder | Export stash$([char]0x2026) | Import stash$([char]0x2026)"
+    "Theme | Thumbnail size | Start with Windows | Hardware acceleration | Where your stash is stored | Open folder | Export stash$([char]0x2026) | Import stash$([char]0x2026)"
 # The heading after the shortcuts, which bounds a shortcut row's warning.
 $afterShortcuts = 'Search'
 $held = 'Ctrl+Shift+F8 is already used by another app. Press a different combination.'
@@ -338,6 +339,16 @@ try {
     $toggle.Toggle()
     Check (WaitFor { (RunValue) -eq [StashWindows]::RunData($Exe) } 1000) "switched on, the Run value ImageStash names the copy's executable and the sign-in argument again within a second, as the start writes it (F1, G32, G3): $(RunValue)"
     Check (WaitFor { (Settings).startWithWindows -eq $true } 1500) 'and settings.json holds startWithWindows true'
+
+    # G32: Hardware acceleration written at once, with a restart note while differing from this run's mode.
+    $hw = (One (Elements (PageElement) 'Hardware acceleration' $button) 'the Hardware acceleration switch').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    Need ($hw.Current.ToggleState -eq 'On') 'Hardware acceleration is on by default (G32)'
+    $hw.Toggle()
+    Check (WaitFor { (Settings).hardwareAcceleration -eq $false } 1500) 'Hardware acceleration switched off writes hardwareAcceleration false (G32)'
+    Check (WaitFor { (WordsFrom 'Restart ImageStash for this change to take effect.').Count -eq 1 } 1000) 'switching Hardware acceleration off shows the restart note under the row (G32)'
+    $hw.Toggle()
+    Check (WaitFor { (Settings).hardwareAcceleration -eq $true } 1500) 'switched back on, settings.json holds hardwareAcceleration true (G32)'
+    Check (WaitFor { (WordsFrom 'Restart ImageStash for this change to take effect.').Count -eq 0 } 1000) 'switching it back on clears the restart note (G32)'
 
     # F10, G32: Theme written at once; its look is the person's.
     $theme = Pick 'Theme' 'Dark'

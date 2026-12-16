@@ -4,6 +4,10 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 
 ## [Unreleased]
 
+### Added
+
+- Settings now has a **Hardware acceleration** switch under Appearance and startup (on by default, kept local to this PC). Turning it off switches ImageStash to CPU software rendering the next time it starts—useful if a GPU driver or Windows compositor issue causes blank or transparent windows—and shows a restart note under the row while the saved choice differs from the running mode.
+
 ## [0.4.1] - 2026-12-10
 
 ### Added

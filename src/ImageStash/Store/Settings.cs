@@ -63,6 +63,13 @@ public sealed record Settings
     /// </summary>
     public bool Pinned { get; init; }
 
+    /// <summary>
+    /// Whether Avalonia renders windows with GPU hardware acceleration (G32): on by default, and local to this PC, so
+    /// never carried in an export (G36). A file from an earlier build lacks it and defaults to true (G31). Takes effect
+    /// the next time ImageStash starts.
+    /// </summary>
+    public bool HardwareAcceleration { get; init; } = true;
+
     // Also the export archive's settings.json, which carries the travelling values under these names (G36).
     internal static readonly JsonSerializerOptions Json = new()
     {

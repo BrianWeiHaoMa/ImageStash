@@ -21,7 +21,7 @@ public static class ShownSettings
     [
         SettingsPage.OpenTitle, SettingsPage.TakeScreenshotTitle, SettingsPage.RecordClipTitle, SettingsPage.StashClipboardImageTitle,
         SettingsPage.SearchLooksInTitle, SettingsPage.AlsoCopyTitle, SettingsPage.MaximumLengthTitle, SettingsPage.RecordPointerTitle, SettingsPage.ThemeTitle, SettingsPage.ThumbnailSizeTitle,
-        SettingsPage.StartWithWindowsTitle, SettingsPage.StashFolderTitle, "Open folder", SettingsPage.MoveWords, SettingsPage.ExportWords, SettingsPage.ImportWords,
+        SettingsPage.StartWithWindowsTitle, SettingsPage.HardwareAccelerationTitle, SettingsPage.StashFolderTitle, "Open folder", SettingsPage.MoveWords, SettingsPage.ExportWords, SettingsPage.ImportWords,
     ];
 
     /// <summary>The names among <see cref="Titles"/> that the page's controls carry, in the order the page shows them.</summary>

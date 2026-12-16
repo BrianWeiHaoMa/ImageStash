@@ -1,6 +1,8 @@
 using Avalonia;
 using Avalonia.Controls;
+using ImageStash.Files;
 using ImageStash.Seams;
+using ImageStash.Store;
 using ImageStash.Windows.Seams;
 
 namespace ImageStash.Windows;
@@ -29,9 +31,12 @@ public static class Program
             using var tray = new WindowsTray();
             using var shortcuts = new WindowsShortcuts();
             using var target = new WindowsTarget();
-            var seams = new PlatformSeams(tray, new WindowsRecycleBin(), new WindowsStartWithWindows(WindowsStartWithWindows.ProductValueName), new WindowsLocations(), instance,
+            var locations = new WindowsLocations();
+            var seams = new PlatformSeams(tray, new WindowsRecycleBin(), new WindowsStartWithWindows(WindowsStartWithWindows.ProductValueName), locations, instance,
                 new WindowsQuietWindows(tray), new WindowsClipboardAndDrops(), new WindowsDialogsAndExplorer(), shortcuts, target, new WindowsScreen(), new WindowsFonts(), new WindowsBorderDrag(), new WindowsWindowOrder());
-            return StartAvalonia(seams, args);
+            // Read settings once before starting Avalonia so Win32PlatformOptions matches the settings this run uses (G32).
+            var settings = Settings.Load(locations.SettingsFolder, HeldFileRetry.Duration);
+            return StartAvalonia(seams, args, settings);
         }
         finally
         {
@@ -57,9 +62,19 @@ public static class Program
         return null;
     }
 
+    /// <summary>
+    /// The Windows rendering options for <paramref name="hardwareAcceleration"/>: Avalonia's defaults (GPU first,
+    /// software fallback) while on, and CPU software rendering alone while off (G32).
+    /// </summary>
+    public static Win32PlatformOptions Win32OptionsFor(bool hardwareAcceleration) =>
+        hardwareAcceleration
+            ? new Win32PlatformOptions()
+            : new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.Software] };
+
     /// <summary>With no window ImageStash keeps running until Quit (F4).</summary>
-    private static int StartAvalonia(PlatformSeams seams, string[] args) =>
-        AppBuilder.Configure(() => new App(seams, args))
+    private static int StartAvalonia(PlatformSeams seams, string[] args, SettingsLoad settings) =>
+        AppBuilder.Configure(() => new App(seams, args, settings))
             .UsePlatformDetect()
+            .With(Win32OptionsFor(settings.Settings.HardwareAcceleration))
             .StartWithClassicDesktopLifetime(args, ShutdownMode.OnExplicitShutdown);
 }

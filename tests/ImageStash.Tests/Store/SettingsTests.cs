@@ -44,6 +44,7 @@ public sealed class SettingsTests
         Assert.AreEqual(620, root.GetProperty("pinnedSize").GetProperty("height").GetDouble());
         Assert.AreEqual(JsonValueKind.Null, root.GetProperty("pinnedPosition").ValueKind);
         Assert.IsFalse(root.GetProperty("pinned").GetBoolean());
+        Assert.IsTrue(root.GetProperty("hardwareAcceleration").GetBoolean());
         Assert.IsTrue(load.FirstRun);
     }
 
@@ -111,6 +112,24 @@ public sealed class SettingsTests
 
         StringAssert.Contains(File.ReadAllText(scratch.File(Settings.FileName)), "\"searchLooksIn\": \"wholeStash\"");
         Assert.AreEqual(SearchLooksIn.WholeStash, Settings.Load(scratch.Path, ShortRetry).Settings.SearchLooksIn);
+    }
+
+    [TestMethod]
+    public void AnEarlierFileWithoutHardwareAccelerationDefaultsToOnAndOffRoundTripsByName()
+    {
+        using var scratch = new ScratchFolder();
+        File.WriteAllText(scratch.File(Settings.FileName), """{"version":1,"theme":"dark","stashFolder":"D:\\Stash"}""");
+
+        var load = Settings.Load(scratch.Path, ShortRetry);
+
+        Assert.IsNull(load.Failure, $"an earlier build's file is not refused (G31): {load.Failure}");
+        Assert.IsTrue(load.Settings.HardwareAcceleration, "missing hardwareAcceleration defaults to on (G31, G32)");
+        Assert.AreEqual((Theme.Dark, @"D:\Stash"), (load.Settings.Theme, load.Settings.StashFolder), "its other values kept");
+
+        Settings.Write(scratch.Path, load.Settings with { HardwareAcceleration = false }, ShortRetry);
+
+        StringAssert.Contains(File.ReadAllText(scratch.File(Settings.FileName)), "\"hardwareAcceleration\": false");
+        Assert.IsFalse(Settings.Load(scratch.Path, ShortRetry).Settings.HardwareAcceleration);
     }
 
     [TestMethod]
@@ -302,6 +321,7 @@ public sealed class SettingsTests
             PinnedSize = new WindowSize(900, 650),
             PinnedPosition = new WindowPosition(4, 5),
             Pinned = true,
+            HardwareAcceleration = false,
             MoveCopyInProgress = @"E:\New",
         };
         var travelling = new TravellingSettings(new Shortcuts { Record = "Ctrl+Alt+R" }, false, 60, false, false, Theme.Light);

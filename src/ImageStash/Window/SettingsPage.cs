@@ -37,6 +37,7 @@ public sealed class SettingsPage
     public const string ExportTitle = "Export your stash";
     public const string ImportTitle = "Import a stash";
     public const string StartWithWindowsTitle = "Start with Windows";
+    public const string HardwareAccelerationTitle = "Hardware acceleration";
     public const string ThemeTitle = "Theme";
     public const string ThumbnailSizeTitle = "Thumbnail size";
     public const string SearchLooksInTitle = "Search looks in";
@@ -61,6 +62,9 @@ public sealed class SettingsPage
 
     /// <summary>What the page says beside the start's read failure: the keeper writes nothing then, so nothing here is kept.</summary>
     public const string NotKept = "Changes made here last until ImageStash quits; the settings file is left as it is.";
+
+    /// <summary>The quiet line under Hardware acceleration while the chosen value differs from the mode this run started with (G32).</summary>
+    public const string HardwareAccelerationRestartWords = "Restart ImageStash for this change to take effect.";
 
     /// <summary>The short list of recording lengths offered, in seconds (L2), 30 among them as G32's default.</summary>
     public static readonly IReadOnlyList<int> Lengths = [10, 15, 30, 60];
@@ -91,6 +95,7 @@ public sealed class SettingsPage
         new("Appearance and startup", ThemeTitle, null),
         new("Appearance and startup", ThumbnailSizeTitle, "Ctrl and the mouse wheel, or Ctrl with + or -, change it over the pictures too"),
         new("Appearance and startup", StartWithWindowsTitle, "Start ImageStash when you sign in, so its shortcuts always work"),
+        new("Appearance and startup", HardwareAccelerationTitle, "Use your GPU to draw ImageStash's windows. Turn off to use the CPU if windows appear blank or transparent."),
         new("Your stash", StashFolderTitle, "A plain folder you can open. If it sits in a folder synced between PCs, use it from one PC at a time."),
         new("Move to another PC", ExportTitle, "One file with every item and the settings that travel, to take your stash to another PC"),
         new("Move to another PC", ImportTitle, "Replaces your stash and those settings with an export's. " + Window.ImportOffer.ReplacedFilesWords),
@@ -218,6 +223,13 @@ public sealed class SettingsPage
 
     public bool StartWithWindows => keeper.Current.StartWithWindows;
 
+    public bool HardwareAcceleration => keeper.Current.HardwareAcceleration;
+
+    /// <summary>The quiet line under Hardware acceleration while the saved choice differs from the mode this run started with; else null (G32).</summary>
+    public string? HardwareAccelerationLine =>
+        // While the start could not read settings.json nothing is saved across a restart, so promising one would mislead (G35).
+        load.AsSaved && HardwareAcceleration != load.Settings.HardwareAcceleration ? HardwareAccelerationRestartWords : null;
+
     public Theme Theme => keeper.Current.Theme;
 
     public ThumbnailSize ThumbnailSize => thumbnails.Current;
@@ -272,6 +284,13 @@ public sealed class SettingsPage
     public void SetRecordPointer(bool on)
     {
         Change(s => s with { RecordPointer = on });
+        Changed?.Invoke();
+    }
+
+    /// <summary>Whether ImageStash uses GPU hardware acceleration from its next start (G32).</summary>
+    public void SetHardwareAcceleration(bool on)
+    {
+        Change(s => s with { HardwareAcceleration = on });
         Changed?.Invoke();
     }
 

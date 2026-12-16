@@ -51,6 +51,7 @@ public sealed class SettingsPageTests
                 ("Appearance and startup", "Theme"),
                 ("Appearance and startup", "Thumbnail size"),
                 ("Appearance and startup", "Start with Windows"),
+                ("Appearance and startup", "Hardware acceleration"),
                 ("Your stash", "Where your stash is stored"),
                 ("Move to another PC", "Export your stash"),
                 ("Move to another PC", "Import a stash"),
@@ -62,8 +63,9 @@ public sealed class SettingsPageTests
         Assert.AreEqual("Start ImageStash when you sign in, so its shortcuts always work", page.Rows.Single(row => row.Title == SettingsPage.StartWithWindowsTitle).Description);
         CollectionAssert.AreEqual(new[] { "Ctrl+Alt+Space", "Ctrl+PrtScn", "Ctrl+Shift+PrtScn", "Win+Alt+V" }, page.ShortcutFields.Select(field => field.Text).ToList(), "F5's defaults, each in its field");
         Assert.IsFalse(page.ShortcutFields.Any(field => field.IsRecording), "none recording");
-        Assert.AreEqual((true, 30, true, DefaultStash, true, Theme.System), (page.AlsoCopyCapture, page.RecordingMaxSeconds, page.RecordPointer, page.StashFolder, page.StartWithWindows, page.Theme),
-            "G32's defaults: on, 30 seconds, on, the default folder (F6), on, the system's theme");
+        Assert.AreEqual((true, 30, true, DefaultStash, true, true, Theme.System), (page.AlsoCopyCapture, page.RecordingMaxSeconds, page.RecordPointer, page.StashFolder, page.StartWithWindows, page.HardwareAcceleration, page.Theme),
+            "G32's defaults: on, 30 seconds, on, the default folder (F6), on, on, the system's theme");
+        Assert.IsNull(page.HardwareAccelerationLine, "no restart note while matching startup mode");
         CollectionAssert.Contains(page.RecordingLengths.ToList(), 30, "30 seconds is on the list (G32)");
         CollectionAssert.AreEqual(new[] { Theme.System, Theme.Light, Theme.Dark }, SettingsPage.Themes.Select(choice => choice.Theme).ToList(), "system, light, dark (G32)");
         Assert.AreEqual(ThumbnailSize.Medium, page.ThumbnailSize, "the grid's default size");
@@ -102,9 +104,10 @@ public sealed class SettingsPageTests
         page.SetRecordPointer(false);
         page.SetTheme(Theme.Light);
         await page.SetStartWithWindows(false);
+        page.SetHardwareAcceleration(false);
         page.SetThumbnailSize(ThumbnailSize.Huge);
 
-        var expected = new Settings { AlsoCopyCapture = false, RecordingMaxSeconds = 15, RecordPointer = false, Theme = Theme.Light, StartWithWindows = false, ThumbnailSize = ThumbnailSize.Huge };
+        var expected = new Settings { AlsoCopyCapture = false, RecordingMaxSeconds = 15, RecordPointer = false, Theme = Theme.Light, StartWithWindows = false, HardwareAcceleration = false, ThumbnailSize = ThumbnailSize.Huge };
         var waited = Stopwatch.StartNew();
         while (Saved(scratch) != expected)
         {

@@ -24,6 +24,7 @@ public sealed class App : Application
 {
     private readonly PlatformSeams seams;
     private readonly IReadOnlyList<string> args;
+    private readonly SettingsLoad initialSettings;
     private readonly StoreLifetime storeLifetime = new();
     private readonly ShowRequestGate showRequests = new();
     private StashWindow? window;
@@ -40,10 +41,12 @@ public sealed class App : Application
     private QuitGuard? quitGuard;
 
     /// <param name="args">The start's command-line arguments, which tell the start at sign-in from a launch by hand (G3).</param>
-    public App(PlatformSeams seams, IReadOnlyList<string> args)
+    /// <param name="initialSettings">The start's one read of the settings file, made before Avalonia started, so its rendering options and the mode Settings compares with are the same (G32).</param>
+    public App(PlatformSeams seams, IReadOnlyList<string> args, SettingsLoad initialSettings)
     {
         this.seams = seams;
         this.args = args;
+        this.initialSettings = initialSettings;
     }
 
     public override void Initialize()
@@ -251,7 +254,7 @@ public sealed class App : Application
 
     private SettingsLoad ReadSettings(TrayMenu trayMenu)
     {
-        var load = Settings.Load(seams.Locations.SettingsFolder, HeldFileRetry.Duration);
+        var load = initialSettings;
         if (load.Failure is not null)
         {
             trayMenu.Name(load.Failure);

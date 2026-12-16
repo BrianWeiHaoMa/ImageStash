@@ -44,6 +44,7 @@ public sealed class StashExportTests
             FlyoutSize = new WindowSize(500, 700),
             PinnedSize = new WindowSize(900, 650),
             PinnedPosition = new WindowPosition(40, 50),
+            HardwareAcceleration = false,
         };
         Assert.IsTrue((await keeper.ChangeNow(_ => chosen)).Succeeded);
         var stoppedRender = Path.GetRelativePath(
