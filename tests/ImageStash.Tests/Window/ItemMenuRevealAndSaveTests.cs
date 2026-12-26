@@ -250,6 +250,216 @@ public sealed class ItemMenuRevealAndSaveTests
         Assert.IsFalse(File.Exists(Path.Combine(root, "copy.jpg")));
     }
 
+    [TestMethod]
+    public async Task SaveACopyConfirmedOverAnotherItemsWatchedOpenWithCopyLeavesThatItemEditedLiveAndAcrossRestart()
+    {
+        using var listed = await ListedStash.Open();
+        var itemA = await listed.Stash.ImportFixture("alpha", "still.png");
+        var editedA = (await listed.Stash.SaveEdit(itemA, EditedItems.BlackBoxAndBox)).Value!;
+        var itemB = await listed.Stash.ImportFixture("beta", "photo.jpg");
+        await listed.Listing.Refresh();
+        var originalAHash = OpenedWith.OriginalHash(listed.Stash, editedA.Id);
+        var bytesB = File.ReadAllBytes(itemB.FilePath);
+
+        listed.Dialogs.OpenWithAnswer = () => Task.FromResult(Outcome.Done);
+        Assert.IsTrue((await listed.OpenWith.Begin(null!, editedA, _ => { })).Succeeded);
+        var watchedA = listed.Dialogs.OpenedWith.Single();
+        await Handing.Eventually(() => !listed.OpenWith.Running);
+
+        // Confirm Save a copy… of B over A's watched Open with… copy.
+        listed.Dialogs.SaveChoiceAnswer = () => Task.FromResult<SavedFileChoice?>(new SavedFileChoice(watchedA, OverwriteConfirmed: true));
+        var savedCopy = await listed.ItemMenu.SaveACopy(null!, itemB, _ => { });
+        Assert.IsTrue(savedCopy.Succeeded, savedCopy.Failure?.Sentence);
+        CollectionAssert.AreEqual(bytesB, File.ReadAllBytes(watchedA), "Save a copy… wrote B's bytes to chosen path (G9)");
+
+        // Wait for watcher + summon: A must stay edited with its original and layers untouched (G27).
+        await listed.Summon();
+        await Handing.Eventually(() => !listed.OpenWith.Running && listed.Listing.Settled);
+        var afterLive = (await listed.Stash.Store!.ForEdit(editedA.Id)).Value!;
+        Assert.IsTrue(afterLive.Item.Edited, "A stays edited live after Save a copy… over its watched copy (G27)");
+        Assert.AreEqual(EditedItems.BlackBoxAndBox, afterLive.Layers);
+        Assert.AreEqual(originalAHash, OpenedWith.OriginalHash(listed.Stash, editedA.Id));
+        Assert.IsEmpty(listed.Notifications.Shown, "no adoption notification raised for ImageStash's own Save a copy…");
+
+        // Restart: A must still stay edited and unadopted across restart (G27, G28).
+        using var restarted = await listed.Restart();
+        await Handing.Eventually(() => !restarted.OpenWith.Running && restarted.Listing.Settled);
+        var afterRestart = (await restarted.Stash.Store!.ForEdit(editedA.Id)).Value!;
+        Assert.IsTrue(afterRestart.Item.Edited, "A stays edited across restart");
+        Assert.AreEqual(EditedItems.BlackBoxAndBox, afterRestart.Layers);
+        Assert.AreEqual(originalAHash, OpenedWith.OriginalHash(restarted.Stash, editedA.Id));
+        Assert.IsEmpty(restarted.Notifications.Shown);
+
+        // A subsequent genuine outside rewrite of A's watched copy must still adopt into A (G27).
+        var outsideRewrite = MediaFixtures.DistinctPng(61, 10, 8);
+        await OpenedWith.RewriteWhenFree(watchedA, outsideRewrite);
+        await OpenedWith.Eventually(restarted, () => restarted.Notifications.Shown.Any(n => n.Text.StartsWith("Replaced ")));
+        Assert.AreEqual(EditedItems.Hash(outsideRewrite), OpenedWith.OriginalHash(restarted.Stash, editedA.Id));
+        Assert.IsFalse((await restarted.Stash.Store!.ForEdit(editedA.Id)).Value!.Item.Edited);
+    }
+
+    [TestMethod]
+    public async Task FailedSaveACopyOverWatchedOpenWithCopySuppressesNothingForSubsequentOutsideRewrite()
+    {
+        using var listed = await ListedStash.Open();
+        var itemA = await listed.Stash.ImportFixture("alpha", "still.png");
+        var editedA = (await listed.Stash.SaveEdit(itemA, EditedItems.BlackBoxAndBox)).Value!;
+        var itemB = await listed.Stash.ImportFixture("beta", "photo.jpg");
+        await listed.Listing.Refresh();
+        var bytesB = File.ReadAllBytes(itemB.FilePath);
+
+        listed.Dialogs.OpenWithAnswer = () => Task.FromResult(Outcome.Done);
+        Assert.IsTrue((await listed.OpenWith.Begin(null!, editedA, _ => { })).Succeeded);
+        var watchedA = listed.Dialogs.OpenedWith.Single();
+        await Handing.Eventually(() => !listed.OpenWith.Running);
+
+        // Unconfirmed overwrite fails without touching watchedA; also test a held-file failure with OverwriteConfirmed = true.
+        listed.Dialogs.SaveChoiceAnswer = () => Task.FromResult<SavedFileChoice?>(new SavedFileChoice(watchedA, OverwriteConfirmed: false));
+        Assert.IsFalse((await listed.ItemMenu.SaveACopy(null!, itemB, _ => { })).Succeeded);
+
+        using (new FileStream(watchedA, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            listed.Dialogs.SaveChoiceAnswer = () => Task.FromResult<SavedFileChoice?>(new SavedFileChoice(watchedA, OverwriteConfirmed: true));
+            Assert.IsFalse((await listed.ItemMenu.SaveACopy(null!, itemB, _ => { })).Succeeded);
+        }
+
+        // Now an outside program writes the exact bytes of B to watchedA: must still be adopted into A!
+        await OpenedWith.RewriteWhenFree(watchedA, bytesB);
+        await OpenedWith.Eventually(listed, () => listed.Notifications.Shown.Any(n => n.Text.StartsWith("Replaced ")));
+        Assert.AreEqual(EditedItems.Hash(bytesB), OpenedWith.OriginalHash(listed.Stash, editedA.Id), "failed Save a copy… must never suppress a subsequent outside rewrite");
+    }
+
+    [TestMethod]
+    public async Task SelfWriteCrashAfterMoveReconcilesAsUnchangedWhileCrashBeforeMoveAdoptsMatchingOutsideRewrite()
+    {
+        using var listed = await ListedStash.Open();
+        var itemA = await listed.Stash.ImportFixture("alpha", "still.png");
+        var editedA = (await listed.Stash.SaveEdit(itemA, EditedItems.BlackBoxAndBox)).Value!;
+        var itemB = await listed.Stash.ImportFixture("beta", "photo.jpg");
+        await listed.Listing.Refresh();
+        var originalAHash = OpenedWith.OriginalHash(listed.Stash, editedA.Id);
+        var bytesB = File.ReadAllBytes(itemB.FilePath);
+        var shaB = EditedItems.Hash(bytesB);
+
+        listed.Dialogs.OpenWithAnswer = () => Task.FromResult(Outcome.Done);
+        Assert.IsTrue((await listed.OpenWith.Begin(null!, editedA, _ => { })).Succeeded);
+        var watchedA = listed.Dialogs.OpenedWith.Single();
+        await Handing.Eventually(() => !listed.OpenWith.Running);
+
+        // Case 1: Crash AFTER File.Move replaced watchedA with B, BEFORE Phase 2 updated SQLite (TempFile absent on disk).
+        var beforeCrash = OpenedWith.Record(listed.Stash, editedA.Id)!;
+        var afterMoveRecord = beforeCrash with { SelfWrite = new OpenWithSelfWriteRecord(shaB, ".imagestash-save-after.tmp") };
+        listed.Stash.SqlWhileOpen("UPDATE items SET open_with_session = $s WHERE id = $id", ("$s", afterMoveRecord.Encode()), ("$id", editedA.Id));
+        File.WriteAllBytes(watchedA, bytesB);
+
+        using var afterMoveRestart = await listed.Restart();
+        await Handing.Eventually(() => !afterMoveRestart.OpenWith.Running && afterMoveRestart.Listing.Settled);
+        var afterMoveEdit = (await afterMoveRestart.Stash.Store!.ForEdit(editedA.Id)).Value!;
+        Assert.IsTrue(afterMoveEdit.Item.Edited, "crash after File.Move keeps A edited (G27, G28)");
+        Assert.AreEqual(EditedItems.BlackBoxAndBox, afterMoveEdit.Layers);
+        Assert.AreEqual(originalAHash, OpenedWith.OriginalHash(afterMoveRestart.Stash, editedA.Id));
+        Assert.IsNull(OpenedWith.Record(afterMoveRestart.Stash, editedA.Id)!.SelfWrite);
+        Assert.IsEmpty(afterMoveRestart.Notifications.Shown);
+
+        // Stop live background watching while exercising store-level classification/adoption states deterministically
+        // (Dispose prevents Listing.Refresh() in Case 4 from re-arming the watcher before Case 6 restarts cleanly).
+        afterMoveRestart.OpenWith.Dispose();
+
+        // Case 2: Live Classify (without restart) with pre-Move SelfWrite + TempFile STILL on disk while an outside
+        // rewrite writes matching bytes: must treat as outside rewrite, clear SelfWrite, delete TempFile, and adopt!
+        var liveOutside = MediaFixtures.DistinctPng(72, 11, 8);
+        var shaLiveOutside = EditedItems.Hash(liveOutside);
+        var liveTempFile = ".imagestash-save-live.tmp";
+        var liveTempPath = Path.Combine(Path.GetDirectoryName(watchedA)!, liveTempFile);
+        File.WriteAllBytes(liveTempPath, liveOutside);
+        var livePreMove = OpenedWith.Record(afterMoveRestart.Stash, editedA.Id)! with
+        {
+            SelfWrite = new OpenWithSelfWriteRecord(shaLiveOutside, liveTempFile),
+        };
+        afterMoveRestart.Stash.SqlWhileOpen("UPDATE items SET open_with_session = $s WHERE id = $id", ("$s", livePreMove.Encode()), ("$id", editedA.Id));
+        File.WriteAllBytes(watchedA, liveOutside);
+
+        var liveClassified = await afterMoveRestart.Stash.Store!.ClassifyOpenWith(editedA.Id);
+        Assert.IsTrue(liveClassified.Succeeded, liveClassified.Failure?.Sentence);
+        Assert.AreEqual(OpenWithCopy.AwaitingAdoption, liveClassified.Value, "live pre-Move SelfWrite with TempFile on disk must not suppress matching outside rewrite");
+        Assert.IsFalse(File.Exists(liveTempPath), "live classification cleans abandoned pre-Move staging file");
+        Assert.IsNull(OpenedWith.Record(afterMoveRestart.Stash, editedA.Id)!.SelfWrite);
+
+        // Case 3: AdoptRewrite while Awaiting == true AND post-Move SelfWrite is still pending (Phase 2 DB update
+        // refused): AdoptRewrite must reconcile SelfWrite as Unchanged instead of adopting B into A!
+        var awaitingWithSelfWrite = OpenedWith.Record(afterMoveRestart.Stash, editedA.Id)! with
+        {
+            Awaiting = true,
+            SelfWrite = new OpenWithSelfWriteRecord(shaB, ".imagestash-save-awaiting.tmp"),
+        };
+        afterMoveRestart.Stash.SqlWhileOpen("UPDATE items SET open_with_session = $s WHERE id = $id", ("$s", awaitingWithSelfWrite.Encode()), ("$id", editedA.Id));
+        File.WriteAllBytes(watchedA, bytesB);
+        var adoptSelfWrite = await afterMoveRestart.Stash.Store.AdoptRewrite(editedA.Id);
+        Assert.IsFalse(adoptSelfWrite.Succeeded, "AdoptRewrite must refuse adopting ImageStash's own post-Move self-write");
+        Assert.AreEqual(ItemAdoption.NoRewrite, adoptSelfWrite.Failure!.Reason);
+        Assert.IsTrue((await afterMoveRestart.Stash.Store.ForEdit(editedA.Id)).Value!.Item.Edited, "A stays edited");
+        Assert.IsNull(OpenedWith.Record(afterMoveRestart.Stash, editedA.Id)!.SelfWrite);
+        Assert.IsFalse(OpenedWith.Record(afterMoveRestart.Stash, editedA.Id)!.Awaiting);
+
+        // Case 4: Save a copy… over A's watched copy while A's Delete is undoable, then Undo Delete: A stays edited!
+        var deletedA = (await afterMoveRestart.Stash.Store.Delete([editedA.Id])).Single();
+        Assert.IsTrue(deletedA.Succeeded);
+        var bytesB2 = MediaFixtures.DistinctPng(74, 9, 9);
+        var itemC = await afterMoveRestart.Stash.ImportPicture("gamma", "gamma.png", bytesB2);
+        await afterMoveRestart.Listing.Refresh();
+        afterMoveRestart.Dialogs.SaveChoiceAnswer = () => Task.FromResult<SavedFileChoice?>(new SavedFileChoice(watchedA, OverwriteConfirmed: true));
+        Assert.IsTrue((await afterMoveRestart.ItemMenu.SaveACopy(null!, itemC, _ => { })).Succeeded);
+        Assert.IsTrue((await afterMoveRestart.Stash.Store.UndoDelete([deletedA.Value!])).Single().Succeeded);
+        Assert.AreEqual(OpenWithCopy.Unchanged, (await afterMoveRestart.Stash.Store.ClassifyOpenWith(editedA.Id)).Value, "Save a copy… while Delete was undoable must coordinate with A's session");
+
+        // Case 5: Post-Move crash where external editor rewrote watchedA BACK to its pre-save bytes before restart!
+        var preSaveRecord = OpenedWith.Record(afterMoveRestart.Stash, editedA.Id)!;
+        var postMoveBackToOld = preSaveRecord with { SelfWrite = new OpenWithSelfWriteRecord(shaB, ".imagestash-save-back.tmp") };
+        afterMoveRestart.Stash.SqlWhileOpen("UPDATE items SET open_with_session = $s WHERE id = $id", ("$s", postMoveBackToOld.Encode()), ("$id", editedA.Id));
+        // watchedA still holds bytesB2 (which equals preSaveRecord.Sha256, differing from SelfWrite.Sha256 == shaB).
+        Assert.AreEqual(OpenWithCopy.AwaitingAdoption, (await afterMoveRestart.Stash.Store.ClassifyOpenWith(editedA.Id)).Value, "external rewrite back to pre-save bytes after landed self-write must adopt (G27)");
+        // Reset awaiting back to unchanged before testing restart Case 6.
+        var cleanRecord = OpenedWith.Record(afterMoveRestart.Stash, editedA.Id)! with { Awaiting = false };
+        afterMoveRestart.Stash.SqlWhileOpen("UPDATE items SET open_with_session = $s WHERE id = $id", ("$s", cleanRecord.Encode()), ("$id", editedA.Id));
+
+        // Case 5b: Second Save a copy… overwriting an unreconciled post-Move SelfWrite (from an earlier refused Phase 2
+        // update) must fold the earlier landed hash before staging the new intent so a failed second move keeps A edited!
+        var earlierLanded = OpenedWith.Record(afterMoveRestart.Stash, editedA.Id)! with
+        {
+            Sha256 = shaB,
+            SelfWrite = new OpenWithSelfWriteRecord(EditedItems.Hash(bytesB2), ".imagestash-save-landed-prior.tmp"),
+        };
+        afterMoveRestart.Stash.SqlWhileOpen("UPDATE items SET open_with_session = $s WHERE id = $id", ("$s", earlierLanded.Encode()), ("$id", editedA.Id));
+        File.WriteAllBytes(watchedA, bytesB2);
+        using (new FileStream(watchedA, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            afterMoveRestart.Dialogs.SaveChoiceAnswer = () => Task.FromResult<SavedFileChoice?>(new SavedFileChoice(watchedA, OverwriteConfirmed: true));
+            Assert.IsFalse((await afterMoveRestart.ItemMenu.SaveACopy(null!, itemB, _ => { })).Succeeded);
+        }
+
+        Assert.AreEqual(OpenWithCopy.Unchanged, (await afterMoveRestart.Stash.Store.ClassifyOpenWith(editedA.Id)).Value, "failed second Save a copy… preserves earlier landed SelfWrite hash as Unchanged");
+
+        // Case 6: Crash BEFORE File.Move (TempFile STILL exists on disk) across restart while an outside program writes matching bytes!
+        var outsideBytes = MediaFixtures.DistinctPng(73, 12, 9);
+        var shaOutside = EditedItems.Hash(outsideBytes);
+        var tempFile = ".imagestash-save-before.tmp";
+        var tempPath = Path.Combine(Path.GetDirectoryName(watchedA)!, tempFile);
+        File.WriteAllBytes(tempPath, outsideBytes);
+        var beforeMoveRecord = OpenedWith.Record(afterMoveRestart.Stash, editedA.Id)! with
+        {
+            SelfWrite = new OpenWithSelfWriteRecord(shaOutside, tempFile),
+        };
+        afterMoveRestart.Stash.SqlWhileOpen("UPDATE items SET open_with_session = $s WHERE id = $id", ("$s", beforeMoveRecord.Encode()), ("$id", editedA.Id));
+        File.WriteAllBytes(watchedA, outsideBytes);
+
+        using var beforeMoveRestart = await afterMoveRestart.Restart();
+        await Handing.Eventually(() => !beforeMoveRestart.OpenWith.Running && beforeMoveRestart.Listing.Settled);
+        Assert.IsFalse(File.Exists(tempPath), "abandoned staging temp file is cleaned at restart");
+        Assert.IsNull(OpenedWith.Record(beforeMoveRestart.Stash, editedA.Id)!.SelfWrite);
+        Assert.AreEqual(EditedItems.Hash(outsideBytes), OpenedWith.OriginalHash(beforeMoveRestart.Stash, editedA.Id), "outside rewrite matching pre-Move SelfWrite must still adopt (G27)");
+        Assert.IsFalse((await beforeMoveRestart.Stash.Store!.ForEdit(editedA.Id)).Value!.Item.Edited);
+    }
+
     /// <summary>Holds an exclusive SQLite lock on <paramref name="storeFile"/> so a store read stays in flight deterministically.</summary>
     private static SqliteConnection LockStore(string storeFile)
     {

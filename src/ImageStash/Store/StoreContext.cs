@@ -100,6 +100,12 @@ internal sealed record StoreContext(
     public RunningAdoptions RunningAdoptions { get; } = new();
 
     /// <summary>
+    /// Monotonic counter incremented on <see cref="StoreThread"/> whenever an item's <c>open_with_session</c> changes or
+    /// a coordinated self-write touches a watched copy, preventing ABA races in classification and adoption.
+    /// </summary>
+    public long OpenWithRevision { get; set; }
+
+    /// <summary>
     /// The adoptions of rewritten Open with… copies this start made, until the first <see cref="OpenWithCopies.Sessions"/>
     /// after the open takes them: in memory, as what this start did (G27).
     /// </summary>

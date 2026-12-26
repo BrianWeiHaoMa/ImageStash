@@ -108,7 +108,7 @@ internal sealed class StartOpening(
             trayMenu.Name(failure);
         }
 
-        foreach (var failure in await StashImport.FinishAtStart(keeper, recycleBin, folder, heldFileRetry))
+        foreach (var failure in await StashImport.FinishAtStart(keeper, recycleBin, folder, heldFileRetry, OpenWithRoot.Under(locations.SettingsFolder)))
         {
             trayMenu.Name(failure);
         }

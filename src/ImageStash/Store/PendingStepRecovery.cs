@@ -91,9 +91,16 @@ internal static class PendingStepRecovery
             return Outcome<bool>.Of(false);
         }
 
-        return FinishBeforeChange(store, row.Files, row.Name, action) is { } unfinished
-            ? unfinished
-            : Outcome<bool>.Of(true);
+        if (FinishBeforeChange(store, row.Files, row.Name, action) is { } unfinished)
+        {
+            // Even when the final database update failed, a step that placed the file made the row listable on disk
+            // (State: A live failure), so callers must still know to refresh the listing.
+            return StashItem.IsListed(store.Folder, row.Files.Steps)
+                ? Outcome<bool>.FailAfterCommit(unfinished, true)
+                : unfinished;
+        }
+
+        return Outcome<bool>.Of(true);
     }
 
     /// <summary>

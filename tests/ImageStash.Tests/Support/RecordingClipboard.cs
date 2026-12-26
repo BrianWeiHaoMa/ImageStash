@@ -96,14 +96,30 @@ public sealed class RecordingClipboard(TimeProvider clock) : IClipboardAndDrops
     /// <summary>Run as each text write is made.</summary>
     public Action? AtWriteText { get; set; }
 
-    public Task<Outcome> WriteText(TopLevel owner, string action, string text, TimeSpan heldClipboardRetry)
+    /// <summary>Optional task <see cref="WriteText"/> waits on before completing, to simulate a held clipboard.</summary>
+    public Task? HoldWriteText { get; set; }
+
+    /// <summary>Optional outcome <see cref="WriteText"/> returns when failing before altering the clipboard.</summary>
+    public Outcome? WriteTextFailure { get; set; }
+
+    public async Task<Outcome> WriteText(TopLevel owner, string action, string text, TimeSpan heldClipboardRetry)
     {
         TextsWritten.Add(text);
+        AtWriteText?.Invoke();
+        if (HoldWriteText is { } hold)
+        {
+            await hold;
+        }
+
+        if (WriteTextFailure is { } failed)
+        {
+            return failed;
+        }
+
         // As the real seam's text write empties the clipboard first and forgets the write before it.
         Holds = null;
         LastWritten = [];
-        AtWriteText?.Invoke();
-        return Task.FromResult(Outcome.Done);
+        return Outcome.Done;
     }
 
     /// <summary>The identities the latest completed write or write again put there, as the real seam remembers them.</summary>

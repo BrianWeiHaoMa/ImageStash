@@ -109,7 +109,7 @@ public sealed record StashItem(
         // once the change's own picture is there, the render, the adopted file or the restored one its step describes, or
         // the original back; before, the picture it had.
         var changed = StoredFiles.ShowsChangedPicture(folder, steps);
-        var renderedRevision = changed is true ? row.GetInt64(LayerRevisionColumn) : row.GetInt64(11);
+        var renderedRevision = VisibleRenderedRevision(changed, row.GetInt64(LayerRevisionColumn), row.GetInt64(11));
         return new(
             row.GetInt64(0),
             row.GetString(1),
@@ -125,6 +125,16 @@ public sealed record StashItem(
             renderedRevision,
             row.GetBoolean(RenderedFromPreviousList(renderedRevision, row.GetInt64(LayerRevisionColumn)) ? PreviousEditedColumn : EditedColumn));
     }
+
+    /// <summary>
+    /// The rendered revision the picture currently on disk belongs to (State: A live failure): once a pending step's
+    /// changed picture is in place, the committed layer revision; otherwise the recorded rendered revision.
+    /// </summary>
+    internal static long VisibleRenderedRevision(StashFolder folder, IReadOnlyList<PendingStep> steps, long layerRevision, long renderedRevision) =>
+        VisibleRenderedRevision(StoredFiles.ShowsChangedPicture(folder, steps), layerRevision, renderedRevision);
+
+    private static long VisibleRenderedRevision(bool? showsChanged, long layerRevision, long renderedRevision) =>
+        showsChanged is true ? layerRevision : renderedRevision;
 
     /// <summary>
     /// Whether the picture on disk is the one the previous list rendered, as it is until the rendered revision catches up

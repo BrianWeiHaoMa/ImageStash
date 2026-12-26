@@ -418,7 +418,7 @@ public sealed class ItemMenu
         Outcome copied;
         try
         {
-            copied = await Task.Run(() => HeldFileRetry.Run(SaveACopyAction, chosen, heldFileRetry, () => File.Copy(current.FilePath, chosen, overwrite: confirmed)));
+            copied = await SaveACopySessionGuard.Copy(store, current, chosen, confirmed, heldFileRetry);
         }
         finally
         {
@@ -541,33 +541,9 @@ public sealed class ItemMenu
     /// </summary>
     private bool InsideStash(string path)
     {
-        var resolvedPath = Resolved(path);
-        var resolvedRoot = Resolved(listing.Store!.Folder.Root);
+        var resolvedPath = SaveACopySessionGuard.ResolvePath(path);
+        var resolvedRoot = SaveACopySessionGuard.ResolvePath(listing.Store!.Folder.Root);
         return MoveFolders.Same(resolvedPath, resolvedRoot) || MoveFolders.Inside(resolvedPath, resolvedRoot);
-    }
-
-    /// <summary>The full path, each folder or file along it that is a link replaced by its final target; a link that cannot be followed is kept as spelled.</summary>
-    private static string Resolved(string path)
-    {
-        var full = Path.GetFullPath(path);
-        var resolved = Path.GetPathRoot(full)!;
-        foreach (var part in full[resolved.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
-        {
-            resolved = Path.Combine(resolved, part);
-            try
-            {
-                FileSystemInfo entry = Directory.Exists(resolved) ? new DirectoryInfo(resolved) : new FileInfo(resolved);
-                if (entry.LinkTarget is not null && entry.ResolveLinkTarget(returnFinalTarget: true) is { } target)
-                {
-                    resolved = target.FullName;
-                }
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-            }
-        }
-
-        return resolved;
     }
 
     private static MenuItem MenuEntry(ItemMenuEntry entry)

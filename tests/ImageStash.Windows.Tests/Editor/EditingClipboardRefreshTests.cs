@@ -1,5 +1,7 @@
 using Avalonia.Input;
+using ImageStash.Layers;
 using ImageStash.Store;
+using ImageStash.Window;
 using ImageStash.Windows.Tests.Support;
 using SkiaSharp;
 
@@ -68,7 +70,102 @@ public sealed class EditingClipboardRefreshTests
         CollectionAssert.AreEqual(before.Png, after.Png);
     }
 
-    private static string Grey(ShownWindow shown, string name) => shown.Picture(name, 64, 48, (_, _) => new SKColor(200, 200, 200));
+    [TestMethod]
+    [DataRow(false, DisplayName = "Save")]
+    [DataRow(true, DisplayName = "Save as new item")]
+    public async Task SecondEditPersistsWhileFirstEditsClipboardRefreshWaitsOnHeldClipboard(bool saveAsNew)
+    {
+        using var shown = ShownWindow.Open();
+        using var editor = new ShownEditor(shown);
+        // Distinct pixels so G12 content deduplication imports both alpha and beta as separate items.
+        var items = await shown.OpenStash(Grey(shown, "alpha.png"), Solid(shown, "beta.png", new SKColor(150, 175, 210)));
+        var (alpha, beta) = (items.Single(item => item.Name == "alpha"), items.Single(item => item.Name == "beta"));
+        await Copy(shown, alpha);
+        var usesBefore = shown.Uses();
+
+        await EditorOverlayTests.Open(shown, alpha);
+        TrayDesktop.Run(() =>
+        {
+            editor.Choose("Hide");
+            editor.Choose("Black box");
+            editor.Drag((0.25, 0.25), (0.75, 0.75));
+        });
+
+        Task<Outcome>? savingAlpha = null;
+        Outcome savedBeta;
+        long newCopyId = 0;
+        using (var held = OtherProgramHoldingTheClipboard.Start())
+        {
+            try
+            {
+                savingAlpha = TrayDesktop.Get(() => shown.Editing.Save());
+                await ShownWindow.Eventually(() => TrayDesktop.Get(() => !shown.Editing.IsOpen && shown.Handoff.Busy is not null));
+
+                // While alpha's clipboard refresh waits on the held clipboard, open beta via Editing.Open (no UI sleep),
+                // set Shrink.Half, and Save / Save as new item, then release the clipboard immediately.
+                Assert.IsTrue((await TrayDesktop.Get(() => shown.Editing.Open(beta, EditOrigin.Grid))).Succeeded);
+                TrayDesktop.Run(() => shown.Editing.Session!.Shrink = Shrink.Half);
+                savedBeta = await TrayDesktop.Get(() => saveAsNew ? shown.Editing.SaveAsNewItem() : shown.Editing.Save());
+                if (saveAsNew && savedBeta.Succeeded)
+                {
+                    newCopyId = TrayDesktop.Get(() => shown.Editing.Session!.Item.Id);
+                }
+
+                // Release the clipboard immediately once beta's save returned so alpha's refresh finishes cleanly.
+                held.Release();
+                Assert.IsTrue(savedBeta.Succeeded, savedBeta.Failure?.Sentence);
+                Assert.IsTrue((await savingAlpha).Succeeded);
+            }
+            finally
+            {
+                Exception? releaseError = null;
+                try
+                {
+                    held.Release();
+                }
+                catch (Exception e)
+                {
+                    releaseError = e;
+                }
+
+                if (savingAlpha is not null)
+                {
+                    await savingAlpha;
+                }
+
+                if (releaseError is not null)
+                {
+                    throw releaseError;
+                }
+            }
+        }
+
+        if (saveAsNew)
+        {
+            Assert.IsTrue(TrayDesktop.Get(() => shown.Editing.IsOpen), "Save as new item keeps the editor open on beta's new copy (G26)");
+            Assert.AreNotEqual(beta.Id, newCopyId);
+            Assert.AreEqual(newCopyId, TrayDesktop.Get(() => shown.Editing.Session!.Item.Id), "alpha's delayed refresh does not alter beta's active editor");
+            Assert.HasCount(3, TrayDesktop.Get(() => shown.Listing.Items));
+            TrayDesktop.Run(() => shown.Editing.Cancel());
+        }
+        else
+        {
+            Assert.IsFalse(TrayDesktop.Get(() => shown.Editing.IsOpen), "Save closes beta's editor while alpha's refresh waits (G26)");
+            var listedBeta = TrayDesktop.Get(() => shown.Listing.Items.Single(item => item.Id == beta.Id));
+            Assert.AreEqual(1, listedBeta.RenderedRevision);
+            Assert.HasCount(2, TrayDesktop.Get(() => shown.Listing.Items));
+        }
+
+        var read = TestClipboard.Read();
+        var savedAlpha = TrayDesktop.Get(() => shown.Listing.Items.Single(item => item.Id == alpha.Id));
+        CollectionAssert.AreEqual(new[] { savedAlpha.FilePath }, read.Files.ToList(), "alpha's delayed refresh finishes once the clipboard frees");
+        Assert.AreEqual(SKColors.Black, Centre(read.Png!));
+        Assert.AreEqual(usesBefore, shown.Uses(), "delayed refresh records no extra use (G10)");
+    }
+
+    private static string Grey(ShownWindow shown, string name) => Solid(shown, name, new SKColor(200, 200, 200));
+
+    private static string Solid(ShownWindow shown, string name, SKColor color) => shown.Picture(name, 64, 48, (_, _) => color);
 
     /// <summary><c>Ctrl+C</c> on the item in the grid, until its use is recorded.</summary>
     private static async Task Copy(ShownWindow shown, StashItem item)

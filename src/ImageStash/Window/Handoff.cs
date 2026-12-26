@@ -80,6 +80,7 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
 
         var replacements = listing.Replacements;
         IReadOnlyList<StashItem> copied;
+        using var newWrite = TrackNewWrite();
         await oneWriteAtATime.WaitAsync();
         try
         {
@@ -125,6 +126,7 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
     /// </summary>
     public async Task<Outcome> CopyCapture(TopLevel owner, StashItem item)
     {
+        using var newWrite = TrackNewWrite();
         await oneWriteAtATime.WaitAsync();
         try
         {

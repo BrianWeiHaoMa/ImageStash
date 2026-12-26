@@ -4,6 +4,14 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 
 ## [Unreleased]
 
+### Fixed
+
+- `Open with…` session cleanups on repeat opens, deletion, restart, and `Import stash…` now remove only ImageStash's own temporary copy and empty folders, keeping sibling project files or backup archives saved beside a copy intact.
+- `Save a copy…` overwriting another item's watched `Open with…` copy no longer adopts that copy into the other item, live or across a restart, while still adopting later edits from outside programs.
+- When `Revert to original` from a menu fails after restoring the original picture, the failure notice now also offers Undo so your layers can still be restored once the problem clears.
+- Summoning the stash window right after an interrupted `Open with…` adoption or Undo recovers now shows the repaired item on the first open without repeating the adoption notification.
+- Saving a second edit no longer waits behind or gets dropped by a previous edit's clipboard refresh while another app holds the clipboard.
+
 ## [0.5.0] - 2026-12-15
 
 ### Added

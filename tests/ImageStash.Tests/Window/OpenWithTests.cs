@@ -475,6 +475,7 @@ public sealed class OpenWithTests
     {
         List<FileStream> holds = [];
         using var listed = await ListedStash.Open();
+        var previous = listed.Stash.Reader;
         try
         {
             var cat = await Imported(listed, "cat");
@@ -491,6 +492,7 @@ public sealed class OpenWithTests
         }
         finally
         {
+            listed.Stash.Reader = previous;
             holds.ForEach(hold => hold.Dispose());
         }
     }
@@ -753,6 +755,71 @@ public sealed class OpenWithTests
 
         Assert.AreEqual(Replaced("cat"), Said(restarted)[1], "the once-a-second asking stood in, then watched it");
         Assert.IsNull(clock.NextDue);
+    }
+
+    [TestMethod]
+    public async Task FirstSettledSummonShowsRepairedItemAfterUnlistedAdoptionFailureWithoutDuplicateNotification()
+    {
+        using var listed = await ListedStash.Open();
+        var cat = await Imported(listed, "cat");
+        await Chosen(listed, cat);
+        var copy = listed.Dialogs.OpenedWith.Single();
+        await Handing.Eventually(() => !listed.OpenWith.Running);
+
+        var rewrite = MediaFixtures.DistinctPng(41, 10, 8);
+        List<FileStream> holds = [];
+        var previous = listed.Stash.Reader;
+        try
+        {
+            listed.Stash.Reader = OpenedWith.Holding(holds);
+            await OpenedWith.RewriteWhenFree(copy, rewrite);
+            await OpenedWith.Eventually(listed, () => Said(listed).Count == 1 && !listed.OpenWith.Running);
+        }
+        finally
+        {
+            listed.Stash.Reader = previous;
+            holds.ForEach(hold => hold.Dispose());
+        }
+
+        Assert.IsEmpty(listed.Listing.Items, "adoption failure left item temporarily unlisted in All");
+        Assert.HasCount(1, Said(listed), "failure was named once above the tray");
+
+        // First settled summon after releasing the hold must repair and list the item without raising a duplicate adoption notification.
+        await listed.Summon();
+        await Handing.Eventually(() => !listed.OpenWith.Running && listed.Listing.Settled);
+
+        var repaired = listed.Listing.Items.Single();
+        Assert.AreEqual(cat.Id, repaired.Id);
+        CollectionAssert.AreEqual(rewrite, File.ReadAllBytes(repaired.FilePath), "first summon lists the adopted picture (G1, G27)");
+        Assert.IsFalse(Said(listed).Any(text => text.StartsWith("Replaced ")), "no duplicate adoption-success notification raised on recovery (G27, R9)");
+    }
+
+    [TestMethod]
+    public async Task FirstSettledSummonShowsRepairedItemAfterUnlistedAdoptionUndoFailureWithoutDuplicateNotification()
+    {
+        using var listed = await ListedStash.Open();
+        var cat = await Imported(listed, "cat");
+        var rewrite = MediaFixtures.DistinctPng(42, 10, 8);
+        var replaced = await OpenedWith.ReplacedThroughTheMenu(listed, cat, rewrite);
+        var undoRecord = OpenedWith.Undo(listed.Stash, cat.Id)!;
+        var heldOriginal = listed.Stash.Folder.InWork(undoRecord.HeldCopy!);
+
+        using (new FileStream(heldOriginal, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            await listed.Notifications.Undo(replaced);
+        }
+
+        Assert.IsEmpty(listed.Listing.Items, "adoption Undo failure on held previous original left item unlisted in All");
+        var notificationsBeforeSummon = Said(listed).Count;
+
+        // First settled summon after releasing the hold must repair and show the restored original in All.
+        await listed.Summon();
+        await Handing.Eventually(() => !listed.OpenWith.Running && listed.Listing.Settled);
+
+        var repaired = listed.Listing.Items.Single();
+        Assert.AreEqual(cat.Id, repaired.Id);
+        CollectionAssert.AreEqual(Still, File.ReadAllBytes(repaired.FilePath), "first summon lists the restored original picture (G1, G27)");
+        Assert.HasCount(notificationsBeforeSummon, Said(listed), "no duplicate notification raised on summon recovery (R9)");
     }
 
     [TestMethod]

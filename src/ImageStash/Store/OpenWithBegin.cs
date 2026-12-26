@@ -91,7 +91,7 @@ internal static class OpenWithBegin
                     () => Record(store, root, item.Id, gone, session, missing, replaced, copy, read),
                     () =>
                     {
-                        OpenWithRoot.DeleteUnrecorded(store, root, copy.Record.Folder);
+                        OpenWithRoot.DeleteKnownCopy(store, root, copy.Record.Folder, copy.Record.File);
                         return Failure.Refusal(Action, gone, StoreThread.ClosedReason);
                     });
             }
@@ -151,7 +151,7 @@ internal static class OpenWithBegin
 
         if (!copied.Succeeded)
         {
-            OpenWithRoot.DeleteUnrecorded(store, root, folder.Value!);
+            OpenWithRoot.DeleteKnownCopy(store, root, folder.Value!, record.File);
             return copied.Failure with { Subject = row.Value.Named };
         }
 
@@ -159,40 +159,90 @@ internal static class OpenWithBegin
     }
 
     /// <summary>
-    /// Records the session made, with the hash Media read of the copy, in one transaction, then deletes the folder of the
-    /// session it replaces: true once recorded; false, the new folder deleted, when the session changed since the copy was
-    /// made or the copy it replaces is no longer as it was classified, still missing when <paramref name="missing"/> and
-    /// otherwise <paramref name="replaced"/>, held since its bytes were found unchanged (another program wrote it
-    /// meanwhile, which a classification must read before anything replaces it, G27). A failure deletes the new folder,
-    /// or leaves it to the next open's clearing.
+    /// Records the session made, with the hash Media read of the copy, in one transaction, then deletes only the known
+    /// copy of the session it replaces (and its folder only when empty, preserving any sibling files): true once
+    /// recorded; false, the new copy deleted, when the session changed since the copy was made or the copy it replaces is
+    /// no longer as it was classified, still missing when <paramref name="missing"/> and otherwise
+    /// <paramref name="replaced"/>, held since its bytes were found unchanged (another program wrote it meanwhile, which
+    /// a classification must read before anything replaces it, G27). Any replaced copy that stays held or survives a kill
+    /// remains recorded in <see cref="OpenWithRecord.PendingDeletes"/> for the next start or session end.
     /// </summary>
     private static Outcome<bool> Record(
         StoreContext store, string root, long id, string gone, OpenWithRecord? expected, bool missing, FileStream? replaced, MadeCopy made, Outcome<ReadPicture> read)
     {
         var row = OpenWithCopies.ReadRow(store, id, gone, Action);
-        Outcome<bool> answer = !row.Succeeded ? row.Failure
-            : !read.Succeeded ? new Failure(Action, row.Value!.Named, read.Failure.Reason)
-            : row.Value!.Session != expected || (expected is not null && (missing ? (File.Exists(expected.CopyPath(root)) || OpenWithRoot.HasEntries(root, expected.Folder) || !OpenWithRoot.TryDeleteIfEmpty(root, expected.Folder)) : replaced is null)) ? Outcome<bool>.Of(false)
-            : Commit(store, id, made.Record with { Sha256 = Convert.ToHexString(read.Value!.Sha256) });
+        IReadOnlyList<OpenWithCleanup>? pendingDeletes = null;
+        if (expected is not null)
+        {
+            var list = new List<OpenWithCleanup>();
+            if (expected.PendingDeletes is not null)
+            {
+                list.AddRange(expected.PendingDeletes);
+            }
+
+            if (!missing)
+            {
+                list.Add(new OpenWithCleanup(expected.Folder, expected.File));
+            }
+
+            if (list.Count > 0)
+            {
+                pendingDeletes = list;
+            }
+        }
+
+        OpenWithRecord? committed = null;
+        Outcome<bool> answer;
+        if (!row.Succeeded)
+        {
+            answer = row.Failure;
+        }
+        else if (!read.Succeeded)
+        {
+            answer = new Failure(Action, row.Value!.Named, read.Failure.Reason);
+        }
+        else if (row.Value!.Session != expected || (expected is not null && (missing ? (File.Exists(expected.CopyPath(root)) || OpenWithRoot.HasEntries(root, expected.Folder) || !OpenWithRoot.TryDeleteIfEmpty(root, expected.Folder)) : replaced is null)))
+        {
+            answer = Outcome<bool>.Of(false);
+        }
+        else
+        {
+            committed = made.Record with { Sha256 = Convert.ToHexString(read.Value!.Sha256), PendingDeletes = pendingDeletes };
+            answer = Commit(store, id, committed);
+        }
+
         if (answer is not { Succeeded: true, Value: true })
         {
-            OpenWithRoot.DeleteUnrecorded(store, root, made.Record.Folder);
+            OpenWithRoot.DeleteKnownCopy(store, root, made.Record.Folder, made.Record.File);
             return answer;
         }
 
         // Only now is the copy it replaces no session's, so a kill before this left that session whole (G28). It was held
         // against every other open until now, renames included, so a save the outside program tried meanwhile, in place
         // or by replacement, failed there rather than landing here to be deleted unread. It is let go only to be deleted at
-        // once: a file held without sharing cannot be deleted by its path, and this assembly has no delete through a handle.
-        if (expected is not null && !missing)
+        // once, deleting only the known copy and removing its folder only when empty so sibling files survive (G27, G29).
+        if (replaced is not null)
         {
-            if (replaced is not null)
+            replaced.Dispose();
+        }
+
+        if (pendingDeletes is not null)
+        {
+            var remaining = new List<OpenWithCleanup>();
+            foreach (var old in pendingDeletes)
             {
-                replaced.Dispose();
-                store.TryHeldFileOnce(Action, expected.CopyPath(root), () => File.Delete(expected.CopyPath(root)));
+                var removed = OpenWithRoot.DeleteKnownCopy(store, root, old.Folder, old.File);
+                if (!removed.Succeeded)
+                {
+                    remaining.Add(old);
+                }
             }
 
-            OpenWithRoot.DeleteUnrecorded(store, root, expected.Folder);
+            if (remaining.Count < pendingDeletes.Count)
+            {
+                // Best-effort clearing of already-deleted entries; if refused, the next start re-checks them idempotently.
+                _ = Commit(store, id, committed! with { PendingDeletes = remaining.Count == 0 ? null : remaining });
+            }
         }
 
         return answer;
@@ -228,6 +278,11 @@ internal static class OpenWithBegin
     {
         var changed = store.Change(Action, () =>
             store.Execute("UPDATE items SET open_with_session = $session WHERE id = $id", ("$session", session.Encode()), ("$id", id)));
+        if (changed.Succeeded)
+        {
+            store.OpenWithRevision++;
+        }
+
         return changed.Succeeded ? Outcome<bool>.Of(true) : changed.Failure;
     }
 

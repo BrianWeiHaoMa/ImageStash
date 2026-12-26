@@ -114,17 +114,33 @@ internal static class ItemSave
         var beforeSha = row.OriginalSha256;
         var showsChanged = StoredFiles.ShowsChangedPicture(store.Folder, row.Files.Steps) == true;
         var beforeRenderedJson = !showsChanged && row.PreviousLayers is not null && row.RenderedRevision < row.LayerRevision ? row.PreviousLayers : row.Layers;
+        var beforeMoveTo = row.Files.Steps.FirstOrDefault(step => step.Step == PendingStep.MoveToRoot)?.To;
+        var beforeRow = row;
 
         if (row.Files.Steps.Count > 0)
         {
             if (PendingStepRecovery.FinishBeforeChange(store, row.Files, row.Name, RevertAction) is { } unfinished)
             {
+                if (pendingKind == PendingStepKind.Revert && StoredFiles.ShowsChangedPicture(store.Folder, row.Files.Steps) is true)
+                {
+                    return Outcome<RevertedItem>.FailAfterCommit(
+                        unfinished,
+                        PublishedPendingRevert(store, item, beforeRow, beforeMoveTo, beforeRenderedJson, beforeSha));
+                }
+
                 return unfinished;
             }
 
             listed = ListedRow(store, item, RevertAction);
             if (!listed.Succeeded)
             {
+                if (pendingKind == PendingStepKind.Revert)
+                {
+                    return Outcome<RevertedItem>.FailAfterCommit(
+                        listed.Failure with { Action = RevertAction, Subject = beforeRow.Subject },
+                        PublishedPendingRevert(store, item, beforeRow, beforeMoveTo, beforeRenderedJson, beforeSha));
+                }
+
                 return listed.Failure;
             }
 
@@ -139,9 +155,16 @@ internal static class ItemSave
                 return removed.Failure;
             }
 
-            var reverted = Revert(store, item, row);
+            var (reverted, published) = RevertWithPublication(store, item, row);
             if (!reverted.Succeeded)
             {
+                if (published && reverted.Value is { } committed)
+                {
+                    return Outcome<RevertedItem>.FailAfterCommit(
+                        reverted.Failure,
+                        new RevertedItem(committed, removed.Value!, row.OriginalSha256, Changed: true, Undoable: !removed.Value!.IsEmpty));
+                }
+
                 return reverted.Failure;
             }
 
@@ -151,6 +174,13 @@ internal static class ItemSave
         var current = AsListed(store, item, RevertAction);
         if (!current.Succeeded)
         {
+            if (pendingKind == PendingStepKind.Revert)
+            {
+                return Outcome<RevertedItem>.FailAfterCommit(
+                    current.Failure with { Action = RevertAction, Subject = beforeRow.Subject },
+                    PublishedPendingRevert(store, item, beforeRow, beforeMoveTo, beforeRenderedJson, beforeSha));
+            }
+
             return current.Failure;
         }
 
@@ -169,6 +199,21 @@ internal static class ItemSave
         }
 
         return Outcome<RevertedItem>.Of(new RevertedItem(current.Value!, LayerList.Empty, row.OriginalSha256, Changed: false, Undoable: false));
+    }
+
+    private static RevertedItem PublishedPendingRevert(
+        StoreContext store, StashItem item, SaveRow beforeRow, string? moveTo, string beforeRenderedJson, byte[] beforeSha)
+    {
+        var removed = LayerList.FromJson(beforeRenderedJson, beforeRow.Subject);
+        var layers = removed.Succeeded ? removed.Value! : LayerList.Empty;
+        var current = AsListed(store, item, RevertAction);
+        var targetFile = moveTo ?? beforeRow.Files.FinishedFile;
+        var visible = current.Succeeded ? current.Value! : item with
+        {
+            Name = beforeRow.Name, FileName = targetFile, FilePath = store.Folder.InRoot(targetFile),
+            Facts = beforeRow.OriginalFacts, RenderedRevision = beforeRow.LayerRevision, Edited = false,
+        };
+        return new RevertedItem(visible, layers, beforeSha, Changed: true, Undoable: !layers.IsEmpty);
     }
 
     /// <summary>
@@ -279,7 +324,10 @@ internal static class ItemSave
     /// Revert's first transaction, with its steps: the original's name in the root chosen by the one stem rule, its own
     /// render's name being free to it, so a render of its name is replaced and one of another name deleted (G29).
     /// </summary>
-    private static Outcome<StashItem> Revert(StoreContext store, StashItem item, SaveRow row)
+    private static Outcome<StashItem> Revert(StoreContext store, StashItem item, SaveRow row) =>
+        RevertWithPublication(store, item, row).Outcome;
+
+    private static (Outcome<StashItem> Outcome, bool Published) RevertWithPublication(StoreContext store, StashItem item, SaveRow row)
     {
         using var changing = store.InHand.BeginItemChange(item.Id);
         var committed = store.Change(RevertAction, () =>
@@ -306,13 +354,15 @@ internal static class ItemSave
         });
         if (!committed.Succeeded)
         {
-            return committed.Failure;
+            return (committed.Failure, false);
         }
 
         store.InHand.RecordItemChanged(item.Id, store.Commits);
         var steps = committed.Value!;
         var asCommitted = item with { Name = row.Name, FileName = steps[0].To, FilePath = store.Folder.InRoot(steps[0].To), Facts = row.OriginalFacts, RenderedRevision = row.LayerRevision + 1, Edited = false };
-        return RunThenComplete(store, asCommitted, steps, RevertAction, row.Subject, () => CompleteRevert(store, row.Files.Id));
+        var outcome = RunThenComplete(store, asCommitted, steps, RevertAction, row.Subject, () => CompleteRevert(store, row.Files.Id));
+        var published = StoredFiles.ShowsChangedPicture(store.Folder, steps) is true;
+        return (outcome, published);
     }
 
     // The item it answers keeps the stamp it was handed, older than the commit, as a Rename's does.
@@ -363,7 +413,7 @@ internal static class ItemSave
         // through its own handle, since neither the layer revision nor the folder tells which file a path held then.
         (false, { } given) when !given.OriginalSha256.AsSpan().SequenceEqual(row.OriginalSha256) => ChangedWhileRendered,
         (false, _) when expectedOriginalSha256 is { } expected && !expected.Span.SequenceEqual(row.OriginalSha256) => ChangedWhileRendered,
-        _ when expectedRenderedRevision is { } expectedRev && row.RenderedRevision != expectedRev => ChangedWhileRendered,
+        _ when expectedRenderedRevision is { } expectedRev && StashItem.VisibleRenderedRevision(store.Folder, row.Files.Steps, row.LayerRevision, row.RenderedRevision) != expectedRev => ChangedWhileRendered,
         _ => null,
     };
 

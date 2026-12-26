@@ -23,7 +23,7 @@ internal static class StashImportFolders
     /// <param name="Recycle">The replaced folder sent to the Recycle Bin whole, through the seam (G29).</param>
     /// <param name="Wait">A settings write waited for.</param>
     /// <param name="File">A step on one file.</param>
-    public sealed record Steps(FileStep Folder, Func<string, Outcome> Recycle, Func<Task<Outcome>, Outcome> Wait, FileStep File);
+    public sealed record Steps(FileStep Folder, Func<string, Outcome> Recycle, Func<Task<Outcome>, Outcome> Wait, FileStep File, Func<string, Outcome>? EndOpenWith = null);
 
     // The id an import's folders and marker carry: twelve lowercase hex digits, so nothing of anyone else's is taken for one.
     private const int IdLength = 12;
@@ -189,6 +189,17 @@ internal static class StashImportFolders
 
         if (Directory.Exists(replaced))
         {
+            // End the replaced stash's recorded Open with… sessions before recycling its store, deleting only known
+            // copies and empty folders so sibling files and backup archives survive across replacement and restart (G29, G36).
+            if (steps.EndOpenWith is { } endOpenWith)
+            {
+                var ended = Named(endOpenWith(replaced));
+                if (!ended.Succeeded)
+                {
+                    return ended;
+                }
+            }
+
             var recycled = Named(steps.Recycle(replaced));
             // A folder the bin cannot take is removed for good instead, answered done with no identity (G29); one gone
             // all the same after a refusal is done too. Nothing of it is recorded: no Undo comes for a replaced stash.

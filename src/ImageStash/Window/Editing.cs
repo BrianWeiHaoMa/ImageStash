@@ -83,7 +83,7 @@ public sealed class Editing
     private readonly TaskDrain drain = new();
     private int changesBegun;
     private string? busy;
-    private Task<Outcome>? ending;
+    private (EditorSession Session, Task<Outcome> Task)? activeSave;
 
     /// <param name="handoff">The window's one clipboard writer, which replaces its copy of a saved item (G26).</param>
     /// <param name="colors">The window's one set of recent colours, kept for the run (G21).</param>
@@ -440,7 +440,9 @@ public sealed class Editing
 
         while (Session?.Item.Id == id && !Cancel())
         {
-            if (ending is not { IsCompleted: false } running)
+            if (activeSave is not { Session: var savingSession, Task: var running }
+                || !ReferenceEquals(savingSession, Session)
+                || running.IsCompleted)
             {
                 return;
             }
@@ -480,77 +482,142 @@ public sealed class Editing
             return Task.FromResult(Outcome.Done);
         }
 
-        // A second press while one runs asks for nothing more.
-        if (ending is { IsCompleted: false } running)
+        // Coalesce repeated clicks for the same session's in-flight save only; a prior edit's delayed clipboard refresh
+        // never blocks a subsequent edit from saving immediately (G20, G26).
+        if (activeSave is { Session: var savingSession, Task: var running }
+            && ReferenceEquals(savingSession, session)
+            && !running.IsCompleted)
         {
             return running;
         }
 
-        return ending = Saved(session, asNewItem);
+        var phaseADone = false;
+        var task = Saved(session, asNewItem, () =>
+        {
+            phaseADone = true;
+            ClearActiveSave(session);
+        });
+        if (!phaseADone && !task.IsCompleted && ReferenceEquals(Session, session))
+        {
+            activeSave = (session, task);
+        }
+
+        return task;
     }
 
-    private async Task<Outcome> Saved(EditorSession session, bool asNewItem)
+    private void ClearActiveSave(EditorSession session)
+    {
+        if (activeSave is { Session: var savingSession } && ReferenceEquals(savingSession, session))
+        {
+            activeSave = null;
+        }
+    }
+
+    private async Task<Outcome> Saved(EditorSession session, bool asNewItem, Action onSavePhaseFinished)
     {
         var origin = Origin;
-        var result = await session.Save(asNewItem, failure =>
+        EditResult result;
+        IDisposable? pendingRefresh = null;
+        try
         {
-            // A refusal can leave a fully placed copy or finish a pending change of the source.
-            notices.Raise(failure);
-            return listing.Refresh();
-        });
-        switch (result.Ending)
-        {
-            case EditEnding.Refused:
-                if (result.PublishedSource is { } refusedSource)
+            try
+            {
+                result = await session.Save(asNewItem, failure =>
                 {
-                    await handoff.RefreshAfterSave(refusedSource);
-                }
-
-                return result.Failure!;
-            case EditEnding.Continued:
-                await listing.Refresh();
-                await listing.ShowNewItem(result.Item!.Id);
-                if (result.PublishedSource is { } continuedSource)
-                {
-                    await handoff.RefreshAfterSave(continuedSource);
-                }
-
-                Continued?.Invoke(result.Item);
-                Changed?.Invoke();
-                return Outcome.Done;
-            case EditEnding.Gone:
-                Close(session);
-                await listing.Refresh();
-                if (result.PublishedSource is { } goneSource)
-                {
-                    await handoff.RefreshAfterSave(goneSource);
-                }
-
-                Returned?.Invoke(new EditReturn(EditOrigin.Grid, null));
-                return Outcome.Done;
-            default:
-                // Saved, or failed after the commit: closed on the item as the store has it, listed on the picture on disk.
-                Close(session);
-                ItemSaved?.Invoke(result.Item!);
-                if (result.Failure is { } failure)
-                {
+                    // A refusal can leave a fully placed copy or finish a pending change of the source.
                     notices.Raise(failure);
-                }
+                    return listing.Refresh();
+                });
+            }
+            finally
+            {
+                // Release per-session Save coalescing as soon as session.Save returns so a Save as new item session
+                // that already retargeted to its new copy never swallows a follow-up Ctrl+S during listing refresh (G25, G26).
+                onSavePhaseFinished();
+            }
 
-                await listing.Refresh();
-                ReturnTo(origin, result.Item!);
-                if (result.Failure is { } failed)
-                {
-                    if (result.PublishedSource is { } failedSource)
+            // Reserve Handoff.WritingOrRefreshing BEFORE Close(session) drops Editing.InProgress so Move/Import never
+            // enters in the gap between closing the editor and calling RefreshAfterSave (G26, G36).
+            var willRefresh = result.Ending switch
+            {
+                EditEnding.Refused or EditEnding.Continued or EditEnding.Gone => result.PublishedSource is not null,
+                _ => result.Failure is null || result.PublishedSource is not null,
+            };
+            if (willRefresh)
+            {
+                pendingRefresh = handoff.BeginPendingRefresh();
+            }
+
+            switch (result.Ending)
+            {
+                case EditEnding.Refused:
+                    break;
+                case EditEnding.Continued:
+                    await listing.Refresh();
+                    await listing.ShowNewItem(result.Item!.Id);
+                    Continued?.Invoke(result.Item);
+                    Changed?.Invoke();
+                    break;
+                case EditEnding.Gone:
+                    Close(session);
+                    await listing.Refresh();
+                    Returned?.Invoke(new EditReturn(EditOrigin.Grid, null));
+                    break;
+                default:
+                    // Saved, or failed after the commit: closed on the item as the store has it, listed on the picture on disk.
+                    Close(session);
+                    ItemSaved?.Invoke(result.Item!);
+                    if (result.Failure is { } failure)
                     {
-                        await handoff.RefreshAfterSave(failedSource);
+                        notices.Raise(failure);
                     }
 
-                    return failed;
-                }
+                    await listing.Refresh();
+                    ReturnTo(origin, result.Item!);
+                    break;
+            }
 
-                await handoff.RefreshAfterSave(result.Item!);
-                return Outcome.Done;
+            switch (result.Ending)
+            {
+                case EditEnding.Refused:
+                    if (result.PublishedSource is { } refusedSource)
+                    {
+                        await handoff.RefreshAfterSave(refusedSource);
+                    }
+
+                    return result.Failure!;
+                case EditEnding.Continued:
+                    if (result.PublishedSource is { } continuedSource)
+                    {
+                        await handoff.RefreshAfterSave(continuedSource);
+                    }
+
+                    return Outcome.Done;
+                case EditEnding.Gone:
+                    if (result.PublishedSource is { } goneSource)
+                    {
+                        await handoff.RefreshAfterSave(goneSource);
+                    }
+
+                    return Outcome.Done;
+                default:
+                    if (result.Failure is { } failed)
+                    {
+                        if (result.PublishedSource is { } failedSource)
+                        {
+                            await handoff.RefreshAfterSave(failedSource);
+                        }
+
+                        return failed;
+                    }
+
+                    await handoff.RefreshAfterSave(result.Item!);
+                    return Outcome.Done;
+            }
+        }
+        finally
+        {
+            pendingRefresh?.Dispose();
         }
     }
 
@@ -559,8 +626,9 @@ public sealed class Editing
     /// once the store has published the change, a notice whose Undo saves the removed layers again, rendered, and the
     /// clipboard's copy of the item replaced (R9). The layers removed are those its picture on disk shows, so a Revert a
     /// live failure left waiting is run again, finishing it, and its Undo brings them back; when a change left waiting
-    /// that it finished first made another file the original, the notice offers no Undo. A refusal or a failure after
-    /// the commit is named, with no notice to undo it (G35).
+    /// that it finished first made another file the original, the notice offers no Undo. A pre-publication failure is
+    /// named with no Undo so the user can retry; a failure after the original replaces visibility names the failure while
+    /// offering guarded Undo so the item's editable layer history is not lost (G26, G28, G35).
     /// </summary>
     public async Task<Outcome> RevertToOriginal(StashItem item)
     {
@@ -581,6 +649,16 @@ public sealed class Editing
             await listing.Refresh();
             if (!outcome.Succeeded)
             {
+                if (outcome.Value is { Undoable: true } partialRevert)
+                {
+                    notices.Raise(
+                        outcome.Failure.Sentence,
+                        "Undo",
+                        () => UndoRevert(partialRevert.Item, partialRevert.RemovedLayers, partialRevert.OriginalSha256, partialRevert.Item.RenderedRevision),
+                        namesAProblem: true);
+                    return outcome.Failure;
+                }
+
                 return Named(outcome.Failure);
             }
 
@@ -704,6 +782,18 @@ public sealed class Editing
 
         if (!saved.Succeeded)
         {
+            // When Undo fails transiently before committing (for example the old render is still held open), keep Undo
+            // offered on the failure notice so the user does not permanently lose their editable layer history (G26).
+            if (saved.Value is null && !saved.Failure.Refused && saved.Failure.Reason != ItemSave.ChangedWhileRendered)
+            {
+                notices.Raise(
+                    saved.Failure.Sentence,
+                    "Undo",
+                    () => UndoRevert(item, removed, under, expectedRenderedRevision),
+                    namesAProblem: true);
+                return Outcome.Done;
+            }
+
             return saved.Failure;
         }
 

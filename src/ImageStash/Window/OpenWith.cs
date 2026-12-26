@@ -597,7 +597,8 @@ public sealed class OpenWith : IDisposable
             return Failed(session, new Failure(OpenWithCopies.ClassifyAction, Path.GetFileName(session.CopyPath), listing.NotOpenReason!));
         }
 
-        var classified = await store.ClassifyOpenWith(session.Id);
+        var result = await store.ClassifyOpenWithWithRecovery(session.Id);
+        var classified = result.Outcome;
         lock (gate)
         {
             // Watched at another path since, or no longer: the answer belongs to a watch that has ended.
@@ -605,6 +606,13 @@ public sealed class OpenWith : IDisposable
             {
                 return Then.Rest;
             }
+        }
+
+        // If classification repaired a stopped unlisted adoption or adoption Undo (or placed its file on disk), refresh
+        // the listing once so the first settled summon shows the item without raising a duplicate notification (G1, G27, R9).
+        if (result.Recovered && classified is not { Succeeded: true, Value: OpenWithCopy.AwaitingAdoption })
+        {
+            await OwnRefresh();
         }
 
         if (!classified.Succeeded)
@@ -625,7 +633,7 @@ public sealed class OpenWith : IDisposable
                 return Then.AskEverySecond;
             case OpenWithCopy.AwaitingAdoption:
                 Answered(session);
-                return await AdoptOnceNoEdit(store, session);
+                return await AdoptOnceNoEdit(store, session, result.Recovered);
             default:
                 Answered(session);
                 return Then.Rest;
@@ -636,7 +644,7 @@ public sealed class OpenWith : IDisposable
     /// The rewrite adopted unless an edit of the item is open or still opening: then it waits for that edit to end
     /// (State: "once no edit is open on the item"; G20), when <see cref="EditingChanged"/> asks again.
     /// </summary>
-    private async Task<Then> AdoptOnceNoEdit(StashStore store, Session session)
+    private async Task<Then> AdoptOnceNoEdit(StashStore store, Session session, bool recovered = false)
     {
         lock (gate)
         {
@@ -645,6 +653,11 @@ public sealed class OpenWith : IDisposable
 
         if (editing.Occupies(session.Id))
         {
+            if (recovered)
+            {
+                await OwnRefresh();
+            }
+
             return Then.Rest;
         }
 
@@ -663,6 +676,12 @@ public sealed class OpenWith : IDisposable
         if (adopted.Succeeded)
         {
             replaced.Raise(adopted.Value!, adopted.Value!.RenderedRevision);
+            return Then.Rest;
+        }
+
+        if (adopted.Value is null && adopted.Failure.Reason == ItemAdoption.NoRewrite)
+        {
+            // Coordinated Save a copy… or another round already reconciled the copy as unchanged: nothing to name.
             return Then.Rest;
         }
 

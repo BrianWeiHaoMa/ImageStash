@@ -1,30 +1,7 @@
-using System.Text.Json;
 using ImageStash.Files;
 using ImageStash.Media;
 
 namespace ImageStash.Store;
-
-/// <summary>What an item's Open with… copy was found to be when it was read (State: Open with…).</summary>
-public enum OpenWithCopy
-{
-    /// <summary>Its bytes are those last recorded, and no rewrite of it awaits adoption.</summary>
-    Unchanged,
-
-    /// <summary>Another program still holds it open, or no file is at its path while one may be replacing it: ask again later.</summary>
-    StillHeld,
-
-    /// <summary>Another program rewrote it with a picture that decodes, which awaits adoption (G27).</summary>
-    AwaitingAdoption,
-}
-
-/// <summary>An item's Open with… session, the item listed or marked deleted, and where its copy is.</summary>
-public sealed record OpenWithSession(long Id, string CopyPath);
-
-/// <summary>An adoption of a rewritten copy the start made, by the item and the revision the adoption names (G27).</summary>
-public sealed record AdoptedAtStart(long Id, long Revision);
-
-/// <summary>Every Open with… session, and the adoptions this start made, which only the first answer after the open carries.</summary>
-public sealed record OpenWithSessions(IReadOnlyList<OpenWithSession> Sessions, IReadOnlyList<AdoptedAtStart> Adoptions);
 
 /// <summary>
 /// Open with…'s copies (State: Open with…; G27), each in a session <see cref="OpenWithBegin"/> began on its item and
@@ -54,12 +31,17 @@ internal static class OpenWithCopies
     /// against the recorded hash: unchanged, awaiting adoption while a rewrite still does, or a rewrite, recorded, that
     /// awaits adoption when it decodes and otherwise is refused as unreadable, naming the copy (G27, G35).
     /// </summary>
-    public static async Task<Outcome<OpenWithCopy>> Classify(StoreThread thread, StoreContext store, long id)
+    public static async Task<Outcome<OpenWithCopy>> Classify(StoreThread thread, StoreContext store, long id) =>
+        (await ClassifyWithRecovery(thread, store, id)).Outcome;
+
+    /// <summary>As <see cref="Classify"/>, also reporting whether a stopped unlisted adoption or Undo became listable.</summary>
+    public static async Task<OpenWithClassifyResult> ClassifyWithRecovery(StoreThread thread, StoreContext store, long id)
     {
         await store.RunningAdoptions.WaitFor(id);
 
-        var classified = await ClassifyLive(thread, store, id, id.ToString(), whileMissing: false);
-        return classified.Succeeded ? Outcome<OpenWithCopy>.Of(classified.Value!.Copy) : classified.Failure;
+        var (classified, recovered) = await ClassifyLiveWithRecovery(thread, store, id, id.ToString(), whileMissing: false);
+        var outcome = classified.Succeeded ? Outcome<OpenWithCopy>.Of(classified.Value!.Copy) : (Outcome<OpenWithCopy>)classified.Failure;
+        return new OpenWithClassifyResult(outcome, recovered);
     }
 
     /// <summary>
@@ -68,13 +50,29 @@ internal static class OpenWithCopies
     /// <paramref name="whileMissing"/>, while no file is at its path, a replacement perhaps half way), for the store's
     /// held-file duration (State: Open with…, G1). The taken file is the caller's to read and discard.
     /// </summary>
-    public static Task<Outcome<Taken>> TakeLive(StoreThread thread, StoreContext store, long id, string gone, string action, bool whileMissing) =>
-        HeldFileRetry.RunSpaced(
+    public static async Task<Outcome<Taken>> TakeLive(StoreThread thread, StoreContext store, long id, string gone, string action, bool whileMissing) =>
+        (await TakeLiveWithRecovery(thread, store, id, gone, action, whileMissing)).Outcome;
+
+    private static async Task<(Outcome<Taken> Outcome, bool Recovered)> TakeLiveWithRecovery(StoreThread thread, StoreContext store, long id, string gone, string action, bool whileMissing)
+    {
+        var anyRecovered = false;
+        var outcome = await HeldFileRetry.RunSpaced(
             store.RetryDuration,
-            () => thread.RunOrClosed(
-                () => TakeOnce(store, id, gone, action),
-                () => Failure.Refusal(action, gone, StoreThread.ClosedReason)),
+            async () =>
+            {
+                var (taken, recovered) = await thread.RunOrClosed(
+                    () => TakeOnce(store, id, gone, action),
+                    () => ((Outcome<Taken>)Failure.Refusal(action, gone, StoreThread.ClosedReason), false));
+                if (recovered)
+                {
+                    anyRecovered = true;
+                }
+
+                return taken;
+            },
             taken => NotTaken(taken, whileMissing));
+        return (outcome, anyRecovered);
+    }
 
     /// <summary>
     /// Every session, listed or marked, with its copy's path, and the adoptions this start made, which the first call
@@ -129,9 +127,13 @@ internal static class OpenWithCopies
         }
 
         var named = new List<Failure>();
-        foreach (var (id, session, _) in sessions.Value!.Where(row => !row.Deleted))
+        foreach (var (id, session, deleted) in sessions.Value!)
         {
-            named.AddRange(ClassifyAtStart(store, id, session));
+            var cleaned = OpenWithRoot.CleanPendingAtStart(store, root, id, session, EndAction, named);
+            if (!deleted)
+            {
+                named.AddRange(ClassifyAtStart(store, id, cleaned));
+            }
         }
 
         var remaining = AllRecorded(store);
@@ -146,9 +148,9 @@ internal static class OpenWithCopies
 
     /// <summary>
     /// Ends the session of a row being removed for good (State: Open with…, "a session ends when its item is deleted"):
-    /// its copy deleted, then its folder when nothing else is in it. A copy that cannot be deleted fails naming
-    /// <paramref name="subject"/>, and the caller keeps the row for the next start. Without a root the copy cannot be
-    /// found; the next open with one clears its folder, which no row then names.
+    /// its known copy, any pending replaced copies, and any interrupted self-write staging file deleted, then each folder
+    /// when nothing else is in it. A copy that cannot be deleted fails naming <paramref name="subject"/>, and the caller
+    /// keeps the row for the next start.
     /// </summary>
     public static Outcome End(StoreContext store, string? session, string subject)
     {
@@ -157,34 +159,45 @@ internal static class OpenWithCopies
             return Outcome.Done;
         }
 
-        var record = OpenWithRecord.Decode(session);
-        var deleted = OpenWithRoot.DeleteCopy(store, root, record.Folder, record.File, EndAction);
-        return deleted.Succeeded ? Outcome.Done : deleted.Failure with { Subject = subject };
+        return OpenWithRoot.EndRecord((act, path, step) => store.RetryHeldFile(act, path, step), root, OpenWithRecord.Decode(session), subject, EndAction);
     }
+
+    /// <summary>Ends every recorded Open with… session of a stash folder being replaced by <see cref="StashImport"/>.</summary>
+    public static Outcome EndAllInReplacedStore(string replacedFolder, string? openWithRoot, MoveFolders.FileStep fileStep, TimeSpan heldFileRetry, CancellationToken cancel = default) =>
+        OpenWithRoot.EndAllInReplacedStore(replacedFolder, openWithRoot, fileStep, heldFileRetry, EndAction, cancel);
 
     /// <summary>
     /// As <see cref="Classify"/>, answering the session as the classification left it, and, asked
     /// <paramref name="whileMissing"/>, waiting out a missing copy as a held one; an item gone from the store is named
     /// <paramref name="gone"/>.
     /// </summary>
-    public static async Task<Outcome<Classified>> ClassifyLive(StoreThread thread, StoreContext store, long id, string gone, bool whileMissing)
+    public static async Task<Outcome<Classified>> ClassifyLive(StoreThread thread, StoreContext store, long id, string gone, bool whileMissing) =>
+        (await ClassifyLiveWithRecovery(thread, store, id, gone, whileMissing)).Outcome;
+
+    private static async Task<(Outcome<Classified> Outcome, bool Recovered)> ClassifyLiveWithRecovery(StoreThread thread, StoreContext store, long id, string gone, bool whileMissing)
     {
         if (store.OpenWithRoot is null)
         {
-            return new Failure(ClassifyAction, gone, NoRoot);
+            return (new Failure(ClassifyAction, gone, NoRoot), false);
         }
 
+        var anyRecovered = false;
         while (true)
         {
-            var taken = await TakeLive(thread, store, id, gone, ClassifyAction, whileMissing);
+            var (taken, takeRecovered) = await TakeLiveWithRecovery(thread, store, id, gone, ClassifyAction, whileMissing);
+            if (takeRecovered)
+            {
+                anyRecovered = true;
+            }
+
             if (!taken.Succeeded)
             {
-                return taken.Failure;
+                return (taken.Failure, anyRecovered);
             }
 
             if (taken.Value!.WorkPath is not { } work)
             {
-                return Outcome<Classified>.Of(new Classified(OpenWithCopy.StillHeld, taken.Value.Session, Missing: !taken.Value.Held));
+                return (Outcome<Classified>.Of(new Classified(OpenWithCopy.StillHeld, taken.Value.Session, Missing: !taken.Value.Held)), anyRecovered);
             }
 
             // Read and discarded off the store's thread, so neither a long decode nor a scanner holding the taken file
@@ -196,37 +209,42 @@ internal static class OpenWithCopies
                 return picture;
             });
             await store.RunningAdoptions.WaitFor(id);
-            var recorded = await thread.RunOrClosed(
+            var (recorded, recordRecovered) = await thread.RunOrClosed(
                 () => RecordClassified(store, id, gone, taken.Value, read),
-                () => Failure.Refusal(ClassifyAction, gone, StoreThread.ClosedReason));
+                () => ((Outcome<Classified?>)Failure.Refusal(ClassifyAction, gone, StoreThread.ClosedReason), false));
+            if (recordRecovered)
+            {
+                anyRecovered = true;
+            }
+
             if (!recorded.Succeeded)
             {
-                return recorded.Failure;
+                return (recorded.Failure, anyRecovered);
             }
 
             if (recorded.Value is { } classified)
             {
-                return Outcome<Classified>.Of(classified);
+                return (Outcome<Classified>.Of(classified), anyRecovered);
             }
 
-            // Another call recorded the session after this take: the take is stale, so the copy is taken again.
+            // Another call recorded the session or ran a coordinated self-write after this take: take again.
         }
     }
 
-    private static Outcome<Taken> TakeOnce(StoreContext store, long id, string gone, string action)
+    private static (Outcome<Taken> Outcome, bool Recovered) TakeOnce(StoreContext store, long id, string gone, string action)
     {
-        var row = ReadRow(store, id, gone, action);
+        var (row, recovered) = ReadRowWithRecovery(store, id, gone, action);
         if (!row.Succeeded)
         {
-            return row.Failure;
+            return (row.Failure, recovered);
         }
 
         if (row.Value!.Session is not { } session)
         {
-            return new Failure(action, row.Value.Named, NoSession);
+            return (new Failure(action, row.Value.Named, NoSession), recovered);
         }
 
-        return Take(store, session, action);
+        return (Take(store, session, action), recovered);
     }
 
     /// <summary>
@@ -253,15 +271,15 @@ internal static class OpenWithCopies
         });
         if (taken.Succeeded)
         {
-            return Outcome<Taken>.Of(new Taken(session, work, Held: false));
+            return Outcome<Taken>.Of(new Taken(session, work, Held: false, store.OpenWithRevision));
         }
 
         // A take that failed part way leaves a partial file, deleted in one attempt here or at the next start's clearing.
         store.TryHeldFileOnce(action, work, () => File.Delete(work));
         return taken.Failure.Reason switch
         {
-            HeldFileRetry.HeldReason => Outcome<Taken>.Of(new Taken(session, null, Held: true)),
-            HeldFileRetry.MissingReason or HeldFileRetry.FolderMissingReason => Outcome<Taken>.Of(new Taken(session, null, Held: false)),
+            HeldFileRetry.HeldReason => Outcome<Taken>.Of(new Taken(session, null, Held: true, store.OpenWithRevision)),
+            HeldFileRetry.MissingReason or HeldFileRetry.FolderMissingReason => Outcome<Taken>.Of(new Taken(session, null, Held: false, store.OpenWithRevision)),
             _ => taken.Failure,
         };
     }
@@ -269,49 +287,89 @@ internal static class OpenWithCopies
     /// <summary>Whether a take is to be tried again: the copy still held, or, asked <paramref name="whileMissing"/>, not at its path.</summary>
     private static bool NotTaken(Outcome<Taken> taken, bool whileMissing) => taken.Value is { WorkPath: null } notTaken && (notTaken.Held || whileMissing);
 
-    private static Outcome<Classified?> RecordClassified(StoreContext store, long id, string gone, Taken taken, Outcome<ReadPicture> read)
+    private static (Outcome<Classified?> Outcome, bool Recovered) RecordClassified(StoreContext store, long id, string gone, Taken taken, Outcome<ReadPicture> read)
     {
         if (!read.Succeeded)
         {
-            return read.Failure;
+            return (read.Failure, false);
         }
 
-        var row = ReadRow(store, id, gone, ClassifyAction);
+        var (row, recovered) = ReadRowWithRecovery(store, id, gone, ClassifyAction);
         if (!row.Succeeded)
         {
-            return row.Failure;
+            return (row.Failure, recovered);
         }
 
-        if (row.Value!.Session != taken.Session)
+        if (row.Value!.Session != taken.Session || store.OpenWithRevision != taken.OpenWithRevision)
         {
-            return Outcome<Classified?>.Of(null);
+            return (Outcome<Classified?>.Of(null), recovered);
         }
 
-        return Recorded(store, id, taken.Session, read.Value!);
+        return (Recorded(store, id, taken.Session, read.Value!), recovered);
     }
 
     /// <summary>
-    /// What the copy's bytes, read, make of the session: unchanged, or awaiting adoption while the mark stands, for the
-    /// recorded hash; otherwise a rewrite, whose hash is recorded in one transaction, the mark set when it decodes and
-    /// cleared when it does not, which is refused naming the copy as unreadable (G27, G35).
+    /// What the copy's bytes, read, make of the session: reconciles any interrupted ImageStash <c>Save a copy…</c> write
+    /// (<see cref="OpenWithRecord.SelfWrite"/>) before judging rewrites; unchanged, or awaiting adoption while the mark
+    /// stands, for the recorded hash; otherwise a rewrite, whose hash is recorded in one transaction, the mark set when
+    /// it decodes and cleared when it does not, which is refused naming the copy as unreadable (G27, G28, G35).
     /// </summary>
     private static Outcome<Classified?> Recorded(StoreContext store, long id, OpenWithRecord session, ReadPicture read)
     {
         var sha256 = Convert.ToHexString(read.Sha256);
-        if (sha256 == session.Sha256)
+        var (reconciled, effectiveSession, abandonedTemp) = OpenWithSelfWrite.ReconcileAtClassify(store, id, session, sha256, ClassifyAction);
+        if (!reconciled.Succeeded)
         {
-            return Outcome<Classified?>.Of(new Classified(session.Awaiting ? OpenWithCopy.AwaitingAdoption : OpenWithCopy.Unchanged, session, Missing: false));
+            return reconciled.Failure;
+        }
+
+        if (reconciled.Value is { } selfWritten)
+        {
+            return Outcome<Classified?>.Of(new Classified(OpenWithCopy.Unchanged, selfWritten, Missing: false));
+        }
+
+        var nextBase = abandonedTemp is null ? effectiveSession with { SelfWrite = null } : effectiveSession.WithPendingDelete(abandonedTemp) with { SelfWrite = null };
+        if (sha256 == effectiveSession.Sha256)
+        {
+            var current = effectiveSession;
+            if (session.SelfWrite is not null)
+            {
+                var saved = store.Change(ClassifyAction, () =>
+                    store.Execute("UPDATE items SET open_with_session = $session WHERE id = $id", ("$session", nextBase.Encode()), ("$id", id)));
+                if (!saved.Succeeded)
+                {
+                    return saved.Failure;
+                }
+
+                store.OpenWithRevision++;
+                current = OpenWithSelfWrite.DeleteAbandonedTemp(store, id, nextBase, abandonedTemp, ClassifyAction);
+            }
+
+            return Outcome<Classified?>.Of(new Classified(current.Awaiting ? OpenWithCopy.AwaitingAdoption : OpenWithCopy.Unchanged, current, Missing: false));
         }
 
         if (read.Facts is null)
         {
-            return RecordUnreadable(store, id, session, sha256);
+            var unreadable = RecordUnreadable(store, id, nextBase, sha256);
+            if (unreadable.Reason == MediaDecoder.UnreadableReason)
+            {
+                OpenWithSelfWrite.DeleteAbandonedTemp(store, id, nextBase with { Sha256 = sha256, Awaiting = false }, abandonedTemp, ClassifyAction);
+            }
+
+            return unreadable;
         }
 
-        var rewritten = session with { Sha256 = sha256, Awaiting = true };
+        var rewritten = nextBase with { Sha256 = sha256, Awaiting = true };
         var changed = store.Change(ClassifyAction, () =>
             store.Execute("UPDATE items SET open_with_session = $session WHERE id = $id", ("$session", rewritten.Encode()), ("$id", id)));
-        return changed.Succeeded ? Outcome<Classified?>.Of(new Classified(OpenWithCopy.AwaitingAdoption, rewritten, Missing: false)) : changed.Failure;
+        if (!changed.Succeeded)
+        {
+            return changed.Failure;
+        }
+
+        store.OpenWithRevision++;
+        rewritten = OpenWithSelfWrite.DeleteAbandonedTemp(store, id, rewritten, abandonedTemp, ClassifyAction);
+        return Outcome<Classified?>.Of(new Classified(OpenWithCopy.AwaitingAdoption, rewritten, Missing: false));
     }
 
     /// <summary>
@@ -320,9 +378,14 @@ internal static class OpenWithCopies
     /// </summary>
     public static Failure RecordUnreadable(StoreContext store, long id, OpenWithRecord session, string sha256)
     {
-        var unmarked = session with { Sha256 = sha256, Awaiting = false };
+        var unmarked = session with { Sha256 = sha256, Awaiting = false, SelfWrite = null };
         var changed = store.Change(ClassifyAction, () =>
             store.Execute("UPDATE items SET open_with_session = $session WHERE id = $id", ("$session", unmarked.Encode()), ("$id", id)));
+        if (changed.Succeeded)
+        {
+            store.OpenWithRevision++;
+        }
+
         return changed.Succeeded ? new Failure(ClassifyAction, session.File, MediaDecoder.UnreadableReason) : changed.Failure!;
     }
 
@@ -344,9 +407,10 @@ internal static class OpenWithCopies
 
         if (taken.Value.WorkPath is not { } work)
         {
-            // Keep the session when its folder still holds sibling files (an external editor's in-progress .tmp/.bak).
-            // Delete only non-recursively so a sibling created in this instant is never destroyed (G27, G28).
-            if (OpenWithRoot.HasEntries(store.OpenWithRoot!, session.Folder)
+            // Keep the session when its folder still holds sibling files (an external editor's in-progress .tmp/.bak)
+            // or when earlier replaced copies are still owed cleanup in PendingDeletes so the next start deletes them.
+            if (session.PendingDeletes is { Count: > 0 }
+                || OpenWithRoot.HasEntries(store.OpenWithRoot!, session.Folder)
                 || !OpenWithRoot.TryDeleteIfEmpty(store.OpenWithRoot!, session.Folder))
             {
                 return [];
@@ -366,7 +430,7 @@ internal static class OpenWithCopies
         if (settled.Value)
         {
             // The taken file is the one adopted, as a live adoption's take is.
-            return ItemAdoption.AdoptAtStart(store, id, taken.Value with { Session = classified.Value!.Session }, work, read.Value!);
+            return ItemAdoption.AdoptAtStart(store, id, taken.Value with { Session = classified.Value!.Session, OpenWithRevision = store.OpenWithRevision }, work, read.Value!);
         }
 
         WorkFolder.Discard(store, work);
@@ -377,12 +441,15 @@ internal static class OpenWithCopies
     /// The row of identity <paramref name="id"/> as the stash lists it, with its session; refused by name as no longer in
     /// the stash when it is gone (named <paramref name="gone"/>), marked deleted, or not listed.
     /// </summary>
-    public static Outcome<SessionRow> ReadRow(StoreContext store, long id, string gone, string action)
+    public static Outcome<SessionRow> ReadRow(StoreContext store, long id, string gone, string action) =>
+        ReadRowWithRecovery(store, id, gone, action).Row;
+
+    private static (Outcome<SessionRow> Row, bool Recovered) ReadRowWithRecovery(StoreContext store, long id, string gone, string action)
     {
         var recovered = PendingStepRecovery.RecoverUnlistedAdoption(store, id, action);
         if (!recovered.Succeeded)
         {
-            return recovered.Failure;
+            return (recovered.Failure, recovered.Value);
         }
 
         var read = store.Read(action, () => store.Query(
@@ -393,15 +460,16 @@ internal static class OpenWithCopies
             ("$id", id)));
         if (!read.Succeeded)
         {
-            return read.Failure;
+            return (read.Failure, recovered.Value);
         }
 
-        return read.Value! switch
+        Outcome<SessionRow> row = read.Value! switch
         {
-            [{ Item: { } item } row] => Outcome<SessionRow>.Of(new SessionRow(item, row.Named, row.Session)),
-            [var row] => new Failure(action, row.Named, ItemFactChange.NotInStash),
+            [{ Item: { } item } found] => Outcome<SessionRow>.Of(new SessionRow(item, found.Named, found.Session)),
+            [var found] => new Failure(action, found.Named, ItemFactChange.NotInStash),
             _ => new Failure(action, gone, ItemFactChange.NotInStash),
         };
+        return (row, recovered.Value);
     }
 
     /// <summary>Every row's session, marked rows' too, with whether the row is marked deleted.</summary>
@@ -411,27 +479,11 @@ internal static class OpenWithCopies
             r => (r.GetInt64(0), OpenWithRecord.Decode(r.GetString(1)), r.GetBoolean(2))));
 
     /// <summary>A copy taken into <c>.work\</c> at <see cref="WorkPath"/>; or not taken: still <see cref="Held"/>, or missing.</summary>
-    internal sealed record Taken(OpenWithRecord Session, string? WorkPath, bool Held);
+    internal sealed record Taken(OpenWithRecord Session, string? WorkPath, bool Held, long OpenWithRevision);
 
     /// <summary>What a classification found, with the session as it left it; when still held, whether the copy was in fact missing.</summary>
     internal sealed record Classified(OpenWithCopy Copy, OpenWithRecord Session, bool Missing);
 
     /// <summary>A listed item, the name a failure gives it, and its session, if any.</summary>
     internal sealed record SessionRow(StashItem Item, string Named, OpenWithRecord? Session);
-}
-
-/// <summary>
-/// An item's Open with… session as its row records it (<c>open_with_session</c>, State: Open with…): the session's folder
-/// under the root, the copy's file name in it, the SHA-256 last recorded for the copy, and whether a rewrite of it
-/// awaits adoption.
-/// </summary>
-internal sealed record OpenWithRecord(string Folder, string File, string Sha256, bool Awaiting)
-{
-    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-
-    public string CopyPath(string root) => Path.Combine(root, Folder, File);
-
-    public string Encode() => JsonSerializer.Serialize(this, Json);
-
-    public static OpenWithRecord Decode(string json) => JsonSerializer.Deserialize<OpenWithRecord>(json, Json)!;
 }

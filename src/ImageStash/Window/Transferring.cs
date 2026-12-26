@@ -507,7 +507,7 @@ public sealed class Transferring
     private async Task<bool> FinishedAfterFailure(StashStore spent, string folder, Failure failure)
     {
         notices.Raise(failure);
-        foreach (var each in await StashImport.FinishAtStart(keeper, recycleBin, folder, heldFileRetry))
+        foreach (var each in await StashImport.FinishAtStart(keeper, recycleBin, folder, heldFileRetry, spent.OpenWithRoot))
         {
             notices.Raise(each);
         }

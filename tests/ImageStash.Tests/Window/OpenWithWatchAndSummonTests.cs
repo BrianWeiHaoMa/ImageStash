@@ -112,4 +112,64 @@ public sealed class OpenWithWatchAndSummonTests
         await listed.Summon();
         Assert.IsFalse(listed.OpenWith.Running);
     }
+
+    [TestMethod]
+    public async Task FirstSettledSummonRefreshesWhenUnlistedAdoptionPlacesFileThenHitsDatabaseRefusal()
+    {
+        using var listed = await ListedStash.Open();
+        var cat = await listed.Stash.ImportFixture("cat", "still.png");
+        await listed.Listing.Refresh();
+        listed.Dialogs.OpenWithAnswer = () => Task.FromResult(Outcome.Done);
+        Assert.IsTrue((await listed.OpenWith.Begin(null!, cat, _ => { })).Succeeded);
+        var copy = listed.Dialogs.OpenedWith.Single();
+        await Handing.Eventually(() => !listed.OpenWith.Running);
+
+        var rewrite = MediaFixtures.DistinctPng(81, 11, 9);
+        List<FileStream> holds = [];
+        var previous = listed.Stash.Reader;
+        try
+        {
+            // Stall adoption after moving the old picture aside (item temporarily unlisted) by holding the staged file.
+            listed.Stash.Reader = OpenedWith.Holding(holds);
+            await OpenedWith.RewriteWhenFree(copy, rewrite);
+            await OpenedWith.Eventually(listed, () => listed.Notifications.Shown.Count == 1 && !listed.OpenWith.Running);
+        }
+        finally
+        {
+            listed.Stash.Reader = previous;
+            holds.ForEach(hold => hold.Dispose());
+        }
+
+        // AdoptOnceNoEdit's OwnRefresh already left Listing.Items empty without calling a new Listing.Refresh()
+        // (which would trigger OpenWith.ListingChanged() prematurely before the trigger is installed).
+        Assert.IsEmpty(listed.Listing.Items, "stalled adoption is temporarily unlisted before summon");
+
+        // Allow file placement to succeed, but refuse only the final SQLite completion UPDATE (clearing pending_steps).
+        listed.Stash.SqlWhileOpen(
+            """
+            CREATE TRIGGER fail_adopt_complete
+            BEFORE UPDATE ON items
+            WHEN NEW.pending_steps IS NULL AND OLD.pending_steps IS NOT NULL
+            BEGIN
+                SELECT RAISE(ABORT, 'adopt completion refused');
+            END;
+            """);
+
+        try
+        {
+            // Listing.Summoned loads the still-unlisted empty listing first, then raises Listing.Changed / CheckOnSummon;
+            // only RecoverUnlistedAdoption returning FailAfterCommit(..., true) -> OwnRefresh makes the listing show cat.
+            await listed.Listing.Summoned(flyout: true);
+            listed.OpenWith.CheckOnSummon();
+            await Handing.Eventually(() => !listed.OpenWith.Running && listed.Listing.Settled);
+        }
+        finally
+        {
+            listed.Stash.SqlWhileOpen("DROP TRIGGER IF EXISTS fail_adopt_complete;");
+        }
+
+        Assert.HasCount(1, listed.Listing.Items, "first settled summon refreshes once the placed file makes the item listable (G1, G27)");
+        Assert.AreEqual(cat.Id, listed.Listing.Items.Single().Id);
+        Assert.IsEmpty(listed.Notifications.Shown.Where(n => n.Text.StartsWith("Replaced ")), "no duplicate adoption-success notification raised");
+    }
 }

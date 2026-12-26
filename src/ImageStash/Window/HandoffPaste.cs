@@ -152,6 +152,7 @@ public sealed partial class Handoff
 
         var stoodOn = hide.StoodOn;
         var replacements = listing.Replacements;
+        using var newWrite = TrackNewWrite();
         await oneWriteAtATime.WaitAsync();
         try
         {

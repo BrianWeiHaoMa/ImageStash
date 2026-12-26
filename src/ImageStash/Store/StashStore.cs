@@ -474,6 +474,16 @@ public sealed class StashStore : IDisposable
     /// </summary>
     public Task<Outcome<OpenWithCopy>> ClassifyOpenWith(long id) => OpenWithCopies.Classify(thread, store, id);
 
+    /// <summary>As <see cref="ClassifyOpenWith"/>, also reporting whether a stopped unlisted adoption or Undo became listable.</summary>
+    internal Task<OpenWithClassifyResult> ClassifyOpenWithWithRecovery(long id) => OpenWithCopies.ClassifyWithRecovery(thread, store, id);
+
+    /// <summary>The folder keeping Open with… copies outside the stash folder, or null when this store keeps none.</summary>
+    internal string? OpenWithRoot => store.OpenWithRoot;
+
+    /// <summary>Copies <paramref name="current"/>'s finished picture to <paramref name="chosen"/>, coordinating if <paramref name="chosen"/> targets a watched Open with… copy.</summary>
+    internal Task<Outcome> SaveACopyCoordinatingOpenWith(StashItem current, string chosen, bool confirmed, TimeSpan heldFileRetry) =>
+        OpenWithSelfWrite.Copy(thread, store, current, chosen, confirmed, heldFileRetry);
+
     /// <summary>
     /// Adopts the rewrite of the item's Open with… copy that awaits adoption (G27): the bytes taken from the copy now
     /// become the item's original and finished picture under its name with their own format's extension, its layers

@@ -679,7 +679,7 @@ public sealed class ListedStash : IDisposable
         whileClosed?.Invoke(Stash);
         var started = new ListedStash(Stash, Stash.Clock, opener: null);
         var applied = TravellingSettings.Of(started.Settings.Current);
-        started.StartFailures.AddRange(await StashImport.FinishAtStart(started.Settings, Stash.RecycleBin, Stash.Folder.Root, Stash.Retry));
+        started.StartFailures.AddRange(await StashImport.FinishAtStart(started.Settings, Stash.RecycleBin, Stash.Folder.Root, Stash.Retry, Stash.OpenWithRoot));
         StartOpening.ApplyFinishedImport(applied, started.Settings.Current, started.ApplyTravelling);
         if (started.Settings.Current.ImportPending is not null)
         {

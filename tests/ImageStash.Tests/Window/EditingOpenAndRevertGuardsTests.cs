@@ -476,6 +476,194 @@ public sealed class EditingOpenAndRevertGuardsTests
         listed.Editing.Cancel();
     }
 
+    [TestMethod]
+    public async Task MenuRevertFailingOnHeldRenderAfterOriginalPublishedNamesFailureAndOffersWorkingUndo()
+    {
+        using var listed = await ListedStash.Open();
+        var original = await listed.Stash.ImportFixture("cat", "still.webp");
+        var edited = (await listed.Stash.SaveEdit(original, EditedItems.Arrow)).Value!;
+        await listed.Listing.Refresh();
+        Assert.AreEqual("cat.png", edited.FileName);
+
+        Outcome reverted;
+        Notice retryNotice;
+        using (new FileStream(edited.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            reverted = await listed.Editing.RevertToOriginal(edited);
+            Assert.IsFalse(reverted.Succeeded, "held finished PNG must fail menu Revert");
+            var notice = listed.Notices.Shown.Single();
+            Assert.IsTrue(notice.NamesAProblem, "failure notice stays past its time (G16, G35)");
+            Assert.AreEqual(reverted.Failure!.Sentence, notice.Text, "notice names the Revert failure verbatim");
+            Assert.AreEqual("Undo", notice.UndoLabel, "late-failure menu Revert still offers Undo (G26)");
+            Assert.IsFalse(listed.Listing.Items.Single().Edited, "original is already visible on disk");
+            Assert.IsEmpty(listed.Clipboard.WrittenAgain, "no clipboard refresh after live failure");
+
+            // Clicking Undo while the original hold STILL persists must not permanently lose Undo (G26).
+            await listed.Notices.Undo(notice);
+            retryNotice = listed.Notices.Shown.Single();
+            Assert.IsTrue(retryNotice.NamesAProblem);
+            Assert.AreEqual("Undo", retryNotice.UndoLabel, "Undo stays offered when clicking Undo hits the same transient hold");
+        }
+
+        // Once the hold has cleared, Undo restores the layers and reopening Edit shows the arrow live and editable.
+        await listed.Notices.Undo(retryNotice);
+
+        var restored = (await listed.Stash.Store!.ForEdit(original.Id)).Value!;
+        Assert.IsTrue(restored.Item.Edited, "Undo restored the edited state");
+        Assert.AreEqual(EditedItems.Arrow, restored.Layers);
+        Assert.IsEmpty(EditedItems.Row(listed.Stash, original.Id).Steps);
+
+        Assert.IsTrue((await listed.Editing.Open(listed.Listing.Items.Single(), EditOrigin.Grid)).Succeeded);
+        Assert.AreEqual(EditedItems.Arrow, listed.Editing.Session!.Layers, "restored arrow is live and editable in the editor");
+        listed.Editing.Cancel();
+    }
+
+    [TestMethod]
+    [DataRow("still.webp")]
+    [DataRow("still.png")]
+    public async Task MenuRevertFailingOnFinalDatabaseUpdateAfterPublicationNamesFailureAndOffersWorkingUndo(string fixture)
+    {
+        using var listed = await ListedStash.Open();
+        var original = await listed.Stash.ImportFixture("cat", fixture);
+        var edited = (await listed.Stash.SaveEdit(original, EditedItems.Arrow)).Value!;
+        await listed.Listing.Refresh();
+
+        // Force only CompleteRevert's final UPDATE (clearing pending_steps on an empty-layer revert) to fail.
+        listed.Stash.SqlWhileOpen(
+            """
+            CREATE TRIGGER fail_complete_revert
+            BEFORE UPDATE ON items
+            WHEN NEW.pending_steps IS NULL AND OLD.pending_steps IS NOT NULL AND NEW.layers = '[]'
+            BEGIN
+                SELECT RAISE(ABORT, 'final revert update refused');
+            END;
+            """);
+
+        Outcome reverted;
+        try
+        {
+            reverted = await listed.Editing.RevertToOriginal(edited);
+        }
+        finally
+        {
+            listed.Stash.SqlWhileOpen("DROP TRIGGER IF EXISTS fail_complete_revert;");
+        }
+
+        Assert.IsFalse(reverted.Succeeded, "refused final database update must fail menu Revert");
+        var notice = listed.Notices.Shown.Single();
+        Assert.IsTrue(notice.NamesAProblem, "failure notice stays past its time (G16, G35)");
+        Assert.AreEqual(reverted.Failure!.Sentence, notice.Text);
+        Assert.AreEqual("Undo", notice.UndoLabel, "final-update menu Revert failure still offers Undo (G26)");
+        Assert.IsFalse(listed.Listing.Items.Single().Edited, "original is already visible on disk");
+
+        await listed.Notices.Undo(notice);
+
+        var restored = (await listed.Stash.Store!.ForEdit(original.Id)).Value!;
+        Assert.IsTrue(restored.Item.Edited);
+        Assert.AreEqual(EditedItems.Arrow, restored.Layers);
+        Assert.IsEmpty(EditedItems.Row(listed.Stash, original.Id).Steps);
+
+        Assert.IsTrue((await listed.Editing.Open(listed.Listing.Items.Single(), EditOrigin.Grid)).Succeeded);
+        Assert.AreEqual(EditedItems.Arrow, listed.Editing.Session!.Layers, "restored arrow is live and editable after reopening");
+        listed.Editing.Cancel();
+    }
+
+    [TestMethod]
+    public async Task MenuRevertRetryAfterPrePublicationFailureHittingHeldRenderOffersWorkingUndo()
+    {
+        using var listed = await ListedStash.Open();
+        var original = await listed.Stash.ImportFixture("cat", "still.webp");
+        var edited = (await listed.Stash.SaveEdit(original, EditedItems.Arrow)).Value!;
+        await listed.Listing.Refresh();
+
+        using (new FileStream(listed.Stash.Folder.InOriginals("cat.webp"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Assert.IsFalse((await listed.Editing.RevertToOriginal(edited)).Succeeded);
+        }
+
+        Assert.IsNull(listed.Notices.Shown.Single().UndoLabel, "pre-publication failure offers no Undo");
+
+        Outcome retried;
+        using (new FileStream(edited.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            retried = await listed.Editing.RevertToOriginal(listed.Listing.Items.Single());
+        }
+
+        Assert.IsFalse(retried.Succeeded);
+        var lateNotice = listed.Notices.Shown.Last();
+        Assert.IsTrue(lateNotice.NamesAProblem);
+        Assert.AreEqual(retried.Failure!.Sentence, lateNotice.Text);
+        Assert.AreEqual("Undo", lateNotice.UndoLabel, "retry that moved original then failed render delete offers working Undo");
+
+        await listed.Notices.Undo(lateNotice);
+        var restored = (await listed.Stash.Store!.ForEdit(original.Id)).Value!;
+        Assert.IsTrue(restored.Item.Edited);
+        Assert.AreEqual(EditedItems.Arrow, restored.Layers);
+    }
+
+    [TestMethod]
+    public async Task MenuRevertFailingOnHeldRenderBlocksStaleUndoAfterALaterEdit()
+    {
+        using var listed = await ListedStash.Open();
+        var original = await listed.Stash.ImportFixture("cat", "still.webp");
+        var edited = (await listed.Stash.SaveEdit(original, EditedItems.Arrow)).Value!;
+        await listed.Listing.Refresh();
+
+        using (new FileStream(edited.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Assert.IsFalse((await listed.Editing.RevertToOriginal(edited)).Succeeded);
+        }
+
+        var notice = listed.Notices.Shown.Single();
+        Assert.AreEqual("Undo", notice.UndoLabel);
+
+        // User opens the reverted item and saves a new Hide layer before pressing Undo on the old Revert notice.
+        Assert.IsTrue((await listed.Editing.Open(listed.Listing.Items.Single(), EditOrigin.Grid)).Succeeded);
+        var session = listed.Editing.Session!;
+        session.Tool = session.Hide();
+        session.DragThrough((1, 1), (4, 3));
+        var newerLayers = session.Layers;
+        Assert.IsTrue((await listed.Editing.Save()).Succeeded);
+
+        await listed.Notices.Undo(notice);
+
+        var after = (await listed.Stash.Store!.ForEdit(original.Id)).Value!;
+        Assert.AreEqual(newerLayers, after.Layers, "stale Undo must not clobber a genuinely later edit (G25, G26)");
+        var expectedRefusal = new Failure(ItemSave.Action, "cat", ItemSave.ChangedWhileRendered).Sentence;
+        CollectionAssert.Contains(listed.Notices.Shown.Select(n => n.Text).ToList(), expectedRefusal);
+    }
+
+    [TestMethod]
+    [DataRow("still.webp")]
+    [DataRow("still.png")]
+    public async Task MenuRevertFailingBeforePublicationPermitsRetryWithoutFalseUndo(string fixture)
+    {
+        using var listed = await ListedStash.Open();
+        var original = await listed.Stash.ImportFixture("cat", fixture);
+        var edited = (await listed.Stash.SaveEdit(original, EditedItems.Arrow)).Value!;
+        await listed.Listing.Refresh();
+        var originalInOriginals = listed.Stash.Folder.InOriginals("cat" + Path.GetExtension(fixture));
+
+        Outcome refused;
+        using (new FileStream(originalInOriginals, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            refused = await listed.Editing.RevertToOriginal(edited);
+        }
+
+        Assert.IsFalse(refused.Succeeded);
+        var failNotice = listed.Notices.Shown.Single();
+        Assert.IsTrue(failNotice.NamesAProblem);
+        Assert.IsNull(failNotice.UndoLabel, "pre-publication failure offers no Undo while edit is still visible");
+        Assert.IsTrue(listed.Listing.Items.Single().Edited, "item remains edited so retry is available");
+
+        // Retry after releasing the hold completes the Revert with a working Undo.
+        var retried = await listed.Editing.RevertToOriginal(listed.Listing.Items.Single());
+        Assert.IsTrue(retried.Succeeded, retried.Failure?.Sentence);
+        var okNotice = listed.Notices.Shown.Last(n => n.UndoLabel == "Undo");
+        await listed.Notices.Undo(okNotice);
+        Assert.AreEqual(EditedItems.Arrow, (await listed.Stash.Store!.ForEdit(original.Id)).Value!.Layers);
+    }
+
     private sealed class HoldSlot : IDisposable
     {
         public IDisposable? Hold { get; set; }

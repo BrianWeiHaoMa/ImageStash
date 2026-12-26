@@ -278,4 +278,187 @@ public sealed class EditingSavedPictureTests
         }
         await Consumers(listed, saved, layers);
     }
+
+    [TestMethod]
+    [DataRow(false, DisplayName = "Save")]
+    [DataRow(true, DisplayName = "Save as new item")]
+    public async Task ConsecutiveEditPersistsImmediatelyWhilePreviousEditsClipboardRefreshIsHeldPending(bool saveAsNew)
+    {
+        using var listed = await ListedStash.Open();
+        var itemA = await listed.Stash.ImportFixture("alpha", "still.png");
+        var itemB = await listed.Stash.ImportFixture("beta", "photo.jpg");
+        await listed.Listing.Refresh();
+        Assert.IsTrue((await listed.Handoff.Copy(null!, [itemA])).Succeeded);
+        var usesBefore = listed.Uses();
+
+        var holdRefreshA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        listed.Clipboard.HoldWriteAgain = holdRefreshA.Task;
+        Task<Outcome>? savingA = null;
+        try
+        {
+            // Edit A (Shrink) and press Save; wait until A's clipboard refresh is blocked in WriteAgain.
+            Assert.IsTrue((await listed.Editing.Open(itemA, EditOrigin.Grid)).Succeeded);
+            listed.Editing.Session!.Shrink = Shrink.Half;
+            savingA = listed.Editing.Save();
+            await Until(() => listed.Clipboard.WrittenAgain.Count == 1 && !listed.Editing.IsOpen, "A did not reach held clipboard refresh");
+
+            // While A's clipboard refresh is STILL pending, edit B, add a Black box, and run Save or Save as new item.
+            Assert.IsTrue((await listed.Editing.Open(itemB, EditOrigin.Grid)).Succeeded);
+            var sessionB = listed.Editing.Session!;
+            sessionB.Tool = sessionB.Hide();
+            sessionB.Hide().Choose(HideKind.Black);
+            sessionB.DragThrough((1, 1), (4, 3));
+            var layersB = sessionB.Layers;
+
+            var savedB = await (saveAsNew ? listed.Editing.SaveAsNewItem() : listed.Editing.Save()).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.IsTrue(savedB.Succeeded, savedB.Failure?.Sentence);
+
+            if (saveAsNew)
+            {
+                Assert.IsTrue(listed.Editing.IsOpen, "Save as new item keeps the editor open on B's new copy (G26)");
+                var copyB = listed.Editing.Session!.Item;
+                Assert.AreNotEqual(itemB.Id, copyB.Id);
+                Assert.HasCount(3, await listed.Stash.All(), "exactly one new item created");
+                Assert.AreEqual(layersB, (await listed.Stash.Store!.ForEdit(copyB.Id)).Value!.Layers);
+                Assert.IsFalse((await listed.Stash.Store.ForEdit(itemB.Id)).Value!.Item.Edited, "original B stays untouched");
+
+                // Releasing A's delayed refresh must not alter B's active editor session.
+                holdRefreshA.TrySetResult();
+                Assert.IsTrue((await savingA).Succeeded);
+                Assert.IsTrue(listed.Editing.IsOpen);
+                Assert.AreEqual(copyB.Id, listed.Editing.Session!.Item.Id, "delayed refresh of A never alters active editor B");
+                listed.Editing.Cancel();
+            }
+            else
+            {
+                Assert.IsFalse(listed.Editing.IsOpen, "Save closes B's editor immediately (G26)");
+                Assert.HasCount(2, await listed.Stash.All());
+                var storedB = (await listed.Stash.Store!.ForEdit(itemB.Id)).Value!;
+                Assert.AreEqual(layersB, storedB.Layers, "B's layers persisted once while A's refresh waited");
+                Assert.AreEqual(1, storedB.Item.RenderedRevision);
+
+                holdRefreshA.TrySetResult();
+                Assert.IsTrue((await savingA).Succeeded);
+            }
+        }
+        finally
+        {
+            listed.Clipboard.HoldWriteAgain = null;
+            holdRefreshA.TrySetResult();
+            if (savingA is not null)
+            {
+                await savingA;
+            }
+        }
+
+        Assert.HasCount(1, listed.Clipboard.WrittenAgain, "only A was on the clipboard");
+        Assert.AreEqual(itemA.Id, listed.Clipboard.WrittenAgain.Single().SavedItem);
+        Assert.AreEqual(usesBefore, listed.Uses(), "clipboard refresh records no extra use (G10)");
+    }
+
+    [TestMethod]
+    public async Task ConsecutiveSavesOfTwoItemsBothOnClipboardKeepClipboardRefreshesOrdered()
+    {
+        using var listed = await ListedStash.Open();
+        var itemA = await listed.Stash.ImportFixture("alpha", "still.png");
+        var itemB = await listed.Stash.ImportFixture("beta", "photo.jpg");
+        await listed.Listing.Refresh();
+        Assert.IsTrue((await listed.Handoff.Copy(null!, [itemA, itemB])).Succeeded);
+
+        var holdRefreshA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        listed.Clipboard.HoldWriteAgain = holdRefreshA.Task;
+        Task<Outcome>? savingA = null;
+        Task<Outcome>? savingB = null;
+        try
+        {
+            Assert.IsTrue((await listed.Editing.Open(itemA, EditOrigin.Grid)).Succeeded);
+            listed.Editing.Session!.Shrink = Shrink.Half;
+            savingA = listed.Editing.Save();
+            await Until(() => listed.Clipboard.WrittenAgain.Count == 1 && !listed.Editing.IsOpen, "A did not reach held clipboard refresh");
+
+            // While A's refresh holds the clipboard gate, save B: B persists and closes immediately, then refreshes after A.
+            Assert.IsTrue((await listed.Editing.Open(itemB, EditOrigin.Grid)).Succeeded);
+            listed.Editing.Session!.Shrink = Shrink.Half;
+            savingB = listed.Editing.Save();
+            await Until(() => !listed.Editing.IsOpen && listed.Listing.Items.Any(i => i.Id == itemB.Id && i.RenderedRevision == 1), "B did not persist while A's refresh waited");
+            Assert.HasCount(1, listed.Clipboard.WrittenAgain, "B's clipboard refresh waits behind A's in order");
+        }
+        finally
+        {
+            listed.Clipboard.HoldWriteAgain = null;
+            holdRefreshA.TrySetResult();
+            if (savingA is not null)
+            {
+                await savingA;
+            }
+
+            if (savingB is not null)
+            {
+                await savingB;
+            }
+        }
+
+        Assert.HasCount(2, listed.Clipboard.WrittenAgain, "both refreshes ran in order");
+        Assert.AreEqual(itemA.Id, listed.Clipboard.WrittenAgain[0].SavedItem);
+        Assert.AreEqual(itemB.Id, listed.Clipboard.WrittenAgain[1].SavedItem);
+    }
+
+    [TestMethod]
+    public async Task HandoffReportsWritingOrRefreshingWhileRefreshIsQueuedBehindHeldCopyText()
+    {
+        using var listed = await ListedStash.Open();
+        var itemA = await listed.Stash.ImportFixture("alpha", "still.png");
+        await listed.Listing.Refresh();
+        Assert.IsTrue((await listed.Handoff.Copy(null!, [itemA])).Succeeded);
+
+        var holdText = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdRefresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var textStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        listed.Clipboard.HoldWriteText = holdText.Task;
+        listed.Clipboard.HoldWriteAgain = holdRefresh.Task;
+        listed.Clipboard.WriteTextFailure = new Failure("Copy search", "the clipboard", "it is held open by another program");
+        listed.Clipboard.AtWriteText = () => textStarted.TrySetResult();
+
+        Task<Outcome>? copyText = null;
+        Task<Outcome>? saving = null;
+        try
+        {
+            copyText = listed.Handoff.CopyText(null!, "Copy search", "alpha");
+            await textStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.IsTrue((await listed.Editing.Open(itemA, EditOrigin.Grid)).Succeeded);
+            listed.Editing.Session!.Shrink = Shrink.Half;
+            saving = listed.Editing.Save();
+            await Until(() => !listed.Editing.IsOpen, "editor did not close while refresh queued behind held CopyText");
+
+            // CopyText never sets Handoff.Busy, yet WritingOrRefreshing must be true so Move/Import waits (G26, G36).
+            Assert.IsNull(listed.Handoff.Busy);
+            Assert.IsTrue(listed.Handoff.WritingOrRefreshing, "Handoff must still report active work so Move/Import waits for queued refresh (G26, G36)");
+
+            // Release CopyText: WritingOrRefreshing must remain true continuously as the queued refresh enters WriteAgain.
+            holdText.TrySetResult();
+            await copyText;
+            await Until(() => listed.Clipboard.WrittenAgain.Count == 1, "queued refresh did not reach WriteAgain");
+            Assert.IsTrue(listed.Handoff.WritingOrRefreshing);
+        }
+        finally
+        {
+            listed.Clipboard.HoldWriteText = null;
+            listed.Clipboard.HoldWriteAgain = null;
+            holdText.TrySetResult();
+            holdRefresh.TrySetResult();
+            if (copyText is not null)
+            {
+                await copyText;
+            }
+
+            if (saving is not null)
+            {
+                await saving;
+            }
+        }
+
+        Assert.IsFalse(listed.Handoff.WritingOrRefreshing);
+        Assert.HasCount(1, listed.Clipboard.WrittenAgain, "queued refresh ran once held CopyText timed out without altering the clipboard");
+    }
 }

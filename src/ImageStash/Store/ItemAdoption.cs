@@ -46,12 +46,9 @@ internal static class ItemAdoption
             return new Failure(Action, gone, OpenWithCopies.NoRoot);
         }
 
-        // Wait for any already-running adoption or Undo on this item before registering ourselves (never waiting on self).
-        await store.RunningAdoptions.WaitFor(id);
-
-        // From the moment it is asked, so Edit's read and a handoff's confirmation of the item, which other calls between
-        // its own would otherwise let through, answer once it has run (G20, G8).
-        using var running = store.RunningAdoptions.Begin(id);
+        // Atomically wait for any active change on this item and register ourselves so Edit, Handoff, and Save a copy…
+        // serialize cleanly against this adoption (G20, G8, G27).
+        using var running = await store.RunningAdoptions.AcquireAsync(id);
         using var changing = store.InHand.BeginItemChange(id);
         while (true)
         {
@@ -213,7 +210,7 @@ internal static class ItemAdoption
             return listed.Failure;
         }
 
-        if (listed.Value!.Session != take.Session)
+        if (listed.Value!.Session != take.Session || store.OpenWithRevision != take.OpenWithRevision)
         {
             return Outcome<Started?>.Of(null);
         }
@@ -223,11 +220,29 @@ internal static class ItemAdoption
             return new Failure(Action, listed.Value.Named, NoRewrite);
         }
 
-        // The bytes taken now are the ones adopted, whatever rewrote the copy since it was classified.
+        // The bytes taken now are the ones adopted, unless they match an interrupted Save a copy… self-write (G27, G28).
         var sha256 = Convert.ToHexString(read.Value!.Sha256);
+        var (reconciled, effectiveSession, abandonedTemp) = OpenWithSelfWrite.ReconcileAtClassify(store, id, take.Session, sha256, Action);
+        if (!reconciled.Succeeded)
+        {
+            return reconciled.Failure;
+        }
+
+        if (reconciled.Value is not null)
+        {
+            return new Failure(Action, listed.Value.Named, NoRewrite);
+        }
+
+        var baseSession = abandonedTemp is null ? effectiveSession : effectiveSession.WithPendingDelete(abandonedTemp);
         if (read.Value.Facts is not { } facts)
         {
-            return OpenWithCopies.RecordUnreadable(store, id, take.Session, sha256);
+            var unreadable = OpenWithCopies.RecordUnreadable(store, id, baseSession, sha256);
+            if (unreadable.Reason == MediaDecoder.UnreadableReason)
+            {
+                OpenWithSelfWrite.DeleteAbandonedTemp(store, id, baseSession with { Sha256 = sha256, Awaiting = false, SelfWrite = null }, abandonedTemp, Action);
+            }
+
+            return unreadable;
         }
 
         var ready = Ready(store, id, listed.Value.Named);
@@ -243,12 +258,15 @@ internal static class ItemAdoption
             return held.Failure with { Action = Action, Subject = row.Subject };
         }
 
-        var session = take.Session with { Sha256 = sha256, Awaiting = false };
+        var session = baseSession with { Sha256 = sha256, Awaiting = false, SelfWrite = null };
         var committed = store.Change(Action, () => CommitSteps(store, row, session, work, facts, sha256, held?.Value));
         if (!committed.Succeeded)
         {
             return committed.Failure;
         }
+
+        store.OpenWithRevision++;
+        OpenWithSelfWrite.DeleteAbandonedTemp(store, id, session, abandonedTemp, Action);
 
         store.InHand.RecordItemChanged(id, store.Commits);
         var place = committed.Value![^1];

@@ -67,7 +67,7 @@ public static class StashImport
     /// <see cref="Settings.ImportPending"/> still stands, nothing may open the stash folder, since opening it would make
     /// an empty stash in place of one in transit, and the next start tries again.
     /// </summary>
-    public static Task<IReadOnlyList<Failure>> FinishAtStart(SettingsKeeper keeper, IRecycleBin recycleBin, string stashFolder, TimeSpan heldFileRetry) =>
+    public static Task<IReadOnlyList<Failure>> FinishAtStart(SettingsKeeper keeper, IRecycleBin recycleBin, string stashFolder, TimeSpan heldFileRetry, string? openWithRoot = null) =>
         Task.Run<IReadOnlyList<Failure>>(() =>
         {
             if (!StashMove.TryFullStashPath(stashFolder, out var stash, out _))
@@ -75,11 +75,13 @@ public static class StashImport
                 return [new Failure(FinishAction, stashFolder, MoveReasons.NotAFolder)];
             }
 
+            MoveFolders.FileStep fileStep = (action, file, step) => HeldFileRetry.Run(action, file, heldFileRetry, step);
             var steps = new StashImportFolders.Steps(
                 (action, folder, step) => StashImportFolders.RetryFolderStep(action, folder, heldFileRetry, step),
                 folder => recycleBin.Recycle([folder], heldFileRetry)[0],
                 written => written.GetAwaiter().GetResult(),
-                (action, file, step) => HeldFileRetry.Run(action, file, heldFileRetry, step));
+                fileStep,
+                replaced => OpenWithCopies.EndAllInReplacedStore(replaced, openWithRoot, fileStep, heldFileRetry));
             var failures = new List<Failure>();
             if (keeper.Current.ImportPending is { } record && StashImportFolders.Finish(FinishAction, keeper, record, stash, steps).Failure is { } unfinished)
             {
@@ -228,11 +230,13 @@ public static class StashImport
         // From here this store is not the record: nothing it is asked runs, and the folder holding its file is renamed away.
         store.ImportSpent = true;
         store.Connection.Dispose();
+        MoveFolders.FileStep fileStep = (action, file, step) => store.RetryHeldFile(action, file, step, cancel: cancel);
         var steps = new StashImportFolders.Steps(
             (action, folder, step) => StashImportFolders.RetryFolderStep(action, folder, store.RetryDuration, step, store.Thread.WaitAnsweringReads, cancel),
             folder => store.Recycle([folder], cancel)[0],
             written => StashMove.WaitAnsweringReads(store, written),
-            (action, file, step) => store.RetryHeldFile(action, file, step, cancel: cancel));
+            fileStep,
+            replaced => OpenWithCopies.EndAllInReplacedStore(replaced, store.OpenWithRoot, fileStep, store.RetryDuration, cancel));
         var finished = StashImportFolders.Finish(Action, keeper, record, stash, steps, progress, cancel);
         var attempt = ImportAttempt.Replaced(store.Folder.Root);
         return finished.Succeeded ? Outcome<ImportAttempt>.Of(attempt) : Outcome<ImportAttempt>.FailAfterCommit(finished.Failure, attempt);

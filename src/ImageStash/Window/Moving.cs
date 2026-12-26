@@ -110,7 +110,11 @@ public sealed class Moving
     {
         WaitFor(() => paste.Busy is null ? null : "the paste", heard => paste.Changed += heard);
         WaitFor(() => import.Busy is not null ? "the import" : import.Undoing ? "the Undo of a notice" : null, heard => import.Changed += heard);
-        WaitFor(() => copies.Busy is not null ? "the copy" : copies.Dragging ? "the drag" : null, heard => copies.Changed += heard);
+        WaitFor(() => copies.WritingOrRefreshing ? "the copy" : copies.Dragging ? "the drag" : null, heard =>
+        {
+            copies.Changed += heard;
+            copies.RefreshChanged += heard;
+        });
         WaitFor(() => deletion.Busy is null ? null : "the delete", heard => deletion.Changed += heard);
         WaitFor(() => renaming.Busy is null ? null : "the rename", heard => renaming.Changed += heard);
         WaitFor(() => organising.Changing ? "the tag or favorite change" : null, heard => organising.Changed += heard);

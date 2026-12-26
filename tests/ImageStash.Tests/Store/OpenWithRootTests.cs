@@ -89,27 +89,32 @@ public sealed class OpenWithRootTests
     }
 
     [TestMethod]
-    public async Task AFolderNoSessionNamesIsClearedAtOpenWhileASessionsFolderTheMarkerAndOtherFilesStay()
+    public async Task AnEmptyFolderNoSessionNamesIsClearedAtOpenWhileNonEmptyOrphanAndSessionsStay()
     {
         using var stash = new TestStash();
         await stash.OpenCleanly();
         var cat = await stash.ImportFixture("cat", "still.png");
         var copy = await OpenedWith.Begin(stash, cat);
         stash.Close();
-        var orphan = Path.Combine(stash.OpenWithRoot!, "orphan");
-        Directory.CreateDirectory(Path.Combine(orphan, "nested"));
-        File.WriteAllBytes(Path.Combine(orphan, "cat.png"), MediaFixtures.Bytes("still.png"));
+        var emptyOrphan = Path.Combine(stash.OpenWithRoot!, "empty-orphan");
+        Directory.CreateDirectory(emptyOrphan);
+        var nonEmptyOrphan = Path.Combine(stash.OpenWithRoot!, "orphan");
+        Directory.CreateDirectory(Path.Combine(nonEmptyOrphan, "nested"));
+        var siblingFile = Path.Combine(nonEmptyOrphan, "cat.png");
+        File.WriteAllBytes(siblingFile, MediaFixtures.Bytes("still.png"));
         File.WriteAllText(Path.Combine(stash.OpenWithRoot!, "notes.txt"), "a file someone left");
 
         await stash.OpenCleanly();
 
-        CollectionAssert.AreEqual(new[] { OpenedWith.FolderOf(copy) }, OpenedWith.Folders(stash));
+        Assert.IsFalse(Directory.Exists(emptyOrphan), "empty unrecorded folder is removed");
+        CollectionAssert.AreEquivalent(new[] { OpenedWith.FolderOf(copy), "orphan" }, OpenedWith.Folders(stash), "non-empty unrecorded folder holding uncertain files stays (G29)");
+        CollectionAssert.AreEqual(MediaFixtures.Bytes("still.png"), File.ReadAllBytes(siblingFile));
         CollectionAssert.AreEquivalent(new[] { OpenWithRoot.MarkerName, "notes.txt" }, OpenedWith.RootFiles(stash));
         CollectionAssert.AreEqual(MediaFixtures.Bytes("still.png"), File.ReadAllBytes(copy));
     }
 
     [TestMethod]
-    public async Task ARefreshKilledBeforeItsRecordLeavesTheEarlierSessionWithItsCopy()
+    public async Task ARefreshKilledBeforeItsRecordLeavesTheEarlierSessionWithItsCopyAndPreservesUncertainFiles()
     {
         using var stash = new TestStash();
         await stash.OpenCleanly();
@@ -122,37 +127,44 @@ public sealed class OpenWithRootTests
         // The fresh copy a refresh had written when the kill came, its session not yet recorded.
         var fresh = Path.Combine(stash.OpenWithRoot!, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(fresh);
-        File.Copy(saved.Value!.FilePath, Path.Combine(fresh, "cat.png"));
+        var unrecordedFile = Path.Combine(fresh, "cat.png");
+        File.Copy(saved.Value!.FilePath, unrecordedFile);
 
         await stash.OpenCleanly();
 
         Assert.AreEqual(recorded, OpenedWith.Record(stash, cat.Id));
-        CollectionAssert.AreEqual(new[] { OpenedWith.FolderOf(copy) }, OpenedWith.Folders(stash), "the fresh folder cleared");
+        Assert.IsTrue(File.Exists(unrecordedFile), "unrecorded non-empty folder is preserved rather than recursively deleted (G29)");
         Assert.AreEqual(OpenWithCopy.Unchanged, await OpenedWith.Classify(stash, cat.Id), "the copy is the bytes its session records");
     }
 
     [TestMethod]
-    public async Task ARefreshKilledAfterItsRecordLeavesTheFreshSessionWithItsCopy()
+    public async Task ARefreshKilledAfterItsRecordDeletesOnlyTheKnownOldCopyAndPreservesSiblings()
     {
         using var stash = new TestStash();
         await stash.OpenCleanly();
         var cat = await stash.ImportFixture("cat", "still.png");
         var copy = await OpenedWith.Begin(stash, cat);
+        var oldFolder = OpenedWith.FolderOf(copy);
+        var sibling = Path.Combine(Path.GetDirectoryName(copy)!, "project.psd");
+        var siblingBytes = new byte[] { 1, 2, 3, 4 };
+        File.WriteAllBytes(sibling, siblingBytes);
         var saved = await stash.SaveEdit(cat, EditedItems.BlackBoxAndBox);
         Assert.IsTrue(saved.Succeeded, saved.Failure?.ToString());
         stash.Close();
-        // The fresh copy recorded in one transaction, the kill coming before the earlier folder was deleted.
+        // The fresh copy recorded in one transaction with PendingDeletes naming the old known copy, killed before deletion.
         var fresh = Guid.NewGuid().ToString("N");
         Directory.CreateDirectory(Path.Combine(stash.OpenWithRoot!, fresh));
         File.Copy(saved.Value!.FilePath, Path.Combine(stash.OpenWithRoot!, fresh, "cat.png"));
-        var session = new OpenWithRecord(fresh, "cat.png", EditedItems.Hash(saved.Value.FilePath), Awaiting: false);
+        var session = new OpenWithRecord(fresh, "cat.png", EditedItems.Hash(saved.Value.FilePath), Awaiting: false,
+            PendingDeletes: [new OpenWithCleanup(oldFolder, "cat.png")]);
         stash.Sql("UPDATE items SET open_with_session = $session WHERE id = $id", ("$session", session.Encode()), ("$id", cat.Id));
 
         await stash.OpenCleanly();
 
-        Assert.AreEqual(session, OpenedWith.Record(stash, cat.Id));
-        CollectionAssert.AreEqual(new[] { fresh }, OpenedWith.Folders(stash), "the earlier folder cleared");
-        Assert.IsFalse(File.Exists(copy));
+        Assert.AreEqual(session with { PendingDeletes = null }, OpenedWith.Record(stash, cat.Id));
+        Assert.IsFalse(File.Exists(copy), "the known old copy is deleted at start (G27)");
+        Assert.IsTrue(File.Exists(sibling), "sibling file beside the old copy survives startup cleanup (G29)");
+        CollectionAssert.AreEqual(siblingBytes, File.ReadAllBytes(sibling));
         Assert.AreEqual(OpenWithCopy.Unchanged, await OpenedWith.Classify(stash, cat.Id), "the copy is the bytes its session records");
     }
 

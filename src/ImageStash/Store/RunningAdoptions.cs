@@ -48,6 +48,31 @@ internal sealed class RunningAdoptions
         }
     }
 
+    /// <summary>
+    /// Atomically waits until no change of <paramref name="id"/> is running and registers a new exclusive mark for it,
+    /// so concurrent operations on the same item never race past <see cref="WaitFor"/> together.
+    /// </summary>
+    public async Task<IDisposable> AcquireAsync(long id)
+    {
+        while (true)
+        {
+            Task? active;
+            lock (gate)
+            {
+                if (!running.TryGetValue(id, out var changes) || changes.Count == 0)
+                {
+                    var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    running[id] = [ended];
+                    return new Mark(this, id, ended);
+                }
+
+                active = Task.WhenAll(changes.Select(change => change.Task));
+            }
+
+            await active;
+        }
+    }
+
     /// <summary>A task that completes once every change running now, of any item, has ended; null when none is running.</summary>
     public Task? OfAny()
     {
