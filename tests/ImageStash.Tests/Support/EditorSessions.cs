@@ -96,6 +96,23 @@ internal static class EditorSessions
             await Task.Delay(5);
         }
     }
+    /// <summary>
+    /// Starts <see cref="EditorSession.Reread"/> with the store briefly held so the read cannot complete before awaiting,
+    /// guaranteeing its post-await continuation posts onto the returned <see cref="DeferredSyncContext"/>.
+    /// </summary>
+    public static async Task<(Task<Outcome<ItemForEdit?>> Reread, DeferredSyncContext Deferred)> StartHeldReread(TestStash stash, EditorSession session)
+    {
+        var deferred = new DeferredSyncContext();
+        Task<Outcome<ItemForEdit?>> reread;
+        using (stash.HoldStore())
+        {
+            reread = DeferredSyncContext.RunStartingOn(deferred, session.Reread);
+            Assert.IsFalse(reread.IsCompleted, "Reread must suspend while the store is held");
+        }
+
+        await deferred.Posted.WaitAsync(TimeSpan.FromSeconds(5));
+        return (reread, deferred);
+    }
 }
 
 /// <summary>A test stash holding the 8 × 6 still "cat", with a session open on it as the window opens one.</summary>
@@ -225,5 +242,91 @@ internal sealed class AnimationInTheEditor : IDisposable
     {
         Session.Dispose();
         Stash.Dispose();
+    }
+}
+
+/// <summary>SynchronizationContext holding posted continuations until flushed, for overlapping async EditorSession calls deterministically.</summary>
+internal sealed class DeferredSyncContext : SynchronizationContext
+{
+    private readonly Queue<(SendOrPostCallback Callback, object? State)> queued = new();
+    private TaskCompletionSource posted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task Posted
+    {
+        get
+        {
+            lock (queued)
+            {
+                return posted.Task;
+            }
+        }
+    }
+
+    public void ResetPosted()
+    {
+        lock (queued)
+        {
+            posted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    /// <summary>Drains posted continuations until <paramref name="task"/> completes, even if an await finished before posting.</summary>
+    public async Task<T> CompleteAsync<T>(Task<T> task)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!task.IsCompleted)
+        {
+            var remaining = deadline - DateTime.UtcNow;
+            Assert.IsGreaterThan(TimeSpan.Zero, remaining, "task never completed on deferred context");
+            await Task.WhenAny(task, Posted).WaitAsync(remaining);
+            Flush();
+        }
+
+        return await task;
+    }
+
+    public static Task<T> RunStartingOn<T>(DeferredSyncContext context, Func<Task<T>> start)
+    {
+        var previous = Current;
+        SetSynchronizationContext(context);
+        try
+        {
+            return start();
+        }
+        finally
+        {
+            SetSynchronizationContext(previous);
+        }
+    }
+
+    public override void Post(SendOrPostCallback d, object? state)
+    {
+        TaskCompletionSource signal;
+        lock (queued)
+        {
+            queued.Enqueue((d, state));
+            signal = posted;
+        }
+
+        signal.TrySetResult();
+    }
+
+    public void Flush()
+    {
+        while (true)
+        {
+            (SendOrPostCallback Callback, object? State) next;
+            lock (queued)
+            {
+                if (queued.Count == 0)
+                {
+                    return;
+                }
+
+                next = queued.Dequeue();
+            }
+
+            next.Callback(next.State);
+        }
     }
 }

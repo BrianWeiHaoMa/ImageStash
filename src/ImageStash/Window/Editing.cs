@@ -839,8 +839,9 @@ public sealed class Editing
         }
 
         var read = ++reads;
-        var found = await store.Item(session.Item.Id);
-        if (read != reads || !ReferenceEquals(Session, session) || session.Busy is not null)
+        var itemId = session.Item.Id;
+        var found = await store.Item(itemId);
+        if (read != reads || !ReferenceEquals(Session, session) || !session.IsOpen || session.Busy is not null || session.Item.Id != itemId)
         {
             return;
         }

@@ -166,6 +166,12 @@ public sealed partial class EditorSession
             return new EditResult(EditEnding.FailedAfterCommit, made, reread.Failure ?? new Failure("Save as new item", ItemQueries.Named(made.Name, made.FileName), "it is no longer in the stash"), null) { PublishedSource = source };
         }
 
+        lock (editGate)
+        {
+            retargetingEdit = true;
+            editGeneration++;
+        }
+
         var retargeted = await RetargetFrames(next);
         if (!retargeted.Succeeded)
         {
@@ -173,8 +179,6 @@ public sealed partial class EditorSession
         }
 
         // G25: after Save, the layers are the only history, and the stacks never belonged to the new item.
-        Edit = next;
-        shownOriginal = next.OriginalSha256;
         undo.Clear();
         redo.Clear();
         RaiseChanged();
@@ -186,14 +190,80 @@ public sealed partial class EditorSession
     /// <summary>What Edit opens on the session's item now, kept as <see cref="Edit"/> while the stash lists it.</summary>
     internal async Task<Outcome<ItemForEdit?>> Reread()
     {
-        var read = await store.ForEdit(Item.Id);
-        if (read.Value is { } edit)
+        long expectedId;
+        long expectedGeneration;
+        long sequence;
+        lock (editGate)
         {
-            Edit = edit;
-            timeline?.UpdatePath(edit.OriginalPath);
+            expectedId = edit.Item.Id;
+            expectedGeneration = editGeneration;
+            sequence = ++rereadSequence;
+        }
+
+        var read = await store.ForEdit(expectedId);
+        if (read.Value is { } fresh)
+        {
+            lock (editGate)
+            {
+                // Ignore stale reads from before Close, Save as new item, or a newer Reread of the same item (G20, G26).
+                if (!closed && !retargetingEdit && editGeneration == expectedGeneration
+                    && edit.Item.Id == expectedId && sequence > appliedRereadSequence)
+                {
+                    appliedRereadSequence = sequence;
+                    edit = fresh;
+                    timeline?.UpdatePath(fresh.OriginalPath);
+                }
+            }
         }
 
         return read;
+    }
+
+    private bool CommitRetargetedEdit(ItemForEdit next, Action? onCommitted = null)
+    {
+        lock (editGate)
+        {
+            if (closed)
+            {
+                return false;
+            }
+
+            edit = next;
+            shownOriginal = next.OriginalSha256;
+            retargetingEdit = false;
+            editGeneration++;
+            appliedRereadSequence = rereadSequence;
+            onCommitted?.Invoke();
+            return true;
+        }
+    }
+
+    private bool TryCaptureEditTarget(int expectedTimelineGeneration, out long expectedGeneration, out string previousPath)
+    {
+        lock (editGate)
+        {
+            if (expectedTimelineGeneration != Volatile.Read(ref timelineGeneration) || closed || retargetingEdit)
+            {
+                expectedGeneration = 0;
+                previousPath = "";
+                return false;
+            }
+
+            expectedGeneration = editGeneration;
+            previousPath = edit.OriginalPath;
+            return true;
+        }
+    }
+
+    private bool IsCurrentEditTarget(int expectedTimelineGeneration, long expectedEditGeneration)
+    {
+        lock (editGate)
+        {
+            return !closed
+                && !retargetingEdit
+                && editGeneration == expectedEditGeneration
+                && expectedTimelineGeneration == Volatile.Read(ref timelineGeneration);
+        }
     }
 
     private void SetBusy(string? busy)
@@ -205,7 +275,12 @@ public sealed partial class EditorSession
 
     private void Close()
     {
-        closed = true;
+        lock (editGate)
+        {
+            closed = true;
+            editGeneration++;
+        }
+
         textField = null;
         estimate.Dispose();
         EndFrames();

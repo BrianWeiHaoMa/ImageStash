@@ -384,6 +384,87 @@ public sealed class EditorSessionEndingTests
         Assert.AreEqual(live, session.Layers, "an ended session takes no change");
     }
 
+    [TestMethod]
+    public async Task ConcurrentRereadOverlappingSaveAsNewItemDoesNotRevertEditTargetOrOverwriteSource()
+    {
+        using var stash = new TestStash { Retry = TimeSpan.FromSeconds(5) };
+        var store = await stash.OpenCleanly();
+        var cat = await stash.ImportFixture("cat", "still.png");
+        using var session = await Open(stash, cat);
+        session.Tool = session.Hide();
+        session.DragThrough((1, 1), (4, 3));
+        var sourceRow = EditedItems.Row(stash, cat.Id);
+        var sourceFiles = EditedItems.FilesWithHashes(stash).Where(file => file.StartsWith("cat.png")).ToList();
+
+        // Start Reread for source item A and hold its post-await continuation until Save as new item switches to copy B.
+        var (staleReread, deferred) = await StartHeldReread(stash, session);
+
+        var continued = await session.SaveAsNewItem();
+        Assert.AreEqual(EditEnding.Continued, continued.Ending, continued.Failure?.Sentence);
+        var made = continued.Item!;
+        Assert.AreNotEqual(cat.Id, made.Id);
+        var copyOriginalPath = session.Edit.OriginalPath;
+
+        deferred.Flush();
+        await staleReread;
+
+        Assert.AreEqual(made.Id, session.Item.Id, "stale Reread for source must not revert Edit after Save as new item (G26)");
+        Assert.AreEqual(copyOriginalPath, session.Edit.OriginalPath);
+
+        session.Drawing(MarkKind.Arrow);
+        session.DragThrough((0, 0), (7, 5));
+        var finalLayers = session.Layers;
+        var saved = await session.Save();
+
+        Assert.AreEqual(EditEnding.Saved, saved.Ending, saved.Failure?.Sentence);
+        Assert.AreEqual(made.Id, saved.Item!.Id, "subsequent Save must update the new copy, never the source item (G25, G26)");
+        Assert.AreEqual(finalLayers, (await EditedItems.ForEdit(store, made.Id)).Layers);
+        Assert.AreEqual(sourceRow, EditedItems.Row(stash, cat.Id), "source item row must stay untouched (G26)");
+        CollectionAssert.AreEqual(sourceFiles, EditedItems.FilesWithHashes(stash).Where(file => file.StartsWith("cat.png")).ToList(),
+            "source item files must stay untouched (G26)");
+    }
+
+    [TestMethod]
+    public async Task ConcurrentRereadFinishingAfterCloseDoesNotOverwriteClosedEdit()
+    {
+        using var stash = new TestStash { Retry = TimeSpan.FromSeconds(5) };
+        var store = await stash.OpenCleanly();
+        var cat = await stash.ImportFixture("cat", "still.png");
+        using var session = await Open(stash, cat);
+        var originalName = session.Edit.Item.Name;
+
+        Assert.IsTrue((await store.Rename(cat, "renamed")).Succeeded);
+
+        var (staleReread, deferred) = await StartHeldReread(stash, session);
+        session.Cancel();
+        Assert.IsFalse(session.IsOpen);
+
+        deferred.Flush();
+        await staleReread;
+
+        Assert.AreEqual(originalName, session.Edit.Item.Name, "closed session must ignore late Reread results");
+    }
+
+    [TestMethod]
+    public async Task OlderRereadDoesNotOverwriteNewerRereadOfSameItem()
+    {
+        using var stash = new TestStash { Retry = TimeSpan.FromSeconds(5) };
+        var store = await stash.OpenCleanly();
+        var cat = await stash.ImportFixture("cat", "still.png");
+        using var session = await Open(stash, cat);
+
+        var (olderReread, deferred) = await StartHeldReread(stash, session);
+        var renamed = await store.Rename(cat, "renamed");
+        Assert.IsTrue(renamed.Succeeded, renamed.Failure?.Sentence);
+        await session.Reread();
+        Assert.AreEqual("renamed", session.Edit.Item.Name);
+
+        deferred.Flush();
+        await olderReread;
+
+        Assert.AreEqual("renamed", session.Edit.Item.Name, "older Reread must not overwrite a newer Reread of the same item (G20, G26)");
+    }
+
     /// <summary>What Media composes of an opaque <paramref name="original"/> under <paramref name="layers"/>, whose pixels premultiplied are as they are straight.</summary>
     private static byte[] Composed(MediaFrame original, LayerList layers)
     {

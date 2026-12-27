@@ -31,15 +31,21 @@ public sealed partial class EditorSession : IDisposable
 
     // A Save and the estimate never run beside each other (the GIF encoder quantizes on the pool).
     private readonly SemaphoreSlim gate = new(1, 1);
+    private readonly object editGate = new();
     private readonly SizeEstimate estimate;
     private readonly Stack<Snapshot> undo = new();
     private readonly Stack<Snapshot> redo = new();
+    private volatile ItemForEdit edit;
+    private long editGeneration;
+    private long rereadSequence;
+    private long appliedRereadSequence;
+    private bool retargetingEdit;
     private EditorTool tool;
     private bool compare;
     private float hitTolerance = 1;
     private RectangleF? handleRoom;
     private Task<EditResult>? saving;
-    private bool closed;
+    private volatile bool closed;
     private bool quitting;
     private LayerList layers;
     private long dirtyGeneration;
@@ -56,7 +62,7 @@ public sealed partial class EditorSession : IDisposable
         this.store = store;
         this.renderer = renderer;
         this.heldFileRetry = heldFileRetry;
-        Edit = edit;
+        this.edit = edit;
         shownOriginal = edit.OriginalSha256;
         this.first = first;
         this.layers = layers;
@@ -80,7 +86,7 @@ public sealed partial class EditorSession : IDisposable
     public StashItem Item => Edit.Item;
 
     /// <summary>What Edit opens on, read again at each Save: the original's place and record and the finished picture's format.</summary>
-    public ItemForEdit Edit { get; private set; }
+    public ItemForEdit Edit => edit;
 
     /// <summary>The live layers; the play goes round the frames their trim keeps, whichever change set them (G22).</summary>
     public LayerList Layers

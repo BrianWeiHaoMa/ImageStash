@@ -233,6 +233,74 @@ public sealed partial class CaptureNotificationTests
             "accepted tag chip must dislodge an obsolete snapshotted capture-card refusal (G5, G7, G8, G35)");
     }
 
+    [TestMethod]
+    [DataRow(Key.Enter, KeyPlace.Grid, false)]
+    [DataRow(Key.Enter, KeyPlace.SearchBox, false)]
+    [DataRow(Key.C, KeyPlace.Grid, false)]
+    [DataRow(Key.C, KeyPlace.SearchBox, false)]
+    [DataRow(Key.Enter, KeyPlace.Grid, true)]
+    [DataRow(Key.C, KeyPlace.Grid, true)]
+    public async Task EnterOrCopyAfterFailedSearchAndFailedCaptureCardReadRefusesWithoutHandingOffStalePriorItem(
+        Key key, KeyPlace place, bool failedScopeInsteadOfSearch)
+    {
+        using var listed = await ListedStash.Open(storeRetry: TimeSpan.Zero);
+        var alpha = await listed.Stash.ImportFixture("alpha", "still.png");
+        var beta = await listed.Stash.Import("beta", MediaFixtures.DistinctPng(7));
+        await listed.Listing.ShowScope(Scope.All);
+        listed.Listing.Focus(alpha.Id);
+
+        using (listed.Stash.HoldStore())
+        {
+            if (failedScopeInsteadOfSearch)
+            {
+                await listed.Listing.ShowScope(Scope.Favorites);
+            }
+            else
+            {
+                await listed.Listing.SetQuery("zz");
+            }
+
+            await listed.Listing.Settle();
+        }
+
+        Assert.IsTrue(listed.Listing.ShowsPriorViewAfterFailure, "prior failed view stays displayed");
+
+        await FailCaptureCardRead(listed, beta);
+        Assert.IsTrue(listed.Listing.ShowsPriorViewAfterFailure, "prior failed view flag persists across failed card read");
+        Assert.IsNotNull(listed.Listing.CurrentFailedIntentRead, "failed capture-card read stays recorded");
+
+        var noticesBefore = listed.Notices.Shown.Count;
+        var modifiers = key == Key.C ? KeyModifiers.Control : KeyModifiers.None;
+        var acted = listed.Press(key, modifiers, place);
+        if (key == Key.Enter)
+        {
+            listed.Keys.Released(Key.Enter);
+        }
+
+        await acted;
+
+        Assert.IsEmpty(listed.Clipboard.Written,
+            "Enter or Ctrl+C after failed search/scope and failed capture-card read must never hand off stale alpha (G8, G16, G35)");
+        var refusal = listed.Notices.Shown.Skip(noticesBefore).Single(notice => notice.NamesAProblem);
+        StringAssert.Contains(refusal.Text, "beta", "refusal notice must name the failed capture item (G16, G35)");
+        StringAssert.Contains(refusal.Text, "held open by another program", "refusal notice must name the held-store reason (E3, G35)");
+
+        // Explicitly clicking alpha clears the failed capture-card refusal so a fresh action copies alpha.
+        listed.Keys.Released(key);
+        listed.Listing.Focus(alpha.Id);
+        var noticesAfterClick = listed.Notices.Shown.Count;
+        var retried = listed.Press(key, modifiers, place);
+        if (key == Key.Enter)
+        {
+            listed.Keys.Released(Key.Enter);
+        }
+
+        await retried;
+
+        Assert.IsFalse(listed.Notices.Shown.Skip(noticesAfterClick).Any(notice => notice.NamesAProblem));
+        CollectionAssert.AreEqual(new[] { alpha.FilePath }, listed.Clipboard.Written.Single().Content.FilePaths.ToArray());
+    }
+
     private static async Task FailCaptureCardRead(ListedStash listed, StashItem cardItem)
     {
         using (listed.Stash.HoldStore())

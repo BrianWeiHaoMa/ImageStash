@@ -12,11 +12,15 @@ namespace ImageStash.Editor;
 public sealed partial class EditorSession
 {
     private readonly object framesGate = new();
+    private readonly HashSet<Task> visibleRecoveries = [];
     private readonly MediaFrame first;
     private FramePlayer? player;
     private ClipTimeline? timeline;
     private TimeProvider? frameTime;
     private Action<Action>? frameOnUiThread;
+    private CancellationTokenSource? visibleRecoveryCts;
+    private long visibleRecoveryStarted;
+    private bool framesEnded;
     private int playerGeneration;
     private int timelineGeneration;
     private Failure? framesFailure;
@@ -141,18 +145,74 @@ public sealed partial class EditorSession
     {
         if (player is not { } oldPlayer)
         {
+            CommitRetargetedEdit(next);
             return Outcome.Done;
         }
 
         var wasPlaying = oldPlayer.Playing;
         var currentShown = oldPlayer.Shown;
-        var hadFailure = FramesFailure is not null;
-        var currentCount = hadFailure ? ClipFrames : oldPlayer.Count;
         var currentTimeline = timeline;
-        var restartTimeline = currentTimeline is { Complete: false } || hadFailure;
-        var oldTimeline = restartTimeline ? currentTimeline : null;
+        var hadFailure = FramesFailure is not null || currentTimeline is { Failed: true };
+        var currentCount = hadFailure ? ClipFrames : oldPlayer.Count;
+        var oldTimeline = currentTimeline is { Complete: false } || hadFailure ? currentTimeline : null;
         var previousRequested = currentTimeline?.RequestedVisible;
 
+        await DrainOldFrames(oldPlayer, oldTimeline, hadFailure);
+        if (closed)
+        {
+            return Outcome.Done;
+        }
+
+        var nextSubject = ItemQueries.Named(next.Item.Name, next.Item.FileName);
+        if (oldTimeline is null && currentTimeline is not null)
+        {
+            // Drain any in-flight visible pass on the old item's original before opening the new copy (R7).
+            await currentTimeline.BeginRetarget();
+        }
+
+        if (closed)
+        {
+            return Outcome.Done;
+        }
+
+        var opened = await Task.Run(() => MediaDecoder.OpenOriginal(next.OriginalPath, nextSubject, heldFileRetry, next.OriginalSha256));
+        if (!opened.Succeeded)
+        {
+            return opened.Failure;
+        }
+
+        if (closed)
+        {
+            opened.Value!.Dispose();
+            return Outcome.Done;
+        }
+
+        var nextPlayer = CreatePlayer(opened.Value!, currentShown.Frame, nextSubject, initialIndex: currentShown.Index, initialPosition: 0);
+        if (currentCount < opened.Value!.FrameCount)
+        {
+            nextPlayer.Limit(currentCount);
+        }
+
+        var kept = Layers.Trim?.Range;
+        nextPlayer.Keep(kept?.First ?? 0, kept?.Last ?? int.MaxValue);
+
+        if (!CommitRetargetedEdit(next, () => AttachRetargetedFrames(next, nextSubject, nextPlayer, oldTimeline, currentTimeline, previousRequested)))
+        {
+            nextPlayer.Dispose();
+            return Outcome.Done;
+        }
+
+        if (wasPlaying)
+        {
+            nextPlayer.Play();
+        }
+
+        return Outcome.Done;
+    }
+
+    private async Task DrainOldFrames(FramePlayer oldPlayer, ClipTimeline? oldTimeline, bool hadFailure)
+    {
+        CancelVisibleRecovery();
         Interlocked.Increment(ref playerGeneration);
         oldPlayer.Dispose();
         if (oldTimeline is not null)
@@ -174,44 +234,12 @@ public sealed partial class EditorSession
         {
             await oldTimeline.Idle();
         }
+    }
 
-        if (closed)
-        {
-            return Outcome.Done;
-        }
-
-        var nextSubject = ItemQueries.Named(next.Item.Name, next.Item.FileName);
-        if (!restartTimeline && currentTimeline is not null)
-        {
-            // Drain any in-flight visible pass on the old item's original and switch future visible reads to the new copy.
-            await currentTimeline.Retarget(next.OriginalPath, next.OriginalSha256, nextSubject);
-        }
-
-        if (closed)
-        {
-            return Outcome.Done;
-        }
-
-        var opened = await Task.Run(() => MediaDecoder.OpenOriginal(next.OriginalPath, nextSubject, heldFileRetry, next.OriginalSha256));
-        if (!opened.Succeeded)
-        {
-            return opened.Failure;
-        }
-
-        if (closed)
-        {
-            opened.Value!.Dispose();
-            return Outcome.Done;
-        }
-
-        var nextPlayer = CreatePlayer(opened.Value!, currentShown.Frame, nextSubject, initialIndex: currentShown.Index, initialPosition: 0);
+    private void AttachRetargetedFrames(
+        ItemForEdit next, string nextSubject, FramePlayer nextPlayer, ClipTimeline? oldTimeline, ClipTimeline? currentTimeline, int[]? previousRequested)
+    {
         player = nextPlayer;
-        if (currentCount < opened.Value!.FrameCount)
-        {
-            nextPlayer.Limit(currentCount);
-        }
-
-        PlayKept();
         if (oldTimeline is not null)
         {
             var nextTimeline = StartTimeline(next, nextSubject, nextPlayer);
@@ -222,13 +250,10 @@ public sealed partial class EditorSession
 
             timeline = nextTimeline;
         }
-
-        if (wasPlaying)
+        else
         {
-            nextPlayer.Play();
+            currentTimeline?.FinishRetarget(next.OriginalPath, next.OriginalSha256, nextSubject);
         }
-
-        return Outcome.Done;
     }
 
     private FramePlayer CreatePlayer(MediaDecoder decoder, MediaFrame frame, string name, int initialIndex, int initialPosition)
@@ -295,7 +320,7 @@ public sealed partial class EditorSession
             },
             failure =>
             {
-                if (generation != Volatile.Read(ref timelineGeneration) || closed)
+                if (!TryCaptureEditTarget(generation, out var expectedGeneration, out var previousPath))
                 {
                     return;
                 }
@@ -304,34 +329,13 @@ public sealed partial class EditorSession
                 // otherwise name the failure once (G35) without truncating frames already read.
                 if (failure.Reason == MediaDecoder.ChangedReason)
                 {
-                    var previousPath = Edit.OriginalPath;
-                    _ = Task.Run(async () =>
-                    {
-                        var reread = await Reread();
-                        if (generation != Volatile.Read(ref timelineGeneration) || closed)
-                        {
-                            return;
-                        }
-
-                        if (reread.Value is { } now && !string.Equals(now.OriginalPath, previousPath, StringComparison.Ordinal))
-                        {
-                            return;
-                        }
-
-                        onUiThread(() =>
-                        {
-                            if (generation == Volatile.Read(ref timelineGeneration) && !closed)
-                            {
-                                FramesFailed(failure);
-                            }
-                        });
-                    });
+                    StartVisibleRecovery(generation, expectedGeneration, previousPath, failure, onUiThread);
                     return;
                 }
 
                 onUiThread(() =>
                 {
-                    if (generation == Volatile.Read(ref timelineGeneration) && !closed)
+                    if (IsCurrentEditTarget(generation, expectedGeneration))
                     {
                         FramesFailed(failure);
                     }
@@ -339,8 +343,115 @@ public sealed partial class EditorSession
             });
     }
 
-    /// <summary>Completes once the player and timeline have closed their decoders.</summary>
-    private Task FramesIdle() => Task.WhenAll(player?.Idle() ?? Task.CompletedTask, timeline?.Idle() ?? Task.CompletedTask);
+    /// <summary>Completes once the player, timeline, and any tracked visible-pass rename recoveries have settled.</summary>
+    private async Task FramesIdle()
+    {
+        while (true)
+        {
+            var currentPlayer = player;
+            var currentTimeline = timeline;
+            Task[] pending;
+            long recoveryBefore;
+            lock (framesGate)
+            {
+                pending = [.. visibleRecoveries];
+                recoveryBefore = visibleRecoveryStarted;
+            }
+
+            await Task.WhenAll(
+                currentPlayer?.Idle() ?? Task.CompletedTask,
+                currentTimeline?.Idle() ?? Task.CompletedTask,
+                pending.Length == 0 ? Task.CompletedTask : Task.WhenAll(pending));
+
+            lock (framesGate)
+            {
+                if (pending.Length == 0
+                    && visibleRecoveries.Count == 0
+                    && visibleRecoveryStarted == recoveryBefore
+                    && ReferenceEquals(player, currentPlayer)
+                    && ReferenceEquals(timeline, currentTimeline))
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    private void StartVisibleRecovery(int generation, long expectedGeneration, string previousPath, Failure failure, Action<Action> onUiThread)
+    {
+        Task recovery;
+        lock (framesGate)
+        {
+            if (framesEnded || generation != Volatile.Read(ref timelineGeneration) || closed)
+            {
+                return;
+            }
+
+            visibleRecoveryCts ??= new CancellationTokenSource();
+            var cancel = visibleRecoveryCts.Token;
+            visibleRecoveryStarted++;
+            recovery = Task.Run(() => RecoverVisiblePathAsync(generation, expectedGeneration, previousPath, failure, onUiThread, cancel));
+            visibleRecoveries.Add(recovery);
+        }
+
+        _ = recovery.ContinueWith(
+            completed =>
+            {
+                lock (framesGate)
+                {
+                    visibleRecoveries.Remove(completed);
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    private async Task RecoverVisiblePathAsync(
+        int generation, long expectedGeneration, string previousPath, Failure failure, Action<Action> onUiThread, CancellationToken cancel)
+    {
+        if (cancel.IsCancellationRequested || !IsCurrentEditTarget(generation, expectedGeneration))
+        {
+            return;
+        }
+
+        var reread = await Reread();
+        if (cancel.IsCancellationRequested || !IsCurrentEditTarget(generation, expectedGeneration))
+        {
+            return;
+        }
+
+        if (reread.Value is { } now && !string.Equals(now.OriginalPath, previousPath, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        onUiThread(() =>
+        {
+            if (!cancel.IsCancellationRequested && IsCurrentEditTarget(generation, expectedGeneration))
+            {
+                FramesFailed(failure);
+            }
+        });
+    }
+
+    private void CancelVisibleRecovery(bool ending = false)
+    {
+        CancellationTokenSource? previous;
+        lock (framesGate)
+        {
+            if (ending)
+            {
+                framesEnded = true;
+            }
+
+            previous = visibleRecoveryCts;
+            visibleRecoveryCts = null;
+        }
+
+        previous?.Cancel();
+        previous?.Dispose();
+    }
 
     /// <summary>Tells the player the frames the live trim keeps, every frame without one, so the play goes round them alone (G22).</summary>
     private void PlayKept()
@@ -363,6 +474,7 @@ public sealed partial class EditorSession
     /// <summary>Ends the player and the timeline's read; the frame showing stays for a draw still to come.</summary>
     private void EndFrames()
     {
+        CancelVisibleRecovery(ending: true);
         Interlocked.Increment(ref playerGeneration);
         Interlocked.Increment(ref timelineGeneration);
         player?.Dispose();

@@ -106,9 +106,10 @@ public sealed class PendingQueryKeys(Listing listing, Func<(IReadOnlyList<GridRo
     {
         // A tile chosen during a scope load already has an identity, even if the arriving scope will omit it, unless a
         // later filter applies before dispatch. After a failed read, a fresh handoff can take the selection still on
-        // screen unless a newer move needed the failed view or a queued filter subsequently publishes (G5, G7, G8).
+        // screen unless a newer move needed the failed view, a capture-card read failed, or a queued filter subsequently
+        // publishes (G5, G7, G8, G16).
         var fromFailedView = allowExplicitTile && listing.ShowsPriorViewAfterFailure && !listing.SelectionIntentPending
-            && lastSelectionKey <= listing.LastSelectionReset;
+            && listing.CurrentFailedIntentRead is null && lastSelectionKey <= listing.LastSelectionReset;
         var fromPendingExplicit = !fromFailedView && listing.SelectionReadPending && !listing.SelectionIntentPending
             && listing.HasExplicitSelectionAfter(lastSelectionKey);
         (IReadOnlyList<StashItem> Items, StashItem? Focused)? chosen =

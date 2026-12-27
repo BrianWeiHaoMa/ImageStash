@@ -56,6 +56,7 @@ internal sealed class ClipTimeline : IDisposable
     private Task running = Task.CompletedTask;
     private Task visibleTask = Task.CompletedTask;
     private bool complete;
+    private bool baselineFailed;
 
     private ClipTimeline(
         string path,
@@ -80,6 +81,8 @@ internal sealed class ClipTimeline : IDisposable
     public IReadOnlyList<FrameTime> Times { get { lock (gate) return times.ToArray(); } }
 
     public bool Complete { get { lock (gate) return complete; } }
+
+    public bool Failed { get { lock (gate) return baselineFailed; } }
 
     public bool VisibleComplete { get { lock (gate) return complete && !visiblePending; } }
 
@@ -208,7 +211,7 @@ internal sealed class ClipTimeline : IDisposable
         }
     }
 
-    public async Task Retarget(string path, byte[] originalSha256, string name)
+    public async Task BeginRetarget()
     {
         lock (gate)
         {
@@ -230,26 +233,30 @@ internal sealed class ClipTimeline : IDisposable
 
             lock (gate)
             {
-                if (!ReferenceEquals(visibleTask, waitVisible))
+                if (ReferenceEquals(visibleTask, waitVisible))
                 {
-                    continue;
+                    return;
                 }
+            }
+        }
+    }
 
-                currentPath = path;
-                currentSha256 = originalSha256;
-                currentName = name;
-                retargeting = false;
-                visibleNeedsRetry = false;
-                if (!ended.IsCancellationRequested && complete && HasMissingVisibleLocked())
-                {
-                    StartVisiblePassLocked();
-                }
-                else if (complete)
-                {
-                    visiblePending = false;
-                }
-
-                return;
+    public void FinishRetarget(string path, byte[] originalSha256, string name)
+    {
+        lock (gate)
+        {
+            currentPath = path;
+            currentSha256 = originalSha256;
+            currentName = name;
+            retargeting = false;
+            visibleNeedsRetry = false;
+            if (!ended.IsCancellationRequested && complete && HasMissingVisibleLocked())
+            {
+                StartVisiblePassLocked();
+            }
+            else if (complete)
+            {
+                visiblePending = false;
             }
         }
     }
@@ -313,6 +320,7 @@ internal sealed class ClipTimeline : IDisposable
         {
             readableFrames = read;
             RebuildVisibleKeysLocked();
+            baselineFailed = failure is not null;
             complete = true;
             if (!ended.IsCancellationRequested && HasMissingVisibleLocked())
             {
