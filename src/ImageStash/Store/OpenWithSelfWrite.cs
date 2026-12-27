@@ -1,26 +1,24 @@
-using ImageStash.Files;
-using ImageStash.Media;
-
 namespace ImageStash.Store;
 
 /// <summary>
-/// Coordinates <c>Save a copy…</c> when its destination resolves to an item's watched <c>Open with…</c> copy
-/// (G9, G27, G28, G35): stages the source picture to a sibling temporary file beside the target, records crash-safe
+/// Coordinates <c>Save a copy…</c> (G9, G27, G28, G29, G35, R3): when the destination resolves to an item's watched
+/// <c>Open with…</c> copy, stages the source picture to a sibling temporary file beside the target, records crash-safe
 /// self-write intent (<see cref="OpenWithSelfWriteRecord"/>) under the item's exclusive
 /// <see cref="RunningAdoptions.AcquireAsync"/> gate, atomically replaces the target via <c>File.Move</c>, and updates
 /// the session's recorded SHA-256 while clearing <see cref="OpenWithRecord.Awaiting"/> so ImageStash's own write is
 /// never adopted as an outside edit live or across a restart, a failed copy suppresses nothing, and any subsequent
-/// outside rewrite still adopts.
+/// outside rewrite still adopts; for all other destinations, delegates to <see cref="SaveACopyFile.CopyAtomically"/>
+/// so an NTFS hard link outside the stash is atomically unlinked without mutating a stash original or watched copy in place.
 /// </summary>
 internal static class OpenWithSelfWrite
 {
-    private const string Action = "Save a copy";
-    private const string TempPrefix = ".imagestash-save-";
+    private const string Action = SaveACopyFile.Action;
 
     /// <summary>
     /// Copies <paramref name="current"/>'s finished picture to <paramref name="chosen"/> (overwriting only when
-    /// <paramref name="confirmed"/>). If <paramref name="chosen"/> matches no watched <c>Open with…</c> session copy,
-    /// performs a plain <c>File.Copy</c>; otherwise runs the crash-safe two-phase coordinated replacement.
+    /// <paramref name="confirmed"/>). If <paramref name="chosen"/> matches a watched <c>Open with…</c> session copy,
+    /// runs the crash-safe two-phase coordinated replacement; otherwise stages beside <paramref name="chosen"/> and
+    /// atomically replaces it via <see cref="SaveACopyFile.CopyAtomically"/>.
     /// </summary>
     public static Task<Outcome> Copy(
         StoreThread thread, StoreContext store, StashItem current, string chosen, bool confirmed, TimeSpan heldFileRetry) =>
@@ -31,7 +29,7 @@ internal static class OpenWithSelfWrite
     {
         if (!confirmed && File.Exists(chosen))
         {
-            return await Task.Run(() => HeldFileRetry.Run(Action, chosen, heldFileRetry, () => File.Copy(current.FilePath, chosen, overwrite: false)));
+            return Failure.Refusal(Action, SaveACopyFile.SubjectOf(chosen), SaveACopyFile.ExistsReason);
         }
 
         var matched = await FindMatchingSession(thread, store, chosen);
@@ -42,7 +40,7 @@ internal static class OpenWithSelfWrite
 
         if (matched.Value is not { } target)
         {
-            return await Task.Run(() => HeldFileRetry.Run(Action, chosen, heldFileRetry, () => File.Copy(current.FilePath, chosen, overwrite: confirmed)));
+            return await Task.Run(() => SaveACopyFile.CopyAtomically(current.FilePath, chosen, confirmed, heldFileRetry));
         }
 
         var root = store.OpenWithRoot!;
@@ -59,7 +57,7 @@ internal static class OpenWithSelfWrite
 
         if (rechecked.Value is not { } active)
         {
-            return await Task.Run(() => HeldFileRetry.Run(Action, chosen, heldFileRetry, () => File.Copy(current.FilePath, chosen, overwrite: confirmed)));
+            return await Task.Run(() => SaveACopyFile.CopyAtomically(current.FilePath, chosen, confirmed, heldFileRetry));
         }
 
         // If another item now owns the matching path, coordinate under its exclusive gate instead.
@@ -71,23 +69,20 @@ internal static class OpenWithSelfWrite
 
         if (!confirmed && File.Exists(chosen))
         {
-            return await Task.Run(() => HeldFileRetry.Run(Action, chosen, heldFileRetry, () => File.Copy(current.FilePath, chosen, overwrite: false)));
+            return Failure.Refusal(Action, SaveACopyFile.SubjectOf(chosen), SaveACopyFile.ExistsReason);
         }
 
         var sessionFolder = Path.Combine(root, active.Session.Folder);
-        var tempFile = TempPrefix + Guid.NewGuid().ToString("N") + ".tmp";
-        var tempPath = Path.Combine(sessionFolder, tempFile);
 
         // Stage the full source bytes beside the watched copy with held-file retry on opening/reading the source (G35),
         // computing the exact SHA-256 of the staged file so File.Move cannot leave a partial decodable prefix (G28).
-        var staged = await Task.Run(() => StageSource(current.FilePath, tempPath, heldFileRetry));
+        var staged = await Task.Run(() => SaveACopyFile.StageSource(current.FilePath, sessionFolder, SaveACopyFile.SubjectOf(chosen), heldFileRetry, computeHash: true));
         if (!staged.Succeeded)
         {
-            DiscardTemp(tempPath);
             return staged.Failure;
         }
 
-        var plannedSha256 = staged.Value!;
+        var (tempFile, tempPath, plannedSha256) = (staged.Value!.TempFile, staged.Value.TempPath, staged.Value.Sha256!);
         var selfWrite = new OpenWithSelfWriteRecord(plannedSha256, tempFile);
 
         // Phase 1: durably record SelfWrite intent BEFORE moving tempPath onto chosen.
@@ -95,16 +90,16 @@ internal static class OpenWithSelfWrite
         // File.Move landed and reconciles plannedSha256 as Unchanged rather than adopting it (G27, G28).
         var prepared = await thread.RunOrClosed(
             () => RecordSelfWriteIntent(store, active.ItemId, active.Session, selfWrite),
-            () => Failure.Refusal(Action, Path.GetFileName(chosen), StoreThread.ClosedReason));
+            () => Failure.Refusal(Action, SaveACopyFile.SubjectOf(chosen), StoreThread.ClosedReason));
         if (!prepared.Succeeded)
         {
-            DiscardTemp(tempPath);
+            SaveACopyFile.DiscardTemp(tempPath, heldFileRetry);
             return prepared.Failure;
         }
 
         if (prepared.Value is not { } recordedWithIntent)
         {
-            DiscardTemp(tempPath);
+            SaveACopyFile.DiscardTemp(tempPath, heldFileRetry);
             if (attempt < 3)
             {
                 // Session folder/file changed before Phase 1 committed: re-evaluate coordination.
@@ -112,18 +107,13 @@ internal static class OpenWithSelfWrite
                 return await CopyAttempt(thread, store, current, chosen, confirmed, heldFileRetry, attempt + 1);
             }
 
-            return await Task.Run(() => HeldFileRetry.Run(Action, chosen, heldFileRetry, () => File.Copy(current.FilePath, chosen, overwrite: confirmed)));
+            return await Task.Run(() => SaveACopyFile.CopyAtomically(current.FilePath, chosen, confirmed, heldFileRetry));
         }
 
         // Atomic rename of the fully staged file onto the resolved watched copy target (following a file symlink
         // whether at chosen or at the watched copy so both spellings reflect the new bytes, G9, G27).
         var targetPath = ResolvePath(active.Session.CopyPath(root));
-        var moved = await Task.Run(() => HeldFileRetry.Run(
-            Action,
-            chosen,
-            heldFileRetry,
-            () => File.Move(tempPath, targetPath, overwrite: confirmed),
-            replaced: confirmed ? targetPath : null));
+        var moved = await Task.Run(() => SaveACopyFile.MoveFile(tempPath, targetPath, chosen, confirmed, heldFileRetry));
 
         if (!moved.Succeeded)
         {
@@ -132,10 +122,10 @@ internal static class OpenWithSelfWrite
             var tempCleanup = new OpenWithCleanup(active.Session.Folder, tempFile);
             var cleared = await thread.RunOrClosed(
                 () => ClearSelfWriteIntent(store, active.ItemId, recordedWithIntent, tempCleanup),
-                () => Failure.Refusal(Action, Path.GetFileName(chosen), StoreThread.ClosedReason));
+                () => Failure.Refusal(Action, SaveACopyFile.SubjectOf(chosen), StoreThread.ClosedReason));
             if (cleared.Succeeded)
             {
-                DiscardTemp(tempPath);
+                SaveACopyFile.DiscardTemp(tempPath, heldFileRetry);
                 if (!File.Exists(tempPath))
                 {
                     _ = await thread.RunOrClosed(
@@ -220,17 +210,6 @@ internal static class OpenWithSelfWrite
 
         return Outcome<MatchedSession?>.Of(null);
     }
-
-    private static Outcome<string> StageSource(string sourcePath, string tempPath, TimeSpan heldFileRetry) =>
-        HeldFileRetry.Run(Action, sourcePath, heldFileRetry, () =>
-        {
-            using var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            using var target = new FileStream(tempPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None);
-            source.CopyTo(target);
-            target.Flush();
-            target.Position = 0;
-            return Convert.ToHexString(MediaDecoder.Sha256Of(target));
-        });
 
     private static Outcome<OpenWithRecord?> RecordSelfWriteIntent(StoreContext store, long itemId, OpenWithRecord expected, OpenWithSelfWriteRecord selfWrite)
     {
@@ -398,20 +377,6 @@ internal static class OpenWithSelfWrite
         }
 
         return current;
-    }
-
-    private static void DiscardTemp(string tempPath)
-    {
-        try
-        {
-            if (File.Exists(tempPath))
-            {
-                File.Delete(tempPath);
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-        }
     }
 
     private sealed record MatchedSession(long ItemId, OpenWithRecord Session);

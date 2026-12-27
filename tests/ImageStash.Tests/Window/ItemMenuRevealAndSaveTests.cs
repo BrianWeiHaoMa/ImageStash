@@ -460,6 +460,147 @@ public sealed class ItemMenuRevealAndSaveTests
         Assert.IsFalse((await beforeMoveRestart.Stash.Store!.ForEdit(editedA.Id)).Value!.Item.Edited);
     }
 
+    [TestMethod]
+    public async Task SaveACopyConfirmedOverHardLinkToWatchedOpenWithCopyLeavesWatchedCopyAndItemUntouched()
+    {
+        using var listed = await ListedStash.Open();
+        var itemA = await listed.Stash.ImportFixture("alpha", "still.png");
+        var editedA = (await listed.Stash.SaveEdit(itemA, EditedItems.BlackBoxAndBox)).Value!;
+        var itemB = await listed.Stash.ImportFixture("beta", "photo.jpg");
+        await listed.Listing.Refresh();
+        var originalAHash = OpenedWith.OriginalHash(listed.Stash, editedA.Id);
+        var bytesB = File.ReadAllBytes(itemB.FilePath);
+
+        listed.Dialogs.OpenWithAnswer = () => Task.FromResult(Outcome.Done);
+        Assert.IsTrue((await listed.OpenWith.Begin(null!, editedA, _ => { })).Succeeded);
+        var watchedA = listed.Dialogs.OpenedWith.Single();
+        await Handing.Eventually(() => !listed.OpenWith.Running);
+        var watchedABytes = File.ReadAllBytes(watchedA);
+
+        var outsideLink = listed.Stash.Outside("watched-hardlink.png");
+        await CreateHardLink(outsideLink, watchedA);
+        Assert.IsNull(new FileInfo(outsideLink).LinkTarget, "NTFS hard link has no LinkTarget");
+
+        listed.Dialogs.SaveChoiceAnswer = () => Task.FromResult<SavedFileChoice?>(new SavedFileChoice(outsideLink, OverwriteConfirmed: true));
+        var savedCopy = await listed.ItemMenu.SaveACopy(null!, itemB, _ => { });
+        Assert.IsTrue(savedCopy.Succeeded, savedCopy.Failure?.Sentence);
+        CollectionAssert.AreEqual(bytesB, File.ReadAllBytes(outsideLink), "Save a copy… writes B's bytes at chosen hard link path (G9)");
+        CollectionAssert.AreEqual(watchedABytes, File.ReadAllBytes(watchedA), "watched Open with… copy is untouched after atomic unlink (G27)");
+        Assert.IsEmpty(Directory.EnumerateFiles(Path.GetDirectoryName(outsideLink)!, ".imagestash-save-*"), "no staging temp files remain");
+
+        await listed.Summon();
+        await Handing.Eventually(() => !listed.OpenWith.Running && listed.Listing.Settled);
+        var afterLive = (await listed.Stash.Store!.ForEdit(editedA.Id)).Value!;
+        Assert.IsTrue(afterLive.Item.Edited, "A stays edited live after Save a copy… onto hard link (G27)");
+        Assert.AreEqual(EditedItems.BlackBoxAndBox, afterLive.Layers);
+        Assert.AreEqual(originalAHash, OpenedWith.OriginalHash(listed.Stash, editedA.Id));
+        Assert.IsEmpty(listed.Notifications.Shown, "no false adoption notification raised");
+
+        using var restarted = await listed.Restart();
+        await Handing.Eventually(() => !restarted.OpenWith.Running && restarted.Listing.Settled);
+        var afterRestart = (await restarted.Stash.Store!.ForEdit(editedA.Id)).Value!;
+        Assert.IsTrue(afterRestart.Item.Edited, "A stays edited across restart");
+        Assert.AreEqual(EditedItems.BlackBoxAndBox, afterRestart.Layers);
+        Assert.AreEqual(originalAHash, OpenedWith.OriginalHash(restarted.Stash, editedA.Id));
+        Assert.IsEmpty(restarted.Notifications.Shown);
+
+        // A subsequent genuine outside rewrite of watchedA must still adopt into A (G27).
+        var outsideRewrite = MediaFixtures.DistinctPng(62, 10, 8);
+        await OpenedWith.RewriteWhenFree(watchedA, outsideRewrite);
+        await OpenedWith.Eventually(restarted, () => restarted.Notifications.Shown.Any(n => n.Text.StartsWith("Replaced ")));
+        Assert.AreEqual(EditedItems.Hash(outsideRewrite), OpenedWith.OriginalHash(restarted.Stash, editedA.Id));
+        Assert.IsFalse((await restarted.Stash.Store!.ForEdit(editedA.Id)).Value!.Item.Edited);
+    }
+
+    [TestMethod]
+    public async Task SaveACopyOverHardLinkToStashOriginalsNeverMutatesOriginals()
+    {
+        using var listed = await ListedStash.Open();
+        var unedited = await listed.Stash.ImportFixture("unedited", "still.png");
+        var toEdit = await listed.Stash.ImportFixture("edited", "still.webp");
+        var edited = (await listed.Stash.SaveEdit(toEdit, EditedItems.BlackBoxAndBox)).Value!;
+        var source = await listed.Stash.ImportFixture("source", "photo.jpg");
+        await listed.Listing.Refresh();
+
+        var uneditedBytes = File.ReadAllBytes(unedited.FilePath);
+        var editedOriginalPath = Directory.EnumerateFiles(listed.Stash.Folder.Originals).Single();
+        var editedOriginalBytes = File.ReadAllBytes(editedOriginalPath);
+        var sourceBytes = File.ReadAllBytes(source.FilePath);
+
+        // 1. Confirmed overwrite onto hard link to unedited stash original.
+        var linkUnedited = listed.Stash.Outside("hl-unedited.png");
+        await CreateHardLink(linkUnedited, unedited.FilePath);
+        listed.Dialogs.SaveChoiceAnswer = () => Task.FromResult<SavedFileChoice?>(new SavedFileChoice(linkUnedited, OverwriteConfirmed: true));
+        var saved1 = await listed.ItemMenu.SaveACopy(null!, source, _ => { });
+        Assert.IsTrue(saved1.Succeeded, saved1.Failure?.Sentence);
+        CollectionAssert.AreEqual(sourceBytes, File.ReadAllBytes(linkUnedited));
+        CollectionAssert.AreEqual(uneditedBytes, File.ReadAllBytes(unedited.FilePath), "unedited stash original must stay untouched (G29, R3)");
+
+        // 2. Confirmed overwrite onto hard link to edited item's file in originals\.
+        var linkEditedOriginal = listed.Stash.Outside("hl-edited-orig.webp");
+        await CreateHardLink(linkEditedOriginal, editedOriginalPath);
+        listed.Dialogs.SaveChoiceAnswer = () => Task.FromResult<SavedFileChoice?>(new SavedFileChoice(linkEditedOriginal, OverwriteConfirmed: true));
+        var saved2 = await listed.ItemMenu.SaveACopy(null!, source, _ => { });
+        Assert.IsTrue(saved2.Succeeded, saved2.Failure?.Sentence);
+        CollectionAssert.AreEqual(sourceBytes, File.ReadAllBytes(linkEditedOriginal));
+        CollectionAssert.AreEqual(editedOriginalBytes, File.ReadAllBytes(editedOriginalPath), "edited item's original must stay untouched (G29, R3)");
+
+        // 3. Confirmed overwrite onto hard link to source's own stash file (self-copy through hard link).
+        var linkSelf = listed.Stash.Outside("hl-self.jpg");
+        await CreateHardLink(linkSelf, source.FilePath);
+        listed.Dialogs.SaveChoiceAnswer = () => Task.FromResult<SavedFileChoice?>(new SavedFileChoice(linkSelf, OverwriteConfirmed: true));
+        var saved3 = await listed.ItemMenu.SaveACopy(null!, source, _ => { });
+        Assert.IsTrue(saved3.Succeeded, saved3.Failure?.Sentence);
+        CollectionAssert.AreEqual(sourceBytes, File.ReadAllBytes(linkSelf));
+        CollectionAssert.AreEqual(sourceBytes, File.ReadAllBytes(source.FilePath), "source's own stash original must stay untouched (G29, R3)");
+
+        // 4. Confirmed overwrite via \\?\-prefixed path onto hard link to unedited stash original.
+        var linkExtended = listed.Stash.Outside("hl-extended.png");
+        await CreateHardLink(linkExtended, unedited.FilePath);
+        listed.Dialogs.SaveChoiceAnswer = () => Task.FromResult<SavedFileChoice?>(new SavedFileChoice(@"\\?\" + linkExtended, OverwriteConfirmed: true));
+        var saved4 = await listed.ItemMenu.SaveACopy(null!, source, _ => { });
+        Assert.IsTrue(saved4.Succeeded, saved4.Failure?.Sentence);
+        CollectionAssert.AreEqual(sourceBytes, File.ReadAllBytes(linkExtended));
+        CollectionAssert.AreEqual(uneditedBytes, File.ReadAllBytes(unedited.FilePath), "stash original stays untouched under \\\\?\\ path (G29, R3)");
+
+        // 5. Unconfirmed overwrite onto hard link refuses without touching either link or original.
+        var linkUnconfirmed = listed.Stash.Outside("hl-unconfirmed.png");
+        await CreateHardLink(linkUnconfirmed, unedited.FilePath);
+        listed.Dialogs.SaveChoiceAnswer = () => Task.FromResult<SavedFileChoice?>(new SavedFileChoice(linkUnconfirmed, OverwriteConfirmed: false));
+        var refused = await listed.ItemMenu.SaveACopy(null!, source, _ => { });
+        Assert.IsFalse(refused.Succeeded, "unconfirmed overwrite onto hard link must fail (G9)");
+        CollectionAssert.AreEqual(uneditedBytes, File.ReadAllBytes(linkUnconfirmed));
+        CollectionAssert.AreEqual(uneditedBytes, File.ReadAllBytes(unedited.FilePath));
+
+        // 6. Held destination fails by name and removes its staging file cleanly; a held temp file reports its cleanup failure.
+        var heldTarget = listed.Stash.Outside("hl-held.png");
+        File.WriteAllBytes(heldTarget, [4, 5, 6]);
+        using (new FileStream(heldTarget, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            listed.Dialogs.SaveChoiceAnswer = () => Task.FromResult<SavedFileChoice?>(new SavedFileChoice(heldTarget, OverwriteConfirmed: true));
+            var heldFailure = await listed.ItemMenu.SaveACopy(null!, source, _ => { });
+            Assert.IsFalse(heldFailure.Succeeded);
+            Assert.AreEqual(ImageStash.Files.HeldFileRetry.HeldReason, heldFailure.Failure!.Reason);
+            Assert.IsFalse(SaveACopyFile.DiscardTemp(heldTarget, TestStash.ShortRetry).Succeeded, "held staging cleanup reports failure instead of succeeding silently");
+        }
+
+        Assert.IsEmpty(Directory.EnumerateFiles(Path.GetDirectoryName(linkUnedited)!, ".imagestash-save-*"), "no staging temp files remain");
+        Assert.IsTrue((await listed.Stash.Store!.ForEdit(edited.Id)).Succeeded);
+    }
+
+    private static async Task CreateHardLink(string linkPath, string targetPath)
+    {
+        using var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /H \"{linkPath}\" \"{targetPath}\"")
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+        })!;
+        await mklink.WaitForExitAsync();
+        Assert.AreEqual(0, mklink.ExitCode, $"mklink /H failed: {await mklink.StandardError.ReadToEndAsync()}");
+    }
+
     /// <summary>Holds an exclusive SQLite lock on <paramref name="storeFile"/> so a store read stays in flight deterministically.</summary>
     private static SqliteConnection LockStore(string storeFile)
     {
