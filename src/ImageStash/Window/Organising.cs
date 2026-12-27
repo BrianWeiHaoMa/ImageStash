@@ -362,9 +362,19 @@ public sealed class Organising(Listing listing, Notices notices)
 
     private void OfferUndo(string words, ItemFactResult result) => notices.Raise(words, "Undo", () => Undo(result));
 
+    /// <summary>Names a refused <c>Ctrl+D</c> when the grid still shows a prior view after a failed read or unsettled card click (G17, G35).</summary>
+    internal Outcome UnreadSelection(string? subject = null, string? reason = null)
+    {
+        using var acting = UserAct.Begin(FavoriteAct);
+        var refusal = Failure.Refusal("Change favorites", subject ?? "the selection",
+            reason ?? "the requested list could not be read. Choose a scope and try again");
+        notices.Raise(refusal);
+        return refusal;
+    }
+
     /// <summary>
     /// The facts of <paramref name="result"/> reversed, then the listing shown again by <paramref name="relist"/> when
-    /// any fact was reversed, else by a refresh.
+    /// any surviving target reversed, restored a pin, or succeeded, else by a refresh.
     /// </summary>
     private Task<Outcome> Undo(ItemFactResult result, Func<Task>? relist = null) => OneAtATime(Notices.Undoing, async () =>
     {
@@ -372,7 +382,9 @@ public sealed class Organising(Listing listing, Notices notices)
         var reversed = listing.Store is { } store
             ? await store.UndoItemFacts(result)
             : result.RefuseUndo(listing.NotOpenReason ?? "the stash is closed");
-        await (relist is not null && !reversed.Changes.IsEmpty ? relist : listing.Refresh)();
+        var shouldRelist = relist is not null
+            && (!reversed.Changes.IsEmpty || reversed.PinsRestored || reversed.Outcomes.Any(outcome => outcome.Succeeded));
+        await (shouldRelist ? relist! : listing.Refresh)();
         var failures = Failures(reversed);
         foreach (var failure in failures.Skip(1))
         {

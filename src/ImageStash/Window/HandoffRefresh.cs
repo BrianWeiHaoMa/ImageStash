@@ -14,9 +14,29 @@ public sealed partial class Handoff
     private readonly Dictionary<long, int> activeRefreshIds = [];
     private int pendingNewWrites;
     private int pendingRefreshes;
+    private int clipboardMutations;
 
     /// <summary>Raised when a pending clipboard refresh starts or ends so whole-stash transfers wake without altering <see cref="Changed"/>.</summary>
     internal event Action? RefreshChanged;
+
+    /// <summary>
+    /// Raised after ImageStash writes, refreshes, clears, or forgets the clipboard so active capture cards can retire
+    /// stale paste claims without reading clipboard data or polling (G16, G26, N9, R5). Passes an invalidated item id
+    /// (or <see cref="long.MinValue"/> for all items) when a refresh failed while the old payload remained on screen.
+    /// </summary>
+    internal event Action<long?>? ClipboardClaimChanged;
+
+    /// <summary>Whether ImageStash has performed a clipboard write, clear, refresh, or forget in this session.</summary>
+    internal bool HasWrittenClipboard => Volatile.Read(ref clipboardMutations) > 0;
+
+    /// <summary>Whether ImageStash's latest completed clipboard write still holds <paramref name="itemId"/> alone (G16, G26, N9, R5).</summary>
+    internal bool HoldsCapture(long itemId) => clipboard.StillHolds(itemId);
+
+    internal void NotifyClipboardClaimChanged(long? invalidatedItemId = null)
+    {
+        Interlocked.Increment(ref clipboardMutations);
+        ClipboardClaimChanged?.Invoke(invalidatedItemId);
+    }
 
     /// <summary>Whether any clipboard write or queued refresh is in flight, waited on by whole-stash transfers (G26, G36).</summary>
     internal bool WritingOrRefreshing => Busy is not null || Volatile.Read(ref pendingRefreshes) > 0;
@@ -88,68 +108,99 @@ public sealed partial class Handoff
         using var refresh = TrackRefresh(addsNewIdentities: saved is null);
         List<long> trackedIds = saved is { } s ? [s.Id] : [];
         TrackRefreshIds(trackedIds);
+        var notify = (ShouldNotify: false, InvalidatedItemId: (long?)null);
         try
         {
-            await oneWriteAtATime.WaitAsync();
-            try
-            {
-                // Read inside the gate: a copy that ran before it may have put other items there since the Save was asked for.
-                var written = clipboard.LastWritten;
-                if ((saved is null ? written.Count == 0 : !written.Contains(saved.Id)) || listing.Store is not { } store || !clipboard.StillHolds())
-                {
-                    return Outcome.Done;
-                }
-
-                // Track every item in the current clipboard write before WriteAgain runs, since WindowsClipboardAndDrops
-                // clears remembered between Forget() and Remember() while publishing the refreshed content (G26).
-                var extraIds = written.Distinct().Where(id => !trackedIds.Contains(id)).ToList();
-                if (extraIds.Count > 0)
-                {
-                    TrackRefreshIds(extraIds);
-                    trackedIds.AddRange(extraIds);
-                }
-
-                var subject = saved is null ? "the clipboard" : Subject([saved]);
-                SetBusy(saved is null ? "Updating the clipboard…" : $"Updating {subject} on the clipboard…");
-                var distinctIds = written.Distinct().ToList();
-                // Single Store call after RunningAdoptions clears, holding NamesInHand across Content and WriteAgain.
-                using var confirmed = await store.ConfirmByIds(distinctIds, RefreshAction, subject);
-                // Only an item gone from the stash since is left out; one the store could not confirm (including a stopped
-                // unlisted Open with… adoption or Undo whose recovery is still refused) stops the refresh, named, leaving
-                // LastWritten untouched.
-                if (confirmed.Items.FirstOrDefault(answer => !answer.Succeeded && answer.Failure.Reason != ItemFactChange.NotInStash) is { } unconfirmed)
-                {
-                    return clipboard.StillHolds() ? Named(unconfirmed.Failure!) : Outcome.Done;
-                }
-
-                var current = confirmed.Items.Where(answer => answer.Succeeded).Select(answer => answer.Value!).ToList();
-                if (saved is null ? current.Count == 0 : current.All(item => item.Id != saved.Id))
-                {
-                    return Outcome.Done;
-                }
-
-                var content = await Content(current);
-                if (!content.Succeeded)
-                {
-                    return clipboard.StillHolds() ? Named(content.Failure) : Outcome.Done;
-                }
-
-                var again = await clipboard.WriteAgain(saved?.Id ?? current[0].Id, content.Value!, heldClipboardRetry);
-                return again.Succeeded ? Outcome.Done : Named(again.Failure with { Action = RefreshAction, Subject = Subject(current) });
-            }
-            finally
-            {
-                SetBusy(null);
-                oneWriteAtATime.Release();
-            }
+            var result = await RunRefreshLocked(saved, trackedIds);
+            notify = (result.ShouldNotify, result.InvalidatedItemId);
+            return result.Outcome;
         }
         finally
         {
             UntrackRefreshIds(trackedIds);
+            if (notify.ShouldNotify)
+            {
+                NotifyClipboardClaimChanged(notify.InvalidatedItemId);
+            }
         }
     }
 
-    private bool IsRefreshingItem(long id)
+    private async Task<(Outcome Outcome, bool ShouldNotify, long? InvalidatedItemId)> RunRefreshLocked(StashItem? saved, List<long> trackedIds)
+    {
+        long? invalidatedItemId = null;
+        var shouldNotify = false;
+        await oneWriteAtATime.WaitAsync();
+        try
+        {
+            // Read inside the gate: a copy that ran before it may have put other items there since the Save was asked for.
+            var written = clipboard.LastWritten;
+            if ((saved is null ? written.Count == 0 : !written.Contains(saved.Id)) || listing.Store is not { } store)
+            {
+                return (Outcome.Done, shouldNotify, invalidatedItemId);
+            }
+
+            if (!clipboard.StillHolds())
+            {
+                shouldNotify = true;
+                return (Outcome.Done, shouldNotify, invalidatedItemId);
+            }
+
+            // Track every item in the current clipboard write before WriteAgain runs, since WindowsClipboardAndDrops
+            // clears remembered between Forget() and Remember() while publishing the refreshed content (G26).
+            var extraIds = written.Distinct().Where(id => !trackedIds.Contains(id)).ToList();
+            if (extraIds.Count > 0)
+            {
+                TrackRefreshIds(extraIds);
+                trackedIds.AddRange(extraIds);
+            }
+
+            var subject = saved is null ? "the clipboard" : Subject([saved]);
+            SetBusy(saved is null ? "Updating the clipboard…" : $"Updating {subject} on the clipboard…");
+            var distinctIds = written.Distinct().ToList();
+            // Single Store call after RunningAdoptions clears, holding NamesInHand across Content and WriteAgain.
+            using var confirmed = await store.ConfirmByIds(distinctIds, RefreshAction, subject);
+            if (confirmed.Items.FirstOrDefault(answer => !answer.Succeeded && answer.Failure.Reason != ItemFactChange.NotInStash) is { } unconfirmed)
+            {
+                shouldNotify = true;
+                invalidatedItemId = saved?.Id ?? long.MinValue;
+                return (clipboard.StillHolds() ? Named(unconfirmed.Failure!) : Outcome.Done, shouldNotify, invalidatedItemId);
+            }
+
+            var current = confirmed.Items.Where(answer => answer.Succeeded).Select(answer => answer.Value!).ToList();
+            if (saved is null ? current.Count == 0 : current.All(item => item.Id != saved.Id))
+            {
+                shouldNotify = true;
+                invalidatedItemId = saved?.Id ?? long.MinValue;
+                return (Outcome.Done, shouldNotify, invalidatedItemId);
+            }
+
+            var content = await Content(current);
+            if (!content.Succeeded)
+            {
+                shouldNotify = true;
+                invalidatedItemId = saved?.Id ?? long.MinValue;
+                return (clipboard.StillHolds() ? Named(content.Failure) : Outcome.Done, shouldNotify, invalidatedItemId);
+            }
+
+            var again = await clipboard.WriteAgain(saved?.Id ?? current[0].Id, content.Value!, heldClipboardRetry);
+            shouldNotify = true;
+            if (!again.Succeeded)
+            {
+                invalidatedItemId = saved?.Id ?? long.MinValue;
+                return (Named(again.Failure with { Action = RefreshAction, Subject = Subject(current) }), shouldNotify, invalidatedItemId);
+            }
+
+            return (Outcome.Done, shouldNotify, invalidatedItemId);
+        }
+        finally
+        {
+            // Release the write gate before raising Busy=null so a throwing subscriber never strands later writes (G35).
+            oneWriteAtATime.Release();
+            SetBusy(null);
+        }
+    }
+
+    internal bool IsRefreshingItem(long id)
     {
         lock (refreshTrackingGate)
         {

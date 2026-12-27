@@ -32,6 +32,8 @@ public sealed class NoticeStack
     private bool areaHeld;
     private bool liveHeld;
     private bool frameAsked;
+    private bool showing;
+    private bool showAgain;
 
     /// <param name="cardFor">The card a notice is drawn as.</param>
     /// <param name="mayPlay">Whether motion may play now; read as each card arrives or leaves.</param>
@@ -67,6 +69,30 @@ public sealed class NoticeStack
     /// <summary>The notices changed: a card for each notice raised, and each card whose notice has left begins to leave.</summary>
     public void Show()
     {
+        if (showing)
+        {
+            showAgain = true;
+            return;
+        }
+
+        showing = true;
+        try
+        {
+            do
+            {
+                showAgain = false;
+                ShowOnce();
+            }
+            while (showAgain);
+        }
+        finally
+        {
+            showing = false;
+        }
+    }
+
+    private void ShowOnce()
+    {
         var now = notices.Clock.GetTimestamp();
         var plays = mayPlay();
         var changed = false;
@@ -75,6 +101,11 @@ public sealed class NoticeStack
         // included, keeps its room while held, and the hold goes on to the arrival.
         foreach (var notice in notices.Shown.Where(notice => rooms.All(room => room.Notice != notice)).ToList())
         {
+            if (rooms.Any(existing => existing.Notice == notice) || !notices.Shown.Contains(notice))
+            {
+                continue;
+            }
+
             var room = new Room(notice, cardFor(notice), inWindow);
             room.View.PointerEntered += (_, _) => SetRoomPointer(room, over: true);
             room.View.PointerExited += (_, _) => SetRoomPointer(room, over: false);

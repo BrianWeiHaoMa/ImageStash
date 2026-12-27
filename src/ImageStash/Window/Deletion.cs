@@ -146,6 +146,15 @@ public sealed class Deletion(Listing listing, Notices notices)
         return failure;
     }
 
+    /// <summary>Names a refused <c>Delete</c> when a pending capture-card selection failed or left the stash (G18, G35).</summary>
+    internal Outcome UnreadSelection(string? subject = null, string? reason = null)
+    {
+        using var acting = UserAct.Begin(Action);
+        var refusal = Failure.Refusal(Action, subject ?? "the selection",
+            reason ?? "the requested list could not be read. Choose a scope and try again");
+        return Named(refusal);
+    }
+
     /// <summary>A row that is gone has no name in Store, which names it by its identity; the window knows the item's name.</summary>
     private static Failure Subject(Failure failure, StashItem item) =>
         failure.Reason == NotInStash && failure.Subject == item.Id.ToString() ? failure with { Subject = item.Name.Length > 0 ? item.Name : item.FileName } : failure;

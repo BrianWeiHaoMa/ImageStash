@@ -54,6 +54,7 @@ public sealed class CaptureEnd(Listing listing, Notices notifications, CaptureNo
         switch (saved)
         {
             case { Result: ImportResultKind.Added, Item: { } item }:
+                // CaptureNotification.Raise owns the single display-time clipboard verification and claim retirement rule (G16, G26, N9, R5).
                 captured.Raise(item, kind, ended.Copied, lengthMs, on);
                 break;
             case { Result: ImportResultKind.Unreadable }:

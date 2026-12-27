@@ -157,4 +157,67 @@ public sealed partial class TagRenameTests
             CollectionAssert.AreEquivalent(new[] { "lmao", "other" }, (await Stored(listed, c)).Tags.ToArray(), "the destination's own carrier keeps its other tags");
         });
     }
+
+    [TestMethod]
+    public async Task UndoOfTagMergeAfterSurvivingCarrierRegainedMergedTagRestoresPinOrderAndActiveQuery()
+    {
+        using var listed = await ListedStash.Open();
+        var first = await listed.Stash.Import("first", TestStash.Bytes(1));
+        var carrier = await listed.Stash.Import("carrier", TestStash.Bytes(2));
+        var third = await listed.Stash.Import("third", TestStash.Bytes(3));
+        listed.Stash.Tag(first.Id, "first");
+        listed.Stash.Tag(carrier.Id, "red");
+        listed.Stash.Tag(carrier.Id, "blue");
+        listed.Stash.Tag(third.Id, "third");
+        await listed.Listing.ShowScope(Scope.All);
+        var store = listed.Listing.Store!;
+        Assert.IsTrue((await listed.Organising.PinTag(store, "first")).Succeeded);
+        Assert.IsTrue((await listed.Organising.PinTag(store, "red")).Succeeded);
+        Assert.IsTrue((await listed.Organising.PinTag(store, "third")).Succeeded);
+        await listed.Listing.SetQuery("red");
+        await listed.Listing.Settle();
+
+        Assert.IsTrue((await listed.Organising.RenameTag(store, "red", "blue")).Succeeded);
+        var mergeNotice = listed.Notices.Shown[^1];
+        Assert.AreEqual("blue", listed.Listing.Query);
+        CollectionAssert.AreEqual(new[] { "first", "blue", "third" }, listed.Listing.PinnedChips.Select(chip => chip.Tag).ToArray());
+
+        // Manually re-add red onto the surviving carrier before pressing merge Undo.
+        Assert.IsTrue((await listed.Organising.AddTag([carrier], "red")).Succeeded);
+        CollectionAssert.AreEquivalent(new[] { "red", "blue" }, (await Stored(listed, carrier)).Tags.ToArray());
+        Assert.AreEqual("blue", listed.Listing.Query);
+
+        await listed.WaitForOrganising(() => _ = listed.Notices.Undo(mergeNotice));
+        await listed.Listing.Settle();
+
+        CollectionAssert.AreEquivalent(new[] { "red", "blue" }, (await Stored(listed, carrier)).Tags.ToArray());
+        Assert.AreEqual("red", listed.Listing.Query, "active query must restore to red even when membership had no delta (G5, G17)");
+        CollectionAssert.AreEqual(new[] { "first", "red", "third" }, listed.Listing.PinnedChips.Select(chip => chip.Tag).ToArray(),
+            "pinned order in window must restore red in place (G4, G17)");
+        CollectionAssert.AreEqual(new[] { "first", "red", "third" }, (await store.ListAll()).Catalogue.Value!.Pinned.ToArray(),
+            "pinned order in store must restore red in place (G4, G17)");
+    }
+
+    [TestMethod]
+    public async Task UndoOfUnpinnedTagMergeAfterSurvivingCarrierRegainedMergedTagRestoresActiveQuery()
+    {
+        using var listed = await ListedStash.Open();
+        var carrier = await listed.Stash.Import("carrier", TestStash.Bytes(1));
+        listed.Stash.Tag(carrier.Id, "red");
+        listed.Stash.Tag(carrier.Id, "blue");
+        await listed.Listing.ShowScope(Scope.All);
+        await listed.Listing.SetQuery("red");
+        await listed.Listing.Settle();
+
+        var store = listed.Listing.Store!;
+        Assert.IsTrue((await listed.Organising.RenameTag(store, "red", "blue")).Succeeded);
+        var mergeNotice = listed.Notices.Shown[^1];
+        Assert.AreEqual("blue", listed.Listing.Query);
+
+        Assert.IsTrue((await listed.Organising.AddTag([carrier], "red")).Succeeded);
+        await listed.WaitForOrganising(() => _ = listed.Notices.Undo(mergeNotice));
+        await listed.Listing.Settle();
+
+        Assert.AreEqual("red", listed.Listing.Query, "active query must restore to red on surviving carrier even without pins (G5, G17)");
+    }
 }

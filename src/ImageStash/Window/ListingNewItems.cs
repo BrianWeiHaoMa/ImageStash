@@ -16,6 +16,11 @@ public sealed partial class Listing
     internal Task<bool> ShowNewItems(IReadOnlyList<long> ids, bool byPerson) =>
         ShowNewItems(ids, ImportBegan.In(this), Replacements, SettleTagChoices, finishView: null, byPerson);
 
+    /// <summary>Shows <paramref name="ids"/> on All for an active capture-card selection intent, closing any preview only once accepted.</summary>
+    internal Task<bool> ShowNewItems(IReadOnlyList<long> ids, ListingSelectionIntent intent, Action closePreview) =>
+        ShowNewItems(ids, new ImportBegan(intent.Input), intent.Replacements, SettleTagChoices, finishView: null,
+            byPerson: true, intent: intent, beforeRaise: closePreview);
+
     /// <summary>
     /// Save as new item's copy (G26): selected where the view lists it, else shown on All with no search, as an import
     /// shows what it added; the copy is the window's choice, never recorded as anything that would list it in Recent (G4).
@@ -32,7 +37,7 @@ public sealed partial class Listing
     {
         while (TagChoicePending)
         {
-            await Settle();
+            await SettleReadAndTagChoices();
         }
     }
 
@@ -41,17 +46,22 @@ public sealed partial class Listing
     /// import's, when the person has not moved on since <paramref name="began"/>.
     /// </summary>
     internal async Task<bool> ShowNewItems(IReadOnlyList<long> ids, ImportBegan began, int replacements,
-        Func<Task> settleChoices, Func<Task>? finishView, bool byPerson = false)
+        Func<Task> settleChoices, Func<Task>? finishView, bool byPerson = false,
+        ListingSelectionIntent? intent = null, Action? beforeRaise = null)
     {
-        if (byPerson)
+        if (byPerson && intent is null)
         {
             began = new ImportBegan(NextInput());
         }
 
+        bool Superseded() => began.MovedOn(this)
+            || (intent is not null && !intent.IsCurrent)
+            || (intent is null && !byPerson && SelectionIntentPending);
+
         while (true)
         {
-            await Settle();
-            if (began.MovedOn(this) || store is not { } opened)
+            await SettleReadAndTagChoices();
+            if (Superseded() || store is not { } opened)
             {
                 return false;
             }
@@ -65,7 +75,7 @@ public sealed partial class Listing
             }
 
             await settleChoices();
-            if (began.MovedOn(this) || !ReferenceEquals(store, opened))
+            if (Superseded() || !ReferenceEquals(store, opened))
             {
                 return false;
             }
@@ -88,9 +98,10 @@ public sealed partial class Listing
                 await settleChoices();
             }
 
+            var missingIntentItem = false;
             lock (gate)
             {
-                if (began.MovedOn(this) || !ReferenceEquals(store, opened))
+                if (Superseded() || !ReferenceEquals(store, opened))
                 {
                     return false;
                 }
@@ -101,12 +112,27 @@ public sealed partial class Listing
                     continue;
                 }
 
-                // Show can outlive the stash that issued its notice, whose item IDs a replacement may reuse.
-                var selected = replacements == Replacements ? ids : [];
-                CountChange(byPerson, began.Input);
-                ApplyNewItems(read, selected, byPerson);
+                // If a capture card's item disappeared between Item(id) and ListAll(), leave the prior view untouched (G16).
+                if (intent is not null && all.Value!.All(listed => listed.Id != intent.ItemId))
+                {
+                    missingIntentItem = true;
+                }
+                else
+                {
+                    // Show can outlive the stash that issued its notice, whose item IDs a replacement may reuse.
+                    var selected = replacements == Replacements ? ids : [];
+                    CountChange(byPerson, began.Input);
+                    ApplyNewItems(read, selected, byPerson, intent?.Input);
+                }
             }
 
+            if (missingIntentItem)
+            {
+                intent!.Fail(ItemFactChange.NotInStash, failedRead: false);
+                return false;
+            }
+
+            beforeRaise?.Invoke();
             if (!counted.Succeeded)
             {
                 failed(counted.Failure);
@@ -118,11 +144,13 @@ public sealed partial class Listing
         }
     }
 
-    private void ApplyNewItems(StoreListing read, IReadOnlyList<long> ids, bool byPerson)
+    private void ApplyNewItems(StoreListing read, IReadOnlyList<long> ids, bool byPerson, long? selectionAt = null)
     {
         var (all, counted, version) = read;
         SetScope(Scope.All, byPerson);
-        LastSelectionReset = NextInput();
+        var appliedReset = selectionAt ?? NextInput();
+        LastSelectionReset = Math.Max(LastSelectionReset, appliedReset);
+        LastAppliedSelectionReset = Math.Max(LastAppliedSelectionReset, appliedReset);
         selectionResetWaiting = false;
         searchRead = null;
         loadFailed = !counted.Succeeded;

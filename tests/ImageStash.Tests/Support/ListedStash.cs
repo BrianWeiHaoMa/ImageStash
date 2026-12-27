@@ -315,10 +315,10 @@ public sealed class ListedStash : IDisposable
     public PendingQueryKeys SelectionKeys { get; }
     internal (double Width, double Height) GridViewport { get; set; } = (100, 96);
 
-    public Task<Outcome> DeleteSelection() => SelectionKeys.DeleteOnSelection(selection => Deletion.Delete(selection.Items));
+    public Task<Outcome> DeleteSelection() => SelectionKeys.DeleteOnSelection(Deletion, selection => Deletion.Delete(selection.Items));
 
     public Task<Outcome> ToggleFavoriteOfSelection() =>
-        SelectionKeys.ActOnSelection(selection => Organising.ToggleFavorite(selection.Items));
+        SelectionKeys.ToggleFavoriteOnSelection(Organising, selection => Organising.ToggleFavorite(selection.Items));
 
     /// <summary>Waits for an organising gesture raised on a control to finish, including its listing refresh.</summary>
     public async Task WaitForOrganising(Action gesture)
@@ -445,23 +445,36 @@ public sealed class ListedStash : IDisposable
             return action;
         }
 
+        var routeThroughQueue = place is KeyPlace.Grid or KeyPlace.SearchBox
+            || PendingQueryKeys.RoutesOverlayThroughQueue(action, place, Listing);
+
         switch (action)
         {
             case KeyAction.Handoff:
                 var target = PasteTarget.Current;
                 var hide = new PasteHide(() => PasteHidesFlyout, Keys).ForEnterPress();
-                if (PreviewOpen && PreviewItem is { } shown)
+                if (!routeThroughQueue && PreviewOpen && PreviewItem is { } shown)
                 {
                     await Handoff.HandOver(null!, [shown], target, hide);
                     break;
                 }
 
-                await SelectionKeys.ActOnSelection(selection => Handoff.HandOver(null!, selection.Items, target, hide),
-                    allowExplicitTile: true, viewUnavailable: () => Handoff.UnreadSelection(target is null ? Handoff.Action : Handoff.HandOverAct));
+                await SelectionKeys.HandOverOnSelection(Handoff, target,
+                    selection => PreviewOpen && PreviewItem is { } current
+                        ? Handoff.HandOver(null!, [current], target, hide)
+                        : Handoff.HandOver(null!, selection.Items, target, hide));
                 break;
             case KeyAction.Copy:
-                await SelectionKeys.ActOnSelection(selection => Handoff.Copy(null!, selection.Items),
-                    allowExplicitTile: true, viewUnavailable: () => Handoff.UnreadSelection(Handoff.Action));
+                if (!routeThroughQueue && PreviewOpen && PreviewItem is { } previewCopy)
+                {
+                    await Handoff.Copy(null!, [previewCopy]);
+                    break;
+                }
+
+                await SelectionKeys.CopyOnSelection(Handoff,
+                    selection => PreviewOpen && PreviewItem is { } current
+                        ? Handoff.Copy(null!, [current])
+                        : Handoff.Copy(null!, selection.Items));
                 break;
             case KeyAction.Edit:
                 if (PreviewOpen && PreviewItem is { } previewItem)

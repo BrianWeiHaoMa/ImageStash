@@ -35,6 +35,9 @@ public sealed record CaptureOpening(StashItem Item, CaptureEdit? Edit, bool Noti
 
     /// <summary>The window before the notification, captured at the click before any rename await (G8, G16).</summary>
     public HeldBefore? TargetBefore { get; init; }
+
+    /// <summary>The listing input order recorded at the card click, before any rename await (G5, G16).</summary>
+    public long? ClickInput { get; init; }
 }
 
 /// <summary>
@@ -55,16 +58,38 @@ public sealed record CaptureOpening(StashItem Item, CaptureEdit? Edit, bool Noti
 /// a recording, asks the window that follows it for the editor on its item, a click elsewhere on it for the window on
 /// that item, and the card goes at either click.
 /// </summary>
-public sealed class CaptureNotification(
-    NotificationStacks stacks, Listing listing, Handoff handoff, IQuietWindows quietWindows, TimeSpan heldFileRetry,
-    Action<long>? itemRemoved = null, Func<long, IDisposable>? trackItemChange = null, ITarget? targets = null)
+public sealed class CaptureNotification
 {
+    private readonly NotificationStacks stacks;
+    private readonly Listing listing;
+    private readonly Handoff handoff;
+    private readonly IQuietWindows quietWindows;
+    private readonly TimeSpan heldFileRetry;
+    private readonly Action<long>? itemRemoved;
+    private readonly ITarget? targets;
     // The clipboard follows a card's rename as it follows the window's, through the one handoff (G17, G26); its refusals
     // stand above the tray, as every failure does.
-    private readonly Renaming renaming = new(listing, stacks.Tray, handoff, trackItemChange);
+    private readonly Renaming renaming;
 
     private readonly ConditionalWeakTable<Notice, CaptureCardWords> shownWords = [];
+    private readonly Lock clipboardClaimsGate = new();
+    private readonly List<TrackedClipboardClaim> clipboardClaims = [];
     private int undoing;
+
+    public CaptureNotification(
+        NotificationStacks stacks, Listing listing, Handoff handoff, IQuietWindows quietWindows, TimeSpan heldFileRetry,
+        Action<long>? itemRemoved = null, Func<long, IDisposable>? trackItemChange = null, ITarget? targets = null)
+    {
+        this.stacks = stacks;
+        this.listing = listing;
+        this.handoff = handoff;
+        this.quietWindows = quietWindows;
+        this.heldFileRetry = heldFileRetry;
+        this.itemRemoved = itemRemoved;
+        this.targets = targets;
+        renaming = new Renaming(listing, stacks.Tray, handoff, trackItemChange);
+        handoff.ClipboardClaimChanged += RetireStaleClipboardClaims;
+    }
 
     /// <summary>Said on the line only for a capture ImageStash put on the clipboard (G16).</summary>
     public const string OnClipboard = "On the clipboard";
@@ -96,12 +121,13 @@ public sealed class CaptureNotification(
     /// <summary>A card's click that opens the stash window, as the card asks it (G16).</summary>
     public void Open(CaptureOpening asked)
     {
-        if (!IsCurrent(asked.Replacements))
+        if (!IsCurrent(asked.Replacements) || OpenRequested is null)
         {
+            CancelPendingShow(asked.ClickInput);
             return;
         }
 
-        OpenRequested?.Invoke(asked);
+        OpenRequested.Invoke(asked);
     }
 
     /// <summary>
@@ -176,50 +202,196 @@ public sealed class CaptureNotification(
     /// </summary>
     public void Raise(StashItem item, CaptureKind kind, bool onClipboard, long? lengthMs, Display? on = null)
     {
-        var words = new CaptureCardWords(kind, onClipboard, lengthMs, raisedAsStill: !item.Facts.Animated);
-        var trim = kind == CaptureKind.Recording;
+        var verifiedOnClipboard = onClipboard && (!handoff.HasWrittenClipboard || handoff.HoldsCapture(item.Id));
+        var backedByWrite = verifiedOnClipboard && handoff.HasWrittenClipboard;
+        TrackedClipboardClaim? claim = null;
         var replacements = listing.Replacements;
+        CaptureCardWords words = null!;
+        words = new CaptureCardWords(kind, verifiedOnClipboard, lengthMs, raisedAsStill: !item.Facts.Animated,
+            verifyClipboardAtDisplay: backedByWrite ? () => VerifyClaimAtDisplay(claim, words, item.Id, replacements) : null);
+        var trim = kind == CaptureKind.Recording;
         var stack = stacks.On(on);
         // The notice's words name the item; its card shows the name in its field instead, so a rename shows there.
-        var raised = stack.Raise(NoticeText(item, kind, onClipboard, lengthMs), "Undo", () => Undo(item.Id, stack, replacements),
+        var raised = stack.Raise(NoticeText(item, kind, verifiedOnClipboard, lengthMs), "Undo", () => Undo(item.Id, stack, replacements),
             card: (notice, notices) =>
             {
                 var current = listing.Items.FirstOrDefault(listed => listed.Id == item.Id) ?? item;
                 return new CaptureCard(notice, notices, current, words, listing, renaming, quietWindows, heldFileRetry,
                     () => FieldTookFocus?.Invoke(),
-                    (shown, inFront, targetBefore) => Open(new CaptureOpening(shown, new CaptureEdit(shown, trim, replacements), inFront) { StoodOn = stacks.DisplayOf(notices), Replacements = replacements, TargetBefore = targetBefore }),
-                    (shown, inFront, targetBefore) => Open(new CaptureOpening(shown, null, inFront) { StoodOn = stacks.DisplayOf(notices), Replacements = replacements, TargetBefore = targetBefore }),
+                    (shown, inFront, targetBefore, clickInput) => Open(new CaptureOpening(shown, new CaptureEdit(shown, trim, replacements), inFront) { StoodOn = stacks.DisplayOf(notices), Replacements = replacements, TargetBefore = targetBefore, ClickInput = clickInput }),
+                    (shown, inFront, targetBefore, clickInput) => Open(new CaptureOpening(shown, null, inFront) { StoodOn = stacks.DisplayOf(notices), Replacements = replacements, TargetBefore = targetBefore, ClickInput = clickInput }),
                     replacements, targets);
             });
         shownWords.AddOrUpdate(raised, words);
+        if (verifiedOnClipboard)
+        {
+            if (words.OnClipboard)
+            {
+                claim = new TrackedClipboardClaim(raised, stack, words, item, kind, replacements);
+                lock (clipboardClaimsGate)
+                {
+                    PruneExpiredClaimsLocked();
+                    clipboardClaims.Add(claim);
+                }
+            }
+            else
+            {
+                stacks.Live(stack).UpdateText(raised, NoticeText(item, kind, onClipboard: false, words.CurrentLengthMs));
+            }
+        }
+
         _ = words.Measure(item.FilePath);
+    }
+
+    private void VerifyClaimAtDisplay(TrackedClipboardClaim? claim, CaptureCardWords words, long itemId, int replacements)
+    {
+        // While a guarded Save/Rename clipboard refresh is publishing itemId, Windows temporarily clears remembered
+        // between Forget and Remember; RefreshWritten notifies once publication completes (G16, G26).
+        if (replacements == listing.Replacements && handoff.IsRefreshingItem(itemId))
+        {
+            return;
+        }
+
+        if (replacements != listing.Replacements || !handoff.HoldsCapture(itemId))
+        {
+            if (claim is not null)
+            {
+                RetireClaim(claim);
+            }
+            else
+            {
+                words.RetireClipboardClaim();
+            }
+        }
+    }
+
+    private void RetireStaleClipboardClaims(long? invalidatedItemId)
+    {
+        List<TrackedClipboardClaim> active;
+        lock (clipboardClaimsGate)
+        {
+            PruneExpiredClaimsLocked();
+            active = [.. clipboardClaims];
+        }
+
+        foreach (var claim in active)
+        {
+            if (claim.Replacements != listing.Replacements
+                || invalidatedItemId == long.MinValue
+                || invalidatedItemId == claim.Item.Id
+                || !handoff.HoldsCapture(claim.Item.Id))
+            {
+                RetireClaim(claim);
+            }
+        }
+    }
+
+    private void RetireClaim(TrackedClipboardClaim claim)
+    {
+        if (!claim.Words.RetireClipboardClaim())
+        {
+            return;
+        }
+
+        lock (clipboardClaimsGate)
+        {
+            clipboardClaims.Remove(claim);
+        }
+
+        var liveStack = stacks.Live(claim.Stack);
+        liveStack.UpdateText(claim.Notice, NoticeText(claim.Item, claim.Kind, onClipboard: false, claim.Words.CurrentLengthMs));
+    }
+
+    private void PruneExpiredClaimsLocked()
+    {
+        for (var i = clipboardClaims.Count - 1; i >= 0; i--)
+        {
+            var claim = clipboardClaims[i];
+            if (!claim.Words.OnClipboard || !stacks.Live(claim.Stack).Shown.Contains(claim.Notice))
+            {
+                clipboardClaims.RemoveAt(i);
+            }
+        }
     }
 
     /// <summary>What the card of <paramref name="notice"/> says while it shows; null for a notice that is not a capture's.</summary>
     public CaptureCardWords? WordsOf(Notice notice) => shownWords.TryGetValue(notice, out var words) ? words : null;
 
+    internal bool WasSuperseded(long clickInput, int? replacements = null) =>
+        listing.WasSupersededSince(clickInput, replacements);
+
+    internal ListingSelectionIntent? BeginShowOnAll(StashItem item, int? replacements = null, long? clickInput = null) =>
+        listing.BeginSelectionIntent(item.Id, item.NameOrFileName, replacements, clickInput);
+
+    internal void CancelPendingShow(long? clickInput) => listing.CancelSelectionIntentForClick(clickInput);
+
     /// <summary>
     /// The card's item shown selected, with no editor (G16): All, where every item is listed, the search cleared, as a
-    /// notification's Edit and an import's end show it, <paramref name="closePreview"/> run first so the grid shows it (G12).
+    /// notification's Edit and an import's end show it, <paramref name="closePreview"/> run once accepted so the grid shows it (G12).
     /// An item gone from the stash meanwhile leaves the window as it was left, as the tray opens it.
     /// </summary>
-    public async Task ShowOnAll(StashItem item, Action closePreview, int? replacements = null)
+    public Task ShowOnAll(StashItem item, Action closePreview, int? replacements = null) =>
+        ShowOnAll(item, closePreview, replacements, intent: null);
+
+    internal async Task ShowOnAll(StashItem item, Action closePreview, int? replacements, ListingSelectionIntent? intent)
     {
-        var issued = replacements ?? listing.Replacements;
-        if (listing.Replacements != issued || listing.Store is not { } store)
+        var active = intent ?? BeginShowOnAll(item, replacements);
+        if (active is null)
         {
             return;
         }
 
-        var read = await store.Item(item.Id);
-        if (listing.Replacements != issued || !ReferenceEquals(listing.Store, store) || read is { Succeeded: true, Value: null })
+        try
         {
-            return;
-        }
+            var read = await active.Store.Item(item.Id);
+            if (!active.IsCurrent)
+            {
+                return;
+            }
 
-        closePreview();
-        await listing.ShowNewItems([item.Id], byPerson: true);
+            if (!read.Succeeded)
+            {
+                listing.ReportFailure(read.Failure);
+                active.Fail(read.Failure.Reason, failedRead: true);
+                return;
+            }
+
+            if (read.Value is null)
+            {
+                active.Fail(ItemFactChange.NotInStash, failedRead: false);
+                return;
+            }
+
+            var shown = await listing.ShowNewItems([item.Id], active, closePreview);
+            if (!active.IsCurrent || active.TerminalFailure is not null)
+            {
+                return;
+            }
+
+            if (shown)
+            {
+                if (listing.Selection.Contains(item.Id))
+                {
+                    active.Complete();
+                }
+                else
+                {
+                    active.Fail(ItemFactChange.NotInStash, failedRead: false);
+                }
+            }
+            else
+            {
+                active.Fail("the requested list could not be read", failedRead: true);
+            }
+        }
+        finally
+        {
+            active.EnsureEnded();
+        }
     }
+
+    private sealed record TrackedClipboardClaim(
+        Notice Notice, Notices Stack, CaptureCardWords Words, StashItem Item, CaptureKind Kind, int Replacements);
 
     /// <summary>
     /// The capture leaves by identity through Store's removal, as an import's Undo removes its batch, whatever it was
@@ -279,108 +451,5 @@ public sealed class CaptureNotification(
             Interlocked.Decrement(ref undoing);
             Changed?.Invoke();
         }
-    }
-}
-
-/// <summary>
-/// What a capture's card says while it shows (G13, G16, G24), the name in its field aside: its title, its one line of
-/// facts and a stashed clipboard image's sentence, by <see cref="CaptureNotification"/>'s rule. The size joins the line
-/// once measured from the saved file on disk, never taken from the item's facts. A picture changed while the card shows
-/// (an edit saved or reverted, an Open with… rewrite adopted or undone) says its own length at once, an animation's, or
-/// for a clip recorded as one image the length its recorder closed it at, and none for another still; and it leaves the
-/// size out until its own is measured, so the line never says one picture's length beside another's size.
-/// </summary>
-public sealed class CaptureCardWords
-{
-    private readonly CaptureKind kind;
-    private readonly bool onClipboard;
-    // A clip of one image is a still to Media, so only its recorder knows how long it lasted; an edit keeps that (G16).
-    private readonly long? stillLengthMs;
-    private readonly Lock gate = new();
-    private long? lengthMs;
-    private long? bytes;
-    private int asked;
-
-    /// <param name="lengthMs">A recording's length as its recorder closed it; null for any other capture.</param>
-    /// <param name="raisedAsStill">Whether the item was a still when raised, as a clip of one image is.</param>
-    internal CaptureCardWords(CaptureKind kind, bool onClipboard, long? lengthMs, bool raisedAsStill)
-    {
-        this.kind = kind;
-        this.onClipboard = onClipboard;
-        this.lengthMs = lengthMs;
-        stillLengthMs = raisedAsStill ? lengthMs : null;
-    }
-
-    /// <summary>Raised when the line changes: a size measured, or a picture changed.</summary>
-    public event Action? Changed;
-
-    public string Title => CaptureNotification.Title(kind);
-
-    /// <summary>The editor's button: Edit, or Trim for a recording (<see cref="CaptureNotification.EditLabel"/>).</summary>
-    public string EditLabel => CaptureNotification.EditLabel(kind);
-
-    public string Line
-    {
-        get
-        {
-            lock (gate)
-            {
-                return CaptureNotification.Line(lengthMs, onClipboard, bytes);
-            }
-        }
-    }
-
-    public string? Aside => CaptureNotification.Aside(kind);
-
-    /// <summary>The saved file's measured size in words, or null until it has been measured.</summary>
-    public string? Size
-    {
-        get
-        {
-            lock (gate)
-            {
-                return bytes is { } length ? FileSize.Words(length) : null;
-            }
-        }
-    }
-
-    /// <summary>
-    /// The saved file's size, measured from its length on disk, which a program holding the file does not hide (G24). A
-    /// measure asked again, or a change of picture, meanwhile wins over it; a file no longer where it was leaves what is
-    /// known.
-    /// </summary>
-    public async Task Measure(string path)
-    {
-        int mine;
-        lock (gate)
-        {
-            mine = ++asked;
-        }
-
-        var measured = await Task.Run(() => PreviewFacts.FileLength(path));
-        lock (gate)
-        {
-            if (mine != asked || measured is null)
-            {
-                return;
-            }
-
-            bytes = measured;
-        }
-
-        Changed?.Invoke();
-    }
-
-    /// <summary>The picture shown is another: its own length, and no size until <see cref="Measure"/> reads its file.</summary>
-    public void PictureChanged(MediaFacts facts)
-    {
-        lock (gate)
-        {
-            asked++;
-            lengthMs = facts.Animated ? facts.DurationMs : stillLengthMs;
-            bytes = null;
-        }
-
-        Changed?.Invoke();
     }
 }

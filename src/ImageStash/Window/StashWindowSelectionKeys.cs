@@ -79,23 +79,21 @@ public sealed partial class StashWindow
             case KeyAction.Handoff:
                 var target = activation.TargetNow();
                 var hide = activation.ForPaste.ForEnterPress();
-                keyboardHandoff = keys.ActOnSelection(selection => preview.IsOpen
-                    ? preview.HandOver(this, target, hide) : handoff.HandOver(this, selection.Items, target, hide),
-                    allowExplicitTile: true, viewUnavailable: () => handoff.UnreadSelection(target is null ? Handoff.Action : Handoff.HandOverAct));
+                keyboardHandoff = keys.HandOverOnSelection(handoff, target, selection => preview.IsOpen
+                    ? preview.HandOver(this, target, hide) : handoff.HandOver(this, selection.Items, target, hide));
                 break;
             case KeyAction.Copy:
-                _ = keys.ActOnSelection(selection => preview.IsOpen
-                    ? preview.Copy(this) : handoff.Copy(this, selection.Items),
-                    allowExplicitTile: true, viewUnavailable: () => handoff.UnreadSelection(Handoff.Action));
+                _ = keys.CopyOnSelection(handoff, selection => preview.IsOpen
+                    ? preview.Copy(this) : handoff.Copy(this, selection.Items));
                 break;
             case KeyAction.Edit:
                 _ = keys.ActOnSelection(selection => preview.IsOpen ? preview.Edit() : editing.OpenOnSelection(selection.Items));
                 break;
             case KeyAction.Delete:
-                _ = keys.DeleteOnSelection(selection => preview.IsOpen ? preview.Delete() : deletion.Delete(selection.Items));
+                _ = keys.DeleteOnSelection(deletion, selection => preview.IsOpen ? preview.Delete() : deletion.Delete(selection.Items));
                 break;
             case KeyAction.ToggleFavorite:
-                _ = keys.ActOnSelection(selection => preview.IsOpen ? preview.ToggleFavorite() : organising.ToggleFavorite(selection.Items));
+                _ = keys.ToggleFavoriteOnSelection(organising, selection => preview.IsOpen ? preview.ToggleFavorite() : organising.ToggleFavorite(selection.Items));
                 break;
             case KeyAction.TogglePreview:
             case KeyAction.Rename:
@@ -122,6 +120,11 @@ public sealed partial class StashWindow
 
     private bool RunOverlaySelectionKey(KeyAction action, KeyPlace place)
     {
+        if (PendingQueryKeys.RoutesOverlayThroughQueue(action, place, listing))
+        {
+            return RunSelectionKey(action, KeyPlace.Grid);
+        }
+
         switch (action)
         {
             case KeyAction.Handoff:

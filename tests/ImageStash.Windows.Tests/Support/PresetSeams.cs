@@ -117,6 +117,8 @@ public sealed class PresetDrags : IClipboardAndDrops
 
     public bool StillHolds() => real.StillHolds();
 
+    public bool StillHolds(long itemId) => real.StillHolds(itemId);
+
     public Task<Outcome<bool>> WriteAgain(long savedItem, ClipboardContent content, TimeSpan heldClipboardRetry) => real.WriteAgain(savedItem, content, heldClipboardRetry);
 
     public Task<Outcome<bool>> Empty(long removedItem, TimeSpan heldClipboardRetry) => real.Empty(removedItem, heldClipboardRetry);

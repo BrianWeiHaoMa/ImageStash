@@ -71,6 +71,12 @@ public interface IClipboardAndDrops
     bool StillHolds();
 
     /// <summary>
+    /// Whether the clipboard still holds this seam's latest completed write of <paramref name="itemId"/> alone, checked
+    /// without opening the clipboard or reading its data (G16, G26, S14, N9, R5).
+    /// </summary>
+    bool StillHolds(long itemId);
+
+    /// <summary>
     /// G26's refresh: replaces the clipboard's contents with <paramref name="content"/> as <see cref="Write"/> does, with
     /// the owner of that latest write, only when, with the clipboard held open, nothing has changed it since that write
     /// and its identities include <paramref name="savedItem"/>: true when written; false, writing nothing, when anything

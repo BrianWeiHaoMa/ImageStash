@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ImageStash.Media;
 using ImageStash.Seams;
@@ -48,8 +49,8 @@ public sealed class CaptureCard : Border
     private readonly IQuietWindows quietWindows;
     private readonly ITarget? targets;
     private readonly Action tookFocus;
-    private readonly Action<StashItem, bool, HeldBefore?> edit;
-    private readonly Action<StashItem, bool, HeldBefore?> show;
+    private readonly Action<StashItem, bool, HeldBefore?, long> edit;
+    private readonly Action<StashItem, bool, HeldBefore?, long> show;
     private readonly TimeSpan heldFileRetry;
     private readonly int replacements;
     private readonly Image picture = new() { Width = 112, Height = 84, Stretch = Stretch.Uniform };
@@ -71,7 +72,7 @@ public sealed class CaptureCard : Border
     /// <param name="show">Run with the item as the card has it now when the card is clicked outside its field and buttons, whether the notification is still in front, and the pre-click target reading.</param>
     /// <param name="words">What the card says besides the name, kept by the notification while the card shows.</param>
     public CaptureCard(Notice notice, Notices notices, StashItem item, CaptureCardWords words, Listing listing, Renaming renaming, IQuietWindows quietWindows, TimeSpan heldFileRetry,
-        Action tookFocus, Action<StashItem, bool, HeldBefore?> edit, Action<StashItem, bool, HeldBefore?> show, int? replacements = null, ITarget? targets = null)
+        Action tookFocus, Action<StashItem, bool, HeldBefore?, long> edit, Action<StashItem, bool, HeldBefore?, long> show, int? replacements = null, ITarget? targets = null)
     {
         this.notice = notice;
         this.notices = notices;
@@ -105,7 +106,7 @@ public sealed class CaptureCard : Border
         // The buttons alone on their row: the boxed name says it is a field, so no hint sits beside them.
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 4, 0, 0) };
         var editButton = new Button { Content = words.EditLabel, Focusable = false };
-        editButton.Click += (_, _) => AskInFront(edit);
+        editButton.Click += (_, _) => AskInFront(edit, isBodyClick: false);
         actions.Children.Add(editButton);
         if (notice.UndoLabel is { } label)
         {
@@ -148,6 +149,7 @@ public sealed class CaptureCard : Border
 
             listing.Changed += StashChanged;
             words.Changed += ShowLine;
+            words.VerifyClipboardAtDisplay();
             ShowLine();
         };
         DetachedFromVisualTree += (_, _) =>
@@ -182,7 +184,16 @@ public sealed class CaptureCard : Border
     /// space holding the line's height: the notification is sized to its cards when they show, so a size joining a row
     /// that was not there would grow the card under a window placed without it, Edit and Undo cut at its bottom (G16).
     /// </summary>
-    private void ShowLine() => line.Text = Words.Line is { Length: > 0 } said ? said : "\u200B";
+    private void ShowLine()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(ShowLine);
+            return;
+        }
+
+        line.Text = Words.Line is { Length: > 0 } said ? said : "\u200B";
+    }
 
     private bool StashReplaced => listing.Replacements != replacements;
 
@@ -226,7 +237,7 @@ public sealed class CaptureCard : Border
         if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && !(e.Source is Visual source && (ReferenceEquals(source, Field) || Field.IsVisualAncestorOf(source))))
         {
             e.Handled = true;
-            AskInFront(show);
+            AskInFront(show, isBodyClick: true);
         }
     }
 
@@ -239,7 +250,7 @@ public sealed class CaptureCard : Border
     /// stored first, so the ask is made on the item under its new name (G16, G17). Then the card goes, whether the editor
     /// opened, the Edit was refused by name, or the window came forward with another edit as it was left (G16, G1).
     /// </summary>
-    private void AskInFront(Action<StashItem, bool, HeldBefore?> ask)
+    private void AskInFront(Action<StashItem, bool, HeldBefore?, long> ask, bool isBodyClick)
     {
         if (left || asking)
         {
@@ -254,34 +265,50 @@ public sealed class CaptureCard : Border
 
         asking = true;
         askLostFocus = false;
+        // Record the click order and pending body-click intent before any rename await so immediate Enter waits for
+        // this capture and newer typing or clicks in the stash window supersede it (G5, G8, G16).
+        var clickInput = listing.NextInput();
+        var pendingIntent = isBodyClick ? listing.BeginSelectionIntent(item.Id, item.NameOrFileName, replacements, clickInput) : null;
         // Hold the notice's timer while any in-flight rename finishes so Sweep cannot expire the card mid-await (G3, G16).
         notices.FieldFocus(notice, focused: true);
         var taken = TakeActivationForCheck is { } take ? take() : shownIn is null ? null : quietWindows.TakeActivation(shownIn);
         // Capture the window before the notification at click time, before any rename await lets focus move elsewhere (G8).
         var targetBefore = taken is { Succeeded: true } ? targets?.HoldBeforeMine() : null;
-        _ = AskOnceKept(ask, taken, targetBefore);
+        _ = AskOnceKept(ask, taken, targetBefore, clickInput, pendingIntent);
     }
 
     internal Func<Outcome<IDisposable>>? TakeActivationForCheck { get; set; }
 
     /// <summary><see cref="AskInFront"/>'s ask, made once what was typed is stored, the activation held until it has been handled.</summary>
-    private async Task AskOnceKept(Action<StashItem, bool, HeldBefore?> ask, Outcome<IDisposable>? taken, HeldBefore? targetBefore)
+    private async Task AskOnceKept(Action<StashItem, bool, HeldBefore?, long> ask, Outcome<IDisposable>? taken, HeldBefore? targetBefore, long clickInput, ListingSelectionIntent? pendingIntent)
     {
+        var handed = false;
         try
         {
             using (taken is { Succeeded: true } ? taken.Value : null)
             {
                 // Asked even when the card's time ended meanwhile: the click was made while it showed.
                 await KeepTyped();
-                if (!StashReplaced && listing.Store is not null)
+                if (!StashReplaced && listing.Store is not null && (pendingIntent is null || pendingIntent.IsCurrent))
                 {
+                    if (pendingIntent is not null)
+                    {
+                        pendingIntent.ItemName = item.NameOrFileName;
+                    }
+
                     var stillInFront = taken is { Succeeded: true } && !left && !askLostFocus && (targets is null || targets.Foreground().IsMine);
-                    ask(item, stillInFront, stillInFront ? targetBefore : null);
+                    ask(item, stillInFront, stillInFront ? targetBefore : null, clickInput);
+                    handed = true;
                 }
             }
         }
         finally
         {
+            if (!handed)
+            {
+                pendingIntent?.Cancel();
+            }
+
             asking = false;
             notices.FieldFocus(notice, focused: false);
             // Only now: were it the last card, the notifications' window closing before the stash window was in front would

@@ -41,19 +41,64 @@ public sealed class NotificationOpening
     {
         if (!captured.IsCurrent(asked.Replacements))
         {
+            captured.CancelPendingShow(asked.ClickInput);
             return Task.CompletedTask;
         }
 
+        if (asked.ClickInput is { } clickedAt && captured.WasSuperseded(clickedAt, asked.Replacements))
+        {
+            captured.CancelPendingShow(asked.ClickInput);
+            return Task.CompletedTask;
+        }
+
+        var bodyClick = asked.Edit is null && !editing.IsOpen;
         if (asked.NotificationInFront)
         {
             // Read at click time (or now for direct callers), while the notification was in front (G8).
             pasteTarget.FromNotificationClick(targets, asked.TargetBefore);
         }
 
-        // On both paths: the card's display is kept with the card, never read from what still shows (G16).
-        summon(asked.NotificationInFront, asked.StoodOn);
-        return asked.Edit is { } edit ? editing.OpenFromNotification(edit)
-            : editing.IsOpen ? Task.CompletedTask
-            : captured.ShowOnAll(asked.Item, closePreview, asked.Replacements);
+        // Record selection intent before summoning so summon's listing/recovery refreshes never overtake the card click
+        // and immediate Enter waits for the clicked capture to settle (G1, G8, G16).
+        var intent = bodyClick ? captured.BeginShowOnAll(asked.Item, asked.Replacements, asked.ClickInput) : null;
+        try
+        {
+            // On both paths: the card's display is kept with the card, never read from what still shows (G16).
+            summon(asked.NotificationInFront, asked.StoodOn);
+            if (asked.Edit is { } edit)
+            {
+                intent?.Cancel();
+                return editing.OpenFromNotification(edit);
+            }
+
+            if (editing.IsOpen)
+            {
+                if (intent is not null)
+                {
+                    intent.Cancel();
+                }
+                else
+                {
+                    captured.CancelPendingShow(asked.ClickInput);
+                }
+
+                return Task.CompletedTask;
+            }
+
+            return captured.ShowOnAll(asked.Item, closePreview, asked.Replacements, intent);
+        }
+        catch
+        {
+            if (intent is not null)
+            {
+                intent.Cancel();
+            }
+            else
+            {
+                captured.CancelPendingShow(asked.ClickInput);
+            }
+
+            throw;
+        }
     }
 }

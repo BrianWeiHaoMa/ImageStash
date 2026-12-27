@@ -6,6 +6,10 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 
 ### Fixed
 
+- `Enter`, `Delete`, and `Ctrl+D` now act only on the items that survive the latest applied tag filter—keeping explicit tile clicks made after the filter or when a filter read fails—and pressing `Ctrl+D` on a stale tile after a failed scope read now explains why favorites cannot be changed without affecting explicit `Ctrl+C`.
+- Clicking a capture notification's body now holds immediate `Enter` (from the grid, search box, or preview) until the clicked capture settles on `All`, preserves newer search typing entered while the stash is busy, and refuses by name without silently handing off the previously selected picture if the capture cannot be read or is gone.
+- Capture notifications now show `On the clipboard · Ctrl+V pastes it` only while ImageStash's clipboard write for that capture remains current, retiring stale claims across later captures, capture Undo, search-text copies, Save/Rename clipboard refreshes, and external clipboard changes before display without reading clipboard data or monitoring the clipboard.
+- Undoing a tag merge now restores both the merged tag's pinned order and the active search query even when a surviving item had the merged tag re-added before Undo.
 - Adopting a second `Open with…` rewrite now supersedes the previous adoption's Undo only once the new adoption commits, keeping the earlier Undo and its original picture and layers usable if the later adoption fails and resuming post-commit cleanup across restarts without losing the latest Undo.
 - Undoing an import batch now keeps any member whose file is held open hidden and pending across restarts alongside sibling removals and duplicate-item tag reversals, settling the whole batch consistently once the file is released.
 - `Save a copy…` now refuses destinations inside a folder a Move… is still copying to or finishing removing (directly or through folder links), and Move… and startup cleanups verify ownership from `stash.db` before removing files so unexpected files and linked folders survive intact while keeping cleanup retryable.

@@ -165,6 +165,7 @@ public sealed partial class Listing
             withdrawnStore = null;
             order = new ListingOrder();
             keyboardRangeAnchor = null;
+            CancelSelectionIntentLocked();
         }
     }
 
@@ -240,7 +241,14 @@ public sealed partial class Listing
     internal bool HasExplicitSelectionAfter(long input) =>
         displayedView is not null && LastSelectionInput > Math.Max(LastSelectionReset, input);
 
-    internal void SupersedeSelectionKeys() => LastSelectionInput = NextInput();
+    internal void SupersedeSelectionKeys()
+    {
+        lock (gate)
+        {
+            LastSelectionInput = NextInput();
+            CancelSelectionIntentLocked(LastSelectionInput);
+        }
+    }
 
     /// <summary>The stash is open, nothing is searched, and it holds no item at all: the empty state (G2).</summary>
     public bool IsEmptyStash => State == StashState.Open && Settled && !IsSearch && Items.Count == 0 && stashEmpty;
@@ -281,6 +289,7 @@ public sealed partial class Listing
 
             withdrawnStore = null;
             store = opened;
+            CancelSelectionIntentLocked();
         }
         State = StashState.Open;
         OpenFailure = null;
@@ -337,6 +346,7 @@ public sealed partial class Listing
 
             store = null;
             displayedView = null;
+            CancelSelectionIntentLocked();
             SupersedeSelectionKeys();
             Items = [];
             ElsewhereStart = null;
@@ -449,7 +459,7 @@ public sealed partial class Listing
 
     private async Task SummonAfterTagChoices(bool flyout)
     {
-        await Settle();
+        await SettleReadAndTagChoices();
         await SummonNow(flyout);
     }
 
@@ -465,7 +475,7 @@ public sealed partial class Listing
             shownSinceStart = true;
             // The first show after start: the stash may have changed since its last load, as a capture's commit does
             // before its refresh, so it is judged once more; a stash not yet listed is judged at its first load (G1).
-            judge = resetPending && listedOnce;
+            judge = resetPending && listedOnce && activeSelectionIntent is null;
             order.Tags.RequestOrder(matchesStillValid: true);
             if (ListingOrder.Holds(Scope))
             {
@@ -478,7 +488,7 @@ public sealed partial class Listing
                 chipsChanged = RefreshShownChips();
             }
 
-            collapsed = flyout && selectionByImport && selection.Count > 1;
+            collapsed = activeSelectionIntent is null && flyout && selectionByImport && selection.Count > 1;
             if (collapsed)
             {
                 Focused = FirstSelected();
@@ -494,35 +504,6 @@ public sealed partial class Listing
         }
 
         return read ? Load(keepSelection: !judge) : Task.CompletedTask;
-    }
-
-    /// <summary>
-    /// Waits for pending tag choices and the latest load so keys act on the resulting selection (G5, G7).
-    /// </summary>
-    public Task Settle() => TagChoicePending ? SettleAfterTagChoices() : SettleRead();
-
-    private async Task SettleAfterTagChoices()
-    {
-        do
-        {
-            await order.Tags.PendingChoice;
-            await SettleRead();
-        }
-        while (!Settled || TagChoicePending);
-    }
-
-    private Task SettleRead()
-    {
-        lock (gate)
-        {
-            if (applied == started)
-            {
-                return Task.CompletedTask;
-            }
-
-            settling ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            return settling.Task;
-        }
     }
 
     /// <summary>Where <paramref name="id"/> stands among the items listed, or null when it is not one of them.</summary>
@@ -684,6 +665,7 @@ public sealed partial class Listing
             lock (gate)
             {
                 LastPersonChange = Math.Max(LastPersonChange, at ?? NextInput());
+                CancelSelectionIntentLocked(LastPersonChange);
                 personsChanges++;
             }
         }
@@ -720,6 +702,7 @@ public sealed partial class Listing
         bool searching;
         bool readCoveredHeld;
         SearchFirst first;
+        long resetAt;
         lock (gate)
         {
             load = ++started;
@@ -729,6 +712,7 @@ public sealed partial class Listing
                 LastSelectionReset = Math.Max(LastSelectionReset, selectionAt ?? NextInput());
                 keyboardRangeAnchor = null;
             }
+            resetAt = selectionResetWaiting ? LastSelectionReset : 0;
             (query, scope, reset, untaggedOnly) = (Query, Scope, resetPending, UntaggedOnly);
             hasWords = ItemSearch.IsSearch(query);
             searching = IsSearchOrUntagged(query, untaggedOnly);
@@ -799,7 +783,11 @@ public sealed partial class Listing
                 loadFailed = !loaded.Items.Succeeded || !counted.Succeeded || coveredHeld is { Succeeded: false };
                 if (loaded.Items.Succeeded)
                 {
-                    ApplyLoadedItems(loaded, searching, reset, keepSelection);
+                    ApplyLoadedItems(loaded, searching, reset, keepSelection, resetAt);
+                    if (!loadFailed && activeSelectionIntent is null)
+                    {
+                        ClearFailedSelectionIntentLocked();
+                    }
                     if (hasWords)
                     {
                         order.Tags.Matched(query, Items, ElsewhereStart);
@@ -838,7 +826,7 @@ public sealed partial class Listing
         EndSettling();
     }
 
-    private void ApplyLoadedItems(Loaded loaded, bool searching, bool reset, bool keepSelection)
+    private void ApplyLoadedItems(Loaded loaded, bool searching, bool reset, bool keepSelection, long resetAt = 0)
     {
         listedOnce = true;
         if (reset && !searching)
@@ -871,27 +859,14 @@ public sealed partial class Listing
         // A newer personal selection on a displayed tile survives a pending reset if that tile is still listed.
         var choseSinceReset = selectionResetWaiting && Math.Max(LastPersonChange, LastSelectionInput) > LastSelectionReset;
         var refreshed = !reset && keepSelection && !selectionResetWaiting;
+        if (selectionResetWaiting)
+        {
+            LastAppliedSelectionReset = Math.Max(LastAppliedSelectionReset, resetAt > 0 ? resetAt : LastSelectionReset);
+        }
+
         Apply(items, !reset && (choseSinceReset || refreshed), placeAsked && refreshed && sameView);
         placeAsked = false;
         selectionResetWaiting = false;
-    }
-
-
-    /// <summary>Lets every <see cref="Settle"/> go once the latest load has been applied and shown.</summary>
-    private void EndSettling()
-    {
-        TaskCompletionSource? waiting;
-        lock (gate)
-        {
-            if (applied != started)
-            {
-                return;
-            }
-
-            (waiting, settling) = (settling, null);
-        }
-
-        waiting?.TrySetResult();
     }
 
     private void Apply(IReadOnlyList<StashItem> items, bool keepSelection, bool keepPlace = false)

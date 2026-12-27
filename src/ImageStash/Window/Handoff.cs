@@ -161,6 +161,7 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
         finally
         {
             oneWriteAtATime.Release();
+            NotifyClipboardClaimChanged();
         }
     }
 
@@ -192,7 +193,11 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
     /// since the imported store gives that write's identities to other items, whose Save must not write the clipboard
     /// with a picture ImageStash never put there.
     /// </summary>
-    public void ForgetClipboardWrite() => clipboard.ForgetWritten();
+    public void ForgetClipboardWrite()
+    {
+        clipboard.ForgetWritten();
+        NotifyClipboardClaimChanged();
+    }
 
     /// <summary>
     /// After a capture card's Undo has taken <paramref name="removedItem"/> out of the stash (G16): the clipboard emptied
@@ -212,6 +217,7 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
         finally
         {
             oneWriteAtATime.Release();
+            NotifyClipboardClaimChanged();
         }
     }
 
@@ -344,6 +350,7 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
         }
 
         var written = await clipboard.Write(owner, content.Value!, heldClipboardRetry);
+        NotifyClipboardClaimChanged();
         // G35 names what the user acted on, the item, rather than the clipboard.
         return written.Succeeded ? Outcome<IReadOnlyList<StashItem>>.Of(current) : written.Failure with { Subject = Subject(current) };
     }
@@ -370,8 +377,14 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
         return Outcome<ClipboardContent>.Of(new ClipboardContent(current.Select(item => item.FilePath).ToList(), still?.Png, still?.Frame, current.Select(item => item.Id).ToList(), still?.FileIdentity));
     }
 
-    internal Outcome UnreadSelection(string act) =>
-        Named(new Failure(act, "the selection", "the requested list could not be read. Choose a scope or item and try again"));
+    internal Outcome UnreadSelection(string act, string? subject = null, string? reason = null)
+    {
+        using var acting = UserAct.Begin(act);
+        var failure = subject is not null && reason is not null
+            ? Failure.Refusal(act, subject, reason)
+            : new Failure(act, "the selection", "the requested list could not be read. Choose a scope or item and try again");
+        return Named(failure);
+    }
 
     private Outcome Named(Failure failure)
     {

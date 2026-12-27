@@ -20,7 +20,7 @@ namespace ImageStash.Tests.Window;
 /// that activation, the window it gained focus from.
 /// </summary>
 [TestClass]
-public sealed class CaptureNotificationTests
+public sealed partial class CaptureNotificationTests
 {
     [TestMethod]
     public async Task EachCaptureSaysItIsInTheStashAndOnlyWhatItWasGiven()

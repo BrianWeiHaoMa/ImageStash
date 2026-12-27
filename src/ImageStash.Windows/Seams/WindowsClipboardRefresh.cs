@@ -20,6 +20,9 @@ public sealed partial class WindowsClipboardAndDrops
 
     public bool StillHolds() => remembered is { } last && StillHolds(last);
 
+    public bool StillHolds(long itemId) =>
+        remembered is { Items: [var only] } last && only == itemId && StillHolds(last);
+
     public Task<Outcome<bool>> WriteAgain(long savedItem, ClipboardContent content, TimeSpan heldClipboardRetry)
     {
         var last = remembered;

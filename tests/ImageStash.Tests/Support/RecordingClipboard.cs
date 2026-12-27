@@ -129,6 +129,8 @@ public sealed class RecordingClipboard(TimeProvider clock) : IClipboardAndDrops
 
     public bool StillHolds() => LastWritten.Count > 0 && !changedSince;
 
+    public bool StillHolds(long itemId) => !changedSince && LastWritten is [var only] && only == itemId;
+
     /// <summary>Every write again asked for, in order, with how many writes had completed when it was asked.</summary>
     public List<(long SavedItem, ClipboardContent Content, int WrittenBefore)> WrittenAgain { get; } = [];
 

@@ -1,3 +1,4 @@
+using ImageStash.Seams;
 using ImageStash.Store;
 
 namespace ImageStash.Window;
@@ -55,37 +56,75 @@ public sealed class PendingQueryKeys(Listing listing, Func<(IReadOnlyList<GridRo
         await reading;
     }
 
+    /// <summary>
+    /// Whether an overlay selection key must enter <see cref="PendingQueryKeys"/> while a capture-card body click is
+    /// closing the preview to select its capture (G8, G16).
+    /// </summary>
+    internal static bool RoutesOverlayThroughQueue(KeyAction action, KeyPlace place, Listing listing) =>
+        place is KeyPlace.Preview or KeyPlace.PreviewButton && listing.SelectionIntentPending
+        && action is KeyAction.Handoff or KeyAction.Copy or KeyAction.Edit or KeyAction.Delete or KeyAction.ToggleFavorite or KeyAction.AddTags;
+
     /// <summary>Starts the act with the selected and focused items before the next queued key can move either.</summary>
     internal async Task<Outcome> ActOnSelection(Func<KeySelection, Task<Outcome>> act, bool allowExplicitTile = false,
-        Func<Outcome>? viewUnavailable = null)
+        Func<Outcome>? viewUnavailable = null, Func<FailedSelectionIntent, Outcome>? intentFailed = null)
     {
         var finished = Task.FromResult(Outcome.Done);
         await WithSelection(selection => finished = act(selection), allowExplicitTile,
-            viewUnavailable is null ? null : () => finished = Task.FromResult(viewUnavailable()));
+            viewUnavailable is null ? null : () => finished = Task.FromResult(viewUnavailable()),
+            intentFailed is null ? null : failed => finished = Task.FromResult(intentFailed(failed)));
         return await finished;
     }
 
-    internal Task<Outcome> DeleteOnSelection(Func<KeySelection, Task<Outcome>> delete) =>
-        ActOnSelection(selection => DeleteWhileBrowsing(() => delete(selection)));
+    internal Task<Outcome> HandOverOnSelection(Handoff handoff, PasteTarget? target, Func<KeySelection, Task<Outcome>> act)
+    {
+        var handoffAct = target is null ? Handoff.Action : Handoff.HandOverAct;
+        return ActOnSelection(act, allowExplicitTile: true,
+            viewUnavailable: () => handoff.UnreadSelection(handoffAct),
+            intentFailed: failed => handoff.UnreadSelection(handoffAct, failed.ItemName, failed.Reason));
+    }
+
+    internal Task<Outcome> CopyOnSelection(Handoff handoff, Func<KeySelection, Task<Outcome>> act) =>
+        ActOnSelection(act, allowExplicitTile: true,
+            viewUnavailable: () => handoff.UnreadSelection(Handoff.Action),
+            intentFailed: failed => handoff.UnreadSelection(Handoff.Action, failed.ItemName, failed.Reason));
+
+    internal Task<Outcome> DeleteOnSelection(Deletion deletion, Func<KeySelection, Task<Outcome>> delete) =>
+        ActOnSelection(selection => DeleteWhileBrowsing(() => delete(selection)),
+            viewUnavailable: () => deletion.UnreadSelection(),
+            intentFailed: failed => deletion.UnreadSelection(failed.ItemName, failed.Reason));
+
+    internal Task<Outcome> ToggleFavoriteOnSelection(Organising organising, Func<KeySelection, Task<Outcome>> toggle) =>
+        ActOnSelection(toggle,
+            viewUnavailable: () => organising.UnreadSelection(),
+            intentFailed: failed => organising.UnreadSelection(failed.ItemName, failed.Reason));
 
     internal Task<Outcome> DeleteWhileBrowsing(Func<Task<Outcome>> delete) =>
         editing.TakesDeleteKey ? Task.FromResult(Outcome.Done) : delete();
 
-    internal Task WithSelection(Action<KeySelection> apply, bool allowExplicitTile = false, Action? viewUnavailable = null)
+    internal Task WithSelection(Action<KeySelection> apply, bool allowExplicitTile = false, Action? viewUnavailable = null,
+        Action<FailedSelectionIntent>? intentFailed = null)
     {
-        // A tile chosen during a scope load already has an identity, even if the arriving scope will omit it.
-        // After a failed read, a fresh handoff can take the selection still on screen unless a newer move needed the failed view.
-        var takesShownSelection = (listing.SelectionReadPending && listing.HasExplicitSelectionAfter(lastSelectionKey)) ||
-            (allowExplicitTile && listing.ShowsPriorViewAfterFailure && lastSelectionKey <= listing.LastSelectionReset);
+        // A tile chosen during a scope load already has an identity, even if the arriving scope will omit it, unless a
+        // later filter applies before dispatch. After a failed read, a fresh handoff can take the selection still on
+        // screen unless a newer move needed the failed view or a queued filter subsequently publishes (G5, G7, G8).
+        var fromFailedView = allowExplicitTile && listing.ShowsPriorViewAfterFailure && !listing.SelectionIntentPending
+            && lastSelectionKey <= listing.LastSelectionReset;
+        var fromPendingExplicit = !fromFailedView && listing.SelectionReadPending && !listing.SelectionIntentPending
+            && listing.HasExplicitSelectionAfter(lastSelectionKey);
         (IReadOnlyList<StashItem> Items, StashItem? Focused)? chosen =
-            takesShownSelection ? ReadSelection() : null;
+            fromFailedView || fromPendingExplicit ? ReadSelection() : null;
+        long? explicitAt = fromPendingExplicit ? listing.LastSelectionInput
+            : fromFailedView && listing.TagChoicePending ? Math.Max(listing.LastSelectionInput, listing.LastSelectionReset)
+            : null;
         var waitFor = chosen is not null ? WaitFor.ShownSelection
             : allowExplicitTile ? WaitFor.ExplicitTileOrSelection : WaitFor.Selection;
         return Dispatch(input =>
         {
-            var selection = chosen ?? ReadSelection();
+            var useChosen = chosen is not null && ShownSnapshotStillValid(fromFailedView, explicitAt);
+            var selection = useChosen ? chosen!.Value : ReadSelection();
             apply(new KeySelection(selection.Items, selection.Focused, input));
-        }, waitFor, viewUnavailable: viewUnavailable);
+        }, waitFor, viewUnavailable: viewUnavailable, intentFailed: intentFailed,
+            allowExplicitTile: allowExplicitTile, explicitAt: explicitAt, fromFailedView: fromFailedView);
     }
 
     internal Task WithCurrentView(Action<long> act) => Dispatch(act, WaitFor.CurrentView);
@@ -102,7 +141,8 @@ public sealed class PendingQueryKeys(Listing listing, Func<(IReadOnlyList<GridRo
     // A new search can supersede a scope without cancelling a separate request to import or paste.
     internal void AfterScopeChoice(Action act) => _ = Dispatch(_ => act(), WaitFor.AfterScopeChoice);
 
-    private Task Dispatch(Action<long> act, WaitFor waitFor, TaskCompletionSource? decided = null, Action? viewUnavailable = null)
+    private Task Dispatch(Action<long> act, WaitFor waitFor, TaskCompletionSource? decided = null, Action? viewUnavailable = null,
+        Action<FailedSelectionIntent>? intentFailed = null, bool allowExplicitTile = false, long? explicitAt = null, bool fromFailedView = false)
     {
         var input = listing.NextInput();
         if (waitFor is WaitFor.Layout or WaitFor.ArrowLayout or WaitFor.CurrentView or WaitFor.ScopeChoice)
@@ -110,7 +150,9 @@ public sealed class PendingQueryKeys(Listing listing, Func<(IReadOnlyList<GridRo
             lastSelectionKey = input;
         }
 
-        var next = new Pressed(act, waitFor, input, lastSelectionKey, listing.Store, listing.Replacements, decided, viewUnavailable);
+        var pendingIntent = NeedsSelection(waitFor) ? listing.ActiveSelectionIntent : null;
+        var next = new Pressed(act, waitFor, input, lastSelectionKey, listing.Store, listing.Replacements, decided,
+            viewUnavailable, intentFailed, allowExplicitTile, explicitAt, fromFailedView, pendingIntent);
         if (!draining && Ready(next))
         {
             Run(next);
@@ -148,17 +190,35 @@ public sealed class PendingQueryKeys(Listing listing, Func<(IReadOnlyList<GridRo
         }
     }
 
-    // At the front of the queue, a scope can replace a pending tag choice and recover from a failed listing.
-    private bool Ready(Pressed next) => next.WaitFor == WaitFor.ScopeChoice || !listing.TagChoicePending && (next.WaitFor switch
+    // At the front of the queue, a scope can replace a pending tag choice or capture-card intent and recover from a failed listing.
+    private bool Ready(Pressed next)
     {
-        WaitFor.Layout => listing.Settled,
-        // Use the displayed view during an import so the person can choose before the batch takes over.
-        WaitFor.ArrowLayout => listing.Settled ||
-            (importRunning?.Invoke() == true && listing.ShowsRequestedView && !listing.SelectionReadPending),
-        // During a selection-preserving refresh, an act takes the selection the person can still see.
-        WaitFor.CurrentView or WaitFor.Selection or WaitFor.ExplicitTileOrSelection => !listing.SelectionReadPending,
-        _ => true,
-    });
+        if (next.WaitFor == WaitFor.ScopeChoice)
+        {
+            return true;
+        }
+
+        if (listing.TagChoicePending || listing.SelectionIntentPending)
+        {
+            return false;
+        }
+
+        if (next.WaitFor == WaitFor.ShownSelection)
+        {
+            return next.ExplicitAt is not { } at || at > listing.LastSelectionReset || !listing.SelectionReadPending;
+        }
+
+        return next.WaitFor switch
+        {
+            WaitFor.Layout => listing.Settled,
+            // Use the displayed view during an import so the person can choose before the batch takes over.
+            WaitFor.ArrowLayout => listing.Settled ||
+                (importRunning?.Invoke() == true && listing.ShowsRequestedView && !listing.SelectionReadPending),
+            // During a selection-preserving refresh, an act takes the selection the person can still see.
+            WaitFor.CurrentView or WaitFor.Selection or WaitFor.ExplicitTileOrSelection => !listing.SelectionReadPending,
+            _ => true,
+        };
+    }
 
     private bool Current(Pressed next) =>
         ReferenceEquals(next.Store, listing.Store) && next.Replacements == listing.Replacements &&
@@ -171,6 +231,20 @@ public sealed class PendingQueryKeys(Listing listing, Func<(IReadOnlyList<GridRo
         {
             if (!Current(next) || SelectionBlocked(next))
             {
+                return;
+            }
+
+            if (NeedsSelection(next.WaitFor) && FailedIntentFor(next) is { } failed)
+            {
+                if (next.IntentFailed is not null)
+                {
+                    next.IntentFailed(failed);
+                }
+                else
+                {
+                    next.ViewUnavailable?.Invoke();
+                }
+
                 return;
             }
 
@@ -217,12 +291,32 @@ public sealed class PendingQueryKeys(Listing listing, Func<(IReadOnlyList<GridRo
     // Keys already waiting for a blocked selection change cannot use another item if Escape closes its overlay.
     private void DiscardDependents(long input) => discardedSelection = (input, listing.NextInput());
 
+    private static bool NeedsSelection(WaitFor waitFor) =>
+        waitFor is not (WaitFor.EarlierKeys or WaitFor.ScopeChoice or WaitFor.AfterScopeChoice);
+
+    private bool ShownSnapshotStillValid(bool fromFailedView, long? explicitAt) =>
+        (!fromFailedView || !listing.ShowsRequestedView)
+        && (explicitAt is null || listing.LastAppliedSelectionReset < explicitAt.Value);
+
+    private FailedSelectionIntent? FailedIntentFor(Pressed next) =>
+        next.PendingIntent is not null
+            ? next.PendingIntent.TerminalFailure
+            : next.WaitFor is WaitFor.Selection or WaitFor.ExplicitTileOrSelection
+                && listing.CurrentFailedIntentRead is { } failedRead
+                && !(next.AllowExplicitTile && listing.HasExplicitSelectionAfter(next.SelectionKey))
+                ? failedRead
+                : null;
+
     private bool HasSelectionFor(Pressed next) =>
-        next.WaitFor is WaitFor.EarlierKeys or WaitFor.ShownSelection or WaitFor.ScopeChoice or WaitFor.AfterScopeChoice || listing.ShowsRequestedView ||
-        (next.WaitFor == WaitFor.ExplicitTileOrSelection && listing.HasExplicitSelectionAfter(next.SelectionKey));
+        next.WaitFor is WaitFor.EarlierKeys or WaitFor.ScopeChoice or WaitFor.AfterScopeChoice
+        || (next.WaitFor == WaitFor.ShownSelection && ShownSnapshotStillValid(next.FromFailedView, next.ExplicitAt))
+        || listing.ShowsRequestedView
+        || ((next.WaitFor == WaitFor.ExplicitTileOrSelection || (next.WaitFor == WaitFor.ShownSelection && next.AllowExplicitTile))
+            && listing.HasExplicitSelectionAfter(next.SelectionKey));
 
     private sealed record Pressed(Action<long> Act, WaitFor WaitFor, long Input, long SelectionKey, StashStore? Store, int Replacements,
-        TaskCompletionSource? Decided, Action? ViewUnavailable);
+        TaskCompletionSource? Decided, Action? ViewUnavailable, Action<FailedSelectionIntent>? IntentFailed, bool AllowExplicitTile,
+        long? ExplicitAt, bool FromFailedView, ListingSelectionIntent? PendingIntent);
 
     private enum WaitFor { EarlierKeys, ShownSelection, Selection, ExplicitTileOrSelection, CurrentView, Layout, ArrowLayout, ScopeChoice, AfterScopeChoice }
 }

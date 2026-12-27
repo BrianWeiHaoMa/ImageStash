@@ -27,7 +27,7 @@ namespace ImageStash.Windows.Tests.Window;
 /// the stash window's Import files… picker, switch windows with Alt+Tab, click them, type into them and move the pointer.
 /// </summary>
 [TestClass]
-public sealed class CaptureNotificationTests
+public sealed partial class CaptureNotificationTests
 {
     private const ushort Esc = 0x1B;
 

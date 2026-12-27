@@ -35,8 +35,8 @@ public readonly record struct ImportBegan(long Input)
     /// <summary>Read at the person's act.</summary>
     public static ImportBegan In(Listing listing) => new(listing.InputOrder);
 
-    /// <summary>Whether the person has changed the search, the scope or the selection, or opened the preview, since.</summary>
-    public bool MovedOn(Listing listing) => listing.LastPersonChange > Input;
+    /// <summary>Whether the person has changed the search, the scope, the selection, an active capture-card opening, or opened the preview, since.</summary>
+    public bool MovedOn(Listing listing) => listing.LastPersonChange > Input || listing.ActiveSelectionIntentInput > Input;
 }
 
 /// <summary>What an import's end shows, and its notice's Show shows again (G12).</summary>

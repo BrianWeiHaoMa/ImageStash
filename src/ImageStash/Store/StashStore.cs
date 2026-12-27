@@ -361,7 +361,7 @@ public sealed class StashStore : IDisposable
             var restoring = listed.SelectMany(item => byId[item.Id].RemovedTags).ToArray();
             var spellings = ItemTags.Spellings(store, restoring);
             System.Collections.Immutable.ImmutableArray<ItemFactDelta> changes = [.. listed.Select(item => Reverse(item, byId[item.Id], spellings)).OfType<ItemFactDelta>()];
-            if (result.PinRenameUndo is { } pinUndo && !changes.IsEmpty)
+            if (result.PinRenameUndo is { } pinUndo && listed.Count > 0)
             {
                 var pinSpellings = ItemTags.Spellings(store, [pinUndo.Source, pinUndo.Destination]);
                 pinsRestored = PinnedTags.UndoRename(store, pinUndo, pinSpellings);
@@ -369,7 +369,7 @@ public sealed class StashStore : IDisposable
 
             return changes;
         });
-        return pinsRestored && !reversed.Changes.IsEmpty
+        return pinsRestored && reversed.Outcomes.Any(outcome => outcome.Succeeded)
             ? new ItemFactResult(store, reversed.UndoAction, reversed.Outcomes, reversed.Changes) { PinsRestored = true }
             : reversed;
 

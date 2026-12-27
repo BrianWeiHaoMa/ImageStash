@@ -21,7 +21,7 @@ public sealed class Notice
     }
 
     /// <summary>The words under its <see cref="Heading"/>, or all of them when it has none; empty when the heading says it all.</summary>
-    public string Text { get; }
+    public string Text { get; internal set; }
 
     /// <summary>The line the card shows first, semi-bold, above <see cref="Text"/>, as an import's counts (G12); null for most notices.</summary>
     public string? Heading { get; }
@@ -390,6 +390,21 @@ public sealed class Notices
         {
             Changed?.Invoke();
             Left(notice);
+        }
+    }
+
+    /// <summary>Updates <paramref name="notice"/>'s text while it still shows, notifying listeners such as the notification window title.</summary>
+    internal void UpdateText(Notice notice, string text)
+    {
+        if (notice.Text == text)
+        {
+            return;
+        }
+
+        notice.Text = text;
+        if (shown.Contains(notice))
+        {
+            Changed?.Invoke();
         }
     }
 
