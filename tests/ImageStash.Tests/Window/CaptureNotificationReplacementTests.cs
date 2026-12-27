@@ -30,7 +30,8 @@ public sealed class CaptureNotificationReplacementTests
         var pasteTarget = new PasteTargetHolder();
         var summons = 0;
         var previewClosed = 0;
-        _ = new NotificationOpening(listed.CaptureNotification, pasteTarget, targets, (_, _) => summons++, listed.Editing, () => previewClosed++);
+        _ = new NotificationOpening(listed.CaptureNotification, pasteTarget, targets, (_, _) => summons++, listed.Editing, () => previewClosed++,
+            _ => Task.FromResult(Outcome.Done));
 
         listed.CaptureNotification.Raise(oldShot, CaptureKind.Screenshot, onClipboard: true, lengthMs: null);
         var oldNotice = listed.Notifications.Shown.Single();

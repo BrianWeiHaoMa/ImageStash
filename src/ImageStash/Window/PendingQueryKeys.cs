@@ -1,3 +1,4 @@
+using Avalonia.Input;
 using ImageStash.Seams;
 using ImageStash.Store;
 
@@ -63,6 +64,17 @@ public sealed class PendingQueryKeys(Listing listing, Func<(IReadOnlyList<GridRo
     internal static bool RoutesOverlayThroughQueue(KeyAction action, KeyPlace place, Listing listing) =>
         place is KeyPlace.Preview or KeyPlace.PreviewButton && listing.SelectionIntentPending
         && action is KeyAction.Handoff or KeyAction.Copy or KeyAction.Edit or KeyAction.Delete or KeyAction.ToggleFavorite or KeyAction.AddTags;
+
+    /// <summary>
+    /// Where a key pressed at <paramref name="place"/> goes: a click on a capture card leaves focus in the preview's name
+    /// or tag field until its capture shows, and Enter and Del pressed meanwhile are for that capture, so they go as the
+    /// preview's own, into the queue (G8, G16); every other press, and these with no card followed, stays the field's (G19).
+    /// </summary>
+    internal static KeyPlace PlaceWhileFollowing(Key key, KeyModifiers modifiers, KeyPlace place, Listing listing) =>
+        place is KeyPlace.PreviewName or KeyPlace.PreviewTags
+        && (key, modifiers) is (Key.Enter or Key.Delete, KeyModifiers.None)
+        && listing.SelectionIntentPending
+            ? KeyPlace.Preview : place;
 
     /// <summary>Starts the act with the selected and focused items before the next queued key can move either.</summary>
     internal async Task<Outcome> ActOnSelection(Func<KeySelection, Task<Outcome>> act, bool allowExplicitTile = false,
@@ -245,6 +257,11 @@ public sealed class PendingQueryKeys(Listing listing, Func<(IReadOnlyList<GridRo
 
             if (NeedsSelection(next.WaitFor) && FailedIntentFor(next) is { } failed)
             {
+                if (failed.Named)
+                {
+                    return;
+                }
+
                 if (next.IntentFailed is not null)
                 {
                     next.IntentFailed(failed);

@@ -280,6 +280,14 @@ public sealed class TagField : StackPanel
     /// <summary>Gives the text box focus.</summary>
     public bool FocusBox() => box.Focus();
 
+    /// <summary>The words <paramref name="typed"/> back in the box with focus: tags the store refused, for the person to go on with (G35).</summary>
+    internal void TypeAgain(string typed)
+    {
+        box.Text = typed;
+        box.CaretIndex = typed.Length;
+        FocusBox();
+    }
+
     /// <summary>Closes the list of every tag, as the field going away does.</summary>
     public void CloseList()
     {

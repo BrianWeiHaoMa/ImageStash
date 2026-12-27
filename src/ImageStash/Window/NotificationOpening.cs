@@ -10,7 +10,7 @@ namespace ImageStash.Window;
 /// the activation, the window comes as the tray's summon brings it, its target the window it gains focus from. Either way
 /// the flyout stands where the card stood: above the tray, or on the display a card on another display stood on. Then the
 /// editor on the card's item, with Trim's tool for Trim, or that item selected on All, an open preview closed first,
-/// while an open edit stays as it was left (G1). Nothing is pasted until Enter (N3).
+/// its typed name or tags committed before that (G19), while an open edit stays as it was left (G1). Nothing is pasted until Enter (N3).
 /// </summary>
 public sealed class NotificationOpening
 {
@@ -20,13 +20,16 @@ public sealed class NotificationOpening
     private readonly Action<bool, Display?> summon;
     private readonly Editing editing;
     private readonly Action closePreview;
+    private readonly Func<Func<bool>, Task<Outcome>> settleDraft;
 
     /// <param name="summon">
     /// The window shown as from the tray, the flyout above the tray icon or the pinned window brought forward: told true,
     /// its coming in front is the window's own and keeps the target; told false, the summon reads it as the tray's does;
     /// with the display the card stood on when another than the primary, the flyout opening there instead (G1).
     /// </param>
-    public NotificationOpening(CaptureNotification captured, PasteTargetHolder pasteTarget, ITarget targets, Action<bool, Display?> summon, Editing editing, Action closePreview)
+    /// <param name="settleDraft"><see cref="Preview.SettleDraft"/>, run before All shows.</param>
+    public NotificationOpening(CaptureNotification captured, PasteTargetHolder pasteTarget, ITarget targets, Action<bool, Display?> summon, Editing editing, Action closePreview,
+        Func<Func<bool>, Task<Outcome>> settleDraft)
     {
         this.captured = captured;
         this.pasteTarget = pasteTarget;
@@ -34,6 +37,7 @@ public sealed class NotificationOpening
         this.summon = summon;
         this.editing = editing;
         this.closePreview = closePreview;
+        this.settleDraft = settleDraft;
         captured.OpenRequested += asked => _ = Open(asked);
     }
 
@@ -85,7 +89,7 @@ public sealed class NotificationOpening
                 return Task.CompletedTask;
             }
 
-            return captured.ShowOnAll(asked.Item, closePreview, asked.Replacements, intent);
+            return captured.ShowOnAll(asked.Item, closePreview, asked.Replacements, intent, settleDraft);
         }
         catch
         {

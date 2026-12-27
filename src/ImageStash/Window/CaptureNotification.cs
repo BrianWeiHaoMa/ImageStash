@@ -331,9 +331,13 @@ public sealed class CaptureNotification
     /// An item gone from the stash meanwhile leaves the window as it was left, as the tray opens it.
     /// </summary>
     public Task ShowOnAll(StashItem item, Action closePreview, int? replacements = null) =>
-        ShowOnAll(item, closePreview, replacements, intent: null);
+        ShowOnAll(item, closePreview, replacements, intent: null, settleDraft: null);
 
-    internal async Task ShowOnAll(StashItem item, Action closePreview, int? replacements, ListingSelectionIntent? intent)
+    /// <param name="settleDraft">
+    /// The preview's typed name or tags committed before All shows (<see cref="Preview.SettleDraft"/>), told whether the
+    /// click is still followed; a refusal, which it has named, leaves the window as it was (G19, G35).
+    /// </param>
+    internal async Task ShowOnAll(StashItem item, Action closePreview, int? replacements, ListingSelectionIntent? intent, Func<Func<bool>, Task<Outcome>>? settleDraft)
     {
         var active = intent ?? BeginShowOnAll(item, replacements);
         if (active is null)
@@ -362,7 +366,7 @@ public sealed class CaptureNotification
                 return;
             }
 
-            var shown = await listing.ShowNewItems([item.Id], active, closePreview);
+            var shown = await listing.ShowNewItems([item.Id], active, closePreview, settleDraft is null ? null : DraftSettled);
             if (!active.IsCurrent || active.TerminalFailure is not null)
             {
                 return;
@@ -387,6 +391,17 @@ public sealed class CaptureNotification
         finally
         {
             active.EnsureEnded();
+        }
+
+        async Task<bool> DraftSettled()
+        {
+            var settled = await settleDraft!(() => active.IsCurrent);
+            if (!settled.Succeeded)
+            {
+                active.Fail(settled.Failure.Reason, failedRead: false, named: true);
+            }
+
+            return settled.Succeeded;
         }
     }
 

@@ -154,6 +154,15 @@ public sealed class NameField : Panel
         box.SelectAll();
     }
 
+    /// <summary>In edit again as it was left, <paramref name="typed"/> in the box unselected: a name the store refused, for the person to go on with (G35).</summary>
+    public void EditAgain(string typed)
+    {
+        Edit();
+        box.Text = typed;
+        box.ClearSelection();
+        box.CaretIndex = typed.Length;
+    }
+
     /// <summary>Gives the text box focus again while the name is being edited, as a summon brings it back (G1).</summary>
     public void FocusBox() => box.Focus();
 

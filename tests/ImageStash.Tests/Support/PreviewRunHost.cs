@@ -43,6 +43,18 @@ public sealed class PreviewRunHost
             }
         };
         listed.Import.FinishPreview = () => listed.Editing.IsOpen ? Task.CompletedTask : Preview.DismissWhenCommitted(commitDraft: true);
+        listed.ClosePreview = Preview.Close;
+        listed.SettlePreviewDraft = async followed =>
+        {
+            var settled = await Preview.SettleDraft(followed);
+            // A refused draft back in its field has focus there.
+            if (!settled.Succeeded && Preview.HoldsTypedText)
+            {
+                SetPlace(Preview.EditingName ? KeyPlace.PreviewName : KeyPlace.PreviewTags);
+            }
+
+            return settled;
+        };
         listed.RenamePastedImage = item =>
         {
             Preview.Open(item, editingName: true, byPerson: false);
@@ -124,7 +136,13 @@ public sealed class PreviewRunHost
     /// <summary>Routes <paramref name="key"/> through <see cref="StashKeys"/> and dispatches it as <see cref="StashWindow"/> does.</summary>
     public async Task<KeyAction> Press(Key key, KeyModifiers modifiers = KeyModifiers.None, bool pinned = false, string searchText = "")
     {
-        var routed = StashKeys.Route(key, modifiers, Place);
+        var place = PendingQueryKeys.PlaceWhileFollowing(key, modifiers, Place, listed.Listing);
+        var routed = StashKeys.Route(key, modifiers, place);
+        if (PendingQueryKeys.RoutesOverlayThroughQueue(routed, place, listed.Listing))
+        {
+            return await listed.Press(key, modifiers, place);
+        }
+
         var openPickers = OpenPickers();
         var action = openPickers.Count > 0 ? StashKeys.WithTagListOpen(key, modifiers, routed) : routed;
         switch (action)

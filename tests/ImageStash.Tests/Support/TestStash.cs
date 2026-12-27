@@ -311,13 +311,18 @@ public sealed class TestStash : IDisposable
     /// Holds the open store as another program can (E3): a second connection's exclusive transaction, which keeps every
     /// read and change of the store out until the returned connection is disposed, so each is retried and then named.
     /// </summary>
-    public SqliteConnection HoldStore()
+    public SqliteConnection HoldStore() => HoldWith("BEGIN EXCLUSIVE");
+
+    /// <summary>As <see cref="HoldStore"/>, but the store's reads still answer: only its changes wait for the returned connection.</summary>
+    public SqliteConnection HoldWrites() => HoldWith("BEGIN IMMEDIATE");
+
+    private SqliteConnection HoldWith(string begin)
     {
         var holder = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Folder.StoreFile, Pooling = false }.ToString());
         holder.Open();
-        using var exclusive = holder.CreateCommand();
-        exclusive.CommandText = "BEGIN EXCLUSIVE";
-        exclusive.ExecuteNonQuery();
+        using var transaction = holder.CreateCommand();
+        transaction.CommandText = begin;
+        transaction.ExecuteNonQuery();
         return holder;
     }
 

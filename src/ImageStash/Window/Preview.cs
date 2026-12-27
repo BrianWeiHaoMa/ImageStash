@@ -32,7 +32,7 @@ namespace ImageStash.Window;
 /// stash and stays open on one that merely left the scope or the query. Opening selects the item alone and gives the preview focus; closing gives focus back to the
 /// grid, whose hovered-or-selected tile then plays again (G6).
 /// </summary>
-public sealed class Preview : Border
+public sealed partial class Preview : Border
 {
     /// <summary>Opening the preview, as an act for the notices its reading raises (G16).</summary>
     public const string OpenAct = "Preview";

@@ -2,8 +2,11 @@ using ImageStash.Store;
 
 namespace ImageStash.Window;
 
-/// <summary>Why a capture-card selection intent did not land its item, kept so queued keys never silently act on a prior selection (G8, G16, G35).</summary>
-internal sealed record FailedSelectionIntent(long Token, long Input, string ItemName, string Reason, bool FailedRead);
+/// <summary>
+/// Why a capture-card selection intent did not land its item, kept so queued keys never silently act on a prior selection
+/// (G8, G16, G35); <paramref name="Named"/> when a notice already names what stopped it, so those keys name nothing more.
+/// </summary>
+internal sealed record FailedSelectionIntent(long Token, long Input, string ItemName, string Reason, bool FailedRead, bool Named = false);
 
 /// <summary>Live handle for an in-flight capture-card body click resolving its item on All (G1, G5, G16).</summary>
 internal sealed class ListingSelectionIntent
@@ -33,7 +36,7 @@ internal sealed class ListingSelectionIntent
 
     internal void Complete() => listing.CompleteSelectionIntent(this);
 
-    internal void Fail(string reason, bool failedRead) => listing.FailSelectionIntent(this, reason, failedRead);
+    internal void Fail(string reason, bool failedRead, bool named = false) => listing.FailSelectionIntent(this, reason, failedRead, named);
 
     internal void Cancel() => listing.CancelSelectionIntent(this);
 
@@ -185,7 +188,7 @@ public sealed partial class Listing
         intent.Done.TrySetResult();
     }
 
-    internal void FailSelectionIntent(ListingSelectionIntent intent, string reason, bool failedRead)
+    internal void FailSelectionIntent(ListingSelectionIntent intent, string reason, bool failedRead, bool named = false)
     {
         lock (gate)
         {
@@ -195,7 +198,7 @@ public sealed partial class Listing
             }
 
             activeSelectionIntent = null;
-            var failure = new FailedSelectionIntent(intent.Token, intent.Input, intent.ItemName, reason, failedRead);
+            var failure = new FailedSelectionIntent(intent.Token, intent.Input, intent.ItemName, reason, failedRead, named);
             intent.TerminalFailure = failure;
             failedSelectionIntent = failure;
         }

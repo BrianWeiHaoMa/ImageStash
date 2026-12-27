@@ -597,6 +597,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         var focusedTagField = TagFieldAt(focused);
         var place = StashKeys.PlaceOf(search.IsFocused, focusedTagField is not null || focused is TextBox && !ReferenceEquals(focused, search),
             preview.IsOpen, preview.ButtonFocused, editing.IsOpen, preview.NameFocused, ReferenceEquals(focusedTagField, preview.TagField));
+        place = PendingQueryKeys.PlaceWhileFollowing(e.Key, e.KeyModifiers, place, listing);
         // A picker clicked open can leave focus on the preview's picture.
         var routed = heldKeys.Acting(e.Key, StashKeys.Route(e.Key, e.KeyModifiers, place,
             summonSelection.PersonSelected(search.SelectedText), boxHasText: !string.IsNullOrEmpty(search.Text)), tagFieldFocused: focusedTagField is not null);
@@ -786,7 +787,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
     {
         FollowNotification(notification);
         captured.FieldTookFocus += activation.NotificationTookFocus;
-        _ = new NotificationOpening(captured, pasteTarget, targets, SummonFromNotification, editing, preview.Close);
+        _ = new NotificationOpening(captured, pasteTarget, targets, SummonFromNotification, editing, preview.Close, preview.SettleDraft);
     }
 
     /// <summary>

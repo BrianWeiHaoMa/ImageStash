@@ -352,13 +352,18 @@ public sealed class ShownWindow : IDisposable
     }
 
     /// <summary>An exclusive lock on the store from a second connection, which holds back its reads until disposed.</summary>
-    public SqliteConnection HoldStore()
+    public SqliteConnection HoldStore() => HoldWith("BEGIN EXCLUSIVE");
+
+    /// <summary>As <see cref="HoldStore"/>, holding back the store's changes alone while its reads answer.</summary>
+    public SqliteConnection HoldWrites() => HoldWith("BEGIN IMMEDIATE");
+
+    private SqliteConnection HoldWith(string begin)
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(settingsFolder, "stash", StashFolder.StoreFileName), Pooling = false }.ToString());
         connection.Open();
-        using var exclusive = connection.CreateCommand();
-        exclusive.CommandText = "BEGIN EXCLUSIVE";
-        exclusive.ExecuteNonQuery();
+        using var transaction = connection.CreateCommand();
+        transaction.CommandText = begin;
+        transaction.ExecuteNonQuery();
         return connection;
     }
 

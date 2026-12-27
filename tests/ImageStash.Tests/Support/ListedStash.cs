@@ -115,6 +115,7 @@ public sealed class ListedStash : IDisposable
             () => previewSession,
             () => (WindowShowing.IsShowing, WindowShowing.HideEpoch));
         CaptureNotification = new CaptureNotification(Stacks, Listing, Handoff, new NoWindowShown(), TestStash.ShortRetry, Editing.CloseRemovedItem, Editing.TrackItemChange, Target);
+        ClosePreview = () => PreviewOpen = false;
         // The summon as the window's activation treats the target: its own showing keeps it, the tray's reads the window it gained focus from.
         _ = new NotificationOpening(CaptureNotification, PasteTarget, Target, (keepsTarget, stoodOn) =>
         {
@@ -129,7 +130,7 @@ public sealed class ListedStash : IDisposable
             }
 
             _ = Summon();
-        }, Editing, () => PreviewOpen = false);
+        }, Editing, () => ClosePreview(), follows => SettlePreviewDraft(follows));
         StashClipboardImage = new StashClipboardImage(Listing, Notifications, CaptureNotification, Clipboard, stash.Clock, TestStash.ShortRetry, TestStash.ShortRetry);
         Capture = new CaptureSession(Screen, Selection, Frame, opener ?? GifEncoder.Opener(TestStash.ShortRetry), captureClock, failure => Notifications.Raise(failure));
         ThumbnailSizing = new ThumbnailSizing(Settings);
@@ -410,6 +411,12 @@ public sealed class ListedStash : IDisposable
         }
     }
 
+    /// <summary>A capture card's click closing the preview: <see cref="PreviewOpen"/> alone, or a real preview's own close (<see cref="PreviewRunHost"/>).</summary>
+    public Action ClosePreview { get; set; }
+
+    /// <summary>What a capture card's click commits of the preview first: nothing without a real preview (<see cref="PreviewRunHost"/>).</summary>
+    public Func<Func<bool>, Task<Outcome>> SettlePreviewDraft { get; set; } = _ => Task.FromResult(Outcome.Done);
+
     /// <summary>An already-submitted name or tag commit still in flight, as a check sets it, which a step click waits for.</summary>
     public Task<Outcome>? PreviewPendingCommit { get; set; }
 
@@ -459,6 +466,7 @@ public sealed class ListedStash : IDisposable
     /// </summary>
     public async Task<KeyAction> Press(Key key, KeyModifiers modifiers, KeyPlace place)
     {
+        place = PendingQueryKeys.PlaceWhileFollowing(key, modifiers, place, Listing);
         var action = Keys.Acting(key, StashKeys.Route(key, modifiers, place, boxHasText: Listing.Query.Length > 0));
         if (StashKeys.ScopeChoice(action) is { } scope)
         {
@@ -520,7 +528,7 @@ public sealed class ListedStash : IDisposable
             case KeyAction.UndoNotice:
                 await Notices.UndoNewest();
                 break;
-            case KeyAction.Delete when !PreviewOpen:
+            case KeyAction.Delete when !PreviewOpen || PendingQueryKeys.RoutesOverlayThroughQueue(action, place, Listing):
                 await DeleteSelection();
                 break;
             case KeyAction.Delete when PreviewItem is { } deleted:

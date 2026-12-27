@@ -28,6 +28,7 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 - Freehand `Pen` and `Marker` drags that leave the picture and re-enter on another edge now stay disconnected strokes inside one selectable, movable, and undoable mark without drawing an unwanted line across the interior, while staying compatible with existing stashes and exports.
 - The `Trim` filmstrip now shows distinct thumbnails for individually visible cells on long alternating clips while keeping retained frame buffers and cached strip bitmaps strictly bounded across resizes and session changes.
 - `PageUp` and `PageDown` pressed right after `Space`, while the stash is still being searched or read, now step the preview that opens instead of being ignored, so the next `Delete` or `Enter` acts on the picture stepped to.
+- Clicking a capture notification's body while the preview's name or tag field holds text you have not entered yet now saves that text on its own picture before showing the capture, and an `Enter` or `Delete` pressed right after the click acts on the capture. If the text cannot be saved, one message says so, the text is back in its field, and that `Enter` or `Delete` does nothing.
 
 ## [0.5.0] - 2026-12-15
 

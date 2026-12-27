@@ -16,10 +16,13 @@ public sealed partial class Listing
     internal Task<bool> ShowNewItems(IReadOnlyList<long> ids, bool byPerson) =>
         ShowNewItems(ids, ImportBegan.In(this), Replacements, SettleTagChoices, finishView: null, byPerson);
 
-    /// <summary>Shows <paramref name="ids"/> on All for an active capture-card selection intent, closing any preview only once accepted.</summary>
-    internal Task<bool> ShowNewItems(IReadOnlyList<long> ids, ListingSelectionIntent intent, Action closePreview) =>
+    /// <summary>
+    /// Shows <paramref name="ids"/> on All for an active capture-card selection intent, closing any preview only once
+    /// accepted; <paramref name="settleDraft"/> runs first and stops it by answering false (G19).
+    /// </summary>
+    internal Task<bool> ShowNewItems(IReadOnlyList<long> ids, ListingSelectionIntent intent, Action closePreview, Func<Task<bool>>? settleDraft) =>
         ShowNewItems(ids, new ImportBegan(intent.Input), intent.Replacements, SettleTagChoices, finishView: null,
-            byPerson: true, intent: intent, beforeRaise: closePreview);
+            byPerson: true, intent: intent, beforeRaise: closePreview, settleDraft: settleDraft);
 
     /// <summary>
     /// Save as new item's copy (G26): selected where the view lists it, else shown on All with no search, as an import
@@ -47,7 +50,7 @@ public sealed partial class Listing
     /// </summary>
     internal async Task<bool> ShowNewItems(IReadOnlyList<long> ids, ImportBegan began, int replacements,
         Func<Task> settleChoices, Func<Task>? finishView, bool byPerson = false,
-        ListingSelectionIntent? intent = null, Action? beforeRaise = null)
+        ListingSelectionIntent? intent = null, Action? beforeRaise = null, Func<Task<bool>>? settleDraft = null)
     {
         if (byPerson && intent is null)
         {
@@ -96,6 +99,12 @@ public sealed partial class Listing
                 await finishView();
                 finishView = null;
                 await settleChoices();
+            }
+
+            // On every pass, the last thing before the lock: words can be typed while an earlier pass reads (G19).
+            if (settleDraft is not null && !await settleDraft())
+            {
+                return false;
             }
 
             var missingIntentItem = false;
