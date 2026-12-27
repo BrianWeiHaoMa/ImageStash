@@ -79,6 +79,11 @@ public sealed class StashKeysTests
     }
 
     [TestMethod]
+    public void PageAndEndpointKeysNeedGridFocusAtThePress() =>
+        CollectionAssert.AreEquivalent(new[] { Direction.First, Direction.Last, Direction.PageUp, Direction.PageDown },
+            Enum.GetValues<Direction>().Where(StashKeys.RequiresGridFocus).ToArray(), "the arrows also move the selection from the box (G7)");
+
+    [TestMethod]
     [DataRow(Key.Left, KeyAction.MoveLeft)]
     [DataRow(Key.Right, KeyAction.MoveRight)]
     public void OnlyPlainHorizontalArrowsInTheLiterallyEmptyBoxMoveTheSelection(Key key, KeyAction movement)

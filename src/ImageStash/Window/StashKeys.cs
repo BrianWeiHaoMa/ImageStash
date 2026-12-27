@@ -289,9 +289,21 @@ public static class StashKeys
         _ => null,
     };
 
+    /// <summary>The way a movement key steps the preview, as <see cref="Route(Key, KeyModifiers, KeyPlace, bool, bool)"/> gives it there; Home and End step nothing (G19).</summary>
+    internal static StepWay? StepWayOf(Direction direction) => direction switch
+    {
+        Window.Direction.Left or Window.Direction.Up or Window.Direction.PageUp => StepWay.Back,
+        Window.Direction.Right or Window.Direction.Down or Window.Direction.PageDown => StepWay.On,
+        _ => null,
+    };
+
     internal static bool ExtendsRange(KeyAction action) =>
         action is KeyAction.ExtendUp or KeyAction.ExtendDown or KeyAction.ExtendLeft or KeyAction.ExtendRight;
 
+    /// <summary>
+    /// Whether the press itself counts only with focus in the grid (G7). Where a press taken there goes once an overlay
+    /// has opened ahead of it is <see cref="QueuedPreviewStep"/>'s.
+    /// </summary>
     internal static bool RequiresGridFocus(Direction direction) =>
         direction is Window.Direction.First or Window.Direction.Last or Window.Direction.PageUp or Window.Direction.PageDown;
 }

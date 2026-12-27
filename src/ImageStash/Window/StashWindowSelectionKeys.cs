@@ -192,29 +192,11 @@ public sealed partial class StashWindow
         return true;
     }
 
-    private bool HandleMovementOutsideGrid(Direction direction, long input, bool extendSelection)
-    {
-        if (extendSelection || StashKeys.RequiresGridFocus(direction))
-        {
-            // A popup opened after the press leaves the accepted move in order with its following action.
-            return BrowsingOverlayOpen;
-        }
-
-        // A Space earlier in the same queue can have opened the preview since this arrow was pressed.
-        if (!preview.IsOpen)
-        {
-            return false;
-        }
-
-        var way = direction is Direction.Left or Direction.Up ? StepWay.Back : StepWay.On;
-        if (!preview.NameFocused && TagFieldTakingKeys is null && FocusManager?.GetFocusedElement() is not TextBox &&
-            OpenTagLists().Count == 0 && previewSteps.Next(way) is { } item)
-        {
-            preview.Open(item, input: input);
-        }
-
-        return true;
-    }
+    private bool HandleMovementOutsideGrid(Direction direction, long input, bool extendSelection) =>
+        QueuedPreviewStep.Take(direction, extendSelection, preview.IsOpen, BrowsingOverlayOpen,
+            () => editing.IsOpen || preview.Item is { } shown && editing.Occupies(shown.Id) || preview.NameFocused || TagFieldTakingKeys is not null ||
+                FocusManager?.GetFocusedElement() is TextBox || OpenTagLists().Count > 0,
+            previewSteps, item => preview.Open(item, input: input));
 
     private void OpenAfterMenu(Action open)
     {

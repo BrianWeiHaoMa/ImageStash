@@ -56,7 +56,8 @@ public sealed class ListedStash : IDisposable
         Renaming = new Renaming(Listing, Notices, Handoff, Editing.TrackItemChange);
         SelectionKeys = new PendingQueryKeys(Listing,
             () => (JustifiedRows.Of(Listing, GridViewport.Width, 96).Rows, GridViewport.Height), Editing,
-            fieldOwnsSelection: () => TagFieldItems.Count > 0, importRunning: () => Import.Busy is not null);
+            handleOutsideGrid: MoveOutsideGrid,
+            fieldOwnsSelection: () => FieldOwnsSelection, importRunning: () => Import.Busy is not null);
         Import.FollowScopeChoices(SelectionKeys);
         // As the window: an import's result, at its end or its Show, closes the preview unless an edit covers it (G12, G26).
         Import.Finishing += () => PreviewOpen &= Editing.IsOpen;
@@ -88,7 +89,11 @@ public sealed class ListedStash : IDisposable
         ItemMenu = new ItemMenu(Listing, Notices, Handoff, Organising, Deletion, Editing, OpenWith, Dialogs, saveACopyRetry ?? TestStash.ShortRetry, Settings);
         PasteKey = new PasteKey(Paste, Editing);
         // The window's controls are not here: the preview and the "Tags of …" field are what a check says they are.
-        TagKey = new TagKey(Listing, () => PreviewOpen, () => PreviewTagsFocused++, () => TagFieldItems.Count > 0, items => TagFieldItems = items);
+        TagKey = new TagKey(Listing, () => PreviewOpen, () =>
+        {
+            PreviewTagsFocused++;
+            FocusedAt = KeyPlace.PreviewTags;
+        }, () => TagFieldItems.Count > 0, items => TagFieldItems = items);
         PreviewStepping = new PreviewStepping(Listing, () => PreviewOpen ? PreviewItem : null, item =>
         {
             steppingPreview = true;
@@ -315,7 +320,29 @@ public sealed class ListedStash : IDisposable
     public PendingQueryKeys SelectionKeys { get; }
     internal (double Width, double Height) GridViewport { get; set; } = (100, 96);
 
-    public Task<Outcome> DeleteSelection() => SelectionKeys.DeleteOnSelection(Deletion, selection => Deletion.Delete(selection.Items));
+    public Task<Outcome> DeleteSelection() => SelectionKeys.DeleteOnSelection(Deletion,
+        selection => PreviewOpen && PreviewItem is { } shown ? DeletePreviewed(shown) : Deletion.Delete(selection.Items));
+
+    /// <summary>As the preview's own Delete, which closes, as on any item gone from the stash, once nothing took its place.</summary>
+    private async Task<Outcome> DeletePreviewed(StashItem deleted)
+    {
+        var outcome = await PreviewStepping.DeleteShown(deleted, item => Deletion.Delete([item]));
+        PreviewOpen &= PreviewItem?.Id != deleted.Id || await Stash.Store!.Item(deleted.Id) is not { Succeeded: true, Value: null };
+        return outcome;
+    }
+
+    /// <summary>Whether the "Tags of …" field, or the open preview's name or tag box, has the keys.</summary>
+    private bool FieldOwnsSelection => TagFieldItems.Count > 0 || PreviewOpen && FocusedAt is KeyPlace.PreviewName or KeyPlace.PreviewTags;
+
+    /// <summary>The window's movement behind a key that opened an overlay, <see cref="FocusedAt"/> and <see cref="TagFieldItems"/> in place of its fields.</summary>
+    private bool MoveOutsideGrid(Direction direction, long input, bool extendSelection) =>
+        QueuedPreviewStep.Take(direction, extendSelection, PreviewOpen, PreviewOpen || Editing.IsOpen || TagFieldItems.Count > 0,
+            () => Editing.IsOpen || PreviewItem is { } shown && Editing.Occupies(shown.Id) || FieldOwnsSelection,
+            PreviewStepping, item =>
+            {
+                PreviewItem = item;
+                Listing.FocusForPreview(item.Id, input: input);
+            });
 
     public Task<Outcome> ToggleFavoriteOfSelection() =>
         SelectionKeys.ToggleFavoriteOnSelection(Organising, selection => Organising.ToggleFavorite(selection.Items));
@@ -497,9 +524,7 @@ public sealed class ListedStash : IDisposable
                 await DeleteSelection();
                 break;
             case KeyAction.Delete when PreviewItem is { } deleted:
-                // As the preview's own Delete, which closes, as on any item gone from the stash, once nothing took its place.
-                await PreviewStepping.DeleteShown(deleted, item => Deletion.Delete([item]));
-                PreviewOpen &= PreviewItem?.Id != deleted.Id || await Stash.Store!.Item(deleted.Id) is not { Succeeded: true, Value: null };
+                await DeletePreviewed(deleted);
                 break;
             case KeyAction.ToggleFavorite when !PreviewOpen:
                 await ToggleFavoriteOfSelection();
@@ -539,6 +564,7 @@ public sealed class ListedStash : IDisposable
                     {
                         PreviewOpen = true;
                         PreviewItem = focused;
+                        FocusedAt = action == KeyAction.Rename ? KeyPlace.PreviewName : KeyPlace.Preview;
                         Listing.FocusForPreview(focused.Id, input: selection.Input);
                     }
                 });

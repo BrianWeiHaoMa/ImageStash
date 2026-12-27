@@ -107,6 +107,27 @@ public sealed class StepStashKeysTests
     }
 
     [TestMethod]
+    [DataRow(Key.Left)]
+    [DataRow(Key.Up)]
+    [DataRow(Key.PageUp)]
+    [DataRow(Key.Right)]
+    [DataRow(Key.Down)]
+    [DataRow(Key.PageDown)]
+    [DataRow(Key.Home)]
+    [DataRow(Key.End)]
+    public void AKeyPressedInTheGridStepsThePreviewTheWayTheSameKeyPressedInItDoes(Key key)
+    {
+        StepWay? pressedThere = StashKeys.Route(key, KeyModifiers.None, KeyPlace.Preview) switch
+        {
+            KeyAction.StepBack => StepWay.Back,
+            KeyAction.StepOn => StepWay.On,
+            _ => null,
+        };
+        var pressedInGrid = StashKeys.Direction(StashKeys.Route(key, KeyModifiers.None, KeyPlace.Grid))!.Value;
+        Assert.AreEqual(pressedThere, StashKeys.StepWayOf(pressedInGrid));
+    }
+
+    [TestMethod]
     [DataRow(KeyPlace.SearchBox)]
     [DataRow(KeyPlace.Field)]
     [DataRow(KeyPlace.Editor)]
