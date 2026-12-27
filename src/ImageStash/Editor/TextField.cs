@@ -86,9 +86,9 @@ internal sealed class TextField : Canvas, IOpenLayerText
         // As each change lands, not on TextChanged, which follows later: a Ctrl+Enter right after a key keeps the key.
         box.PropertyChanged += (_, e) =>
         {
-            if (e.Property == TextBox.TextProperty && open)
+            if (e.Property == TextBox.TextProperty && open && session is { Accepts: true })
             {
-                session?.SetTypedText(box.Text);
+                session.SetTypedText(box.Text);
             }
         };
         Children.Add(box);
@@ -110,7 +110,7 @@ internal sealed class TextField : Canvas, IOpenLayerText
     /// <summary>The open field's text replaced, which goes to the session as typing does, the caret at <paramref name="caret"/>; nothing while it is closed.</summary>
     public void Put(string text, int caret)
     {
-        if (open)
+        if (open && session is { Accepts: true })
         {
             box.Text = text;
             box.SelectionStart = box.SelectionEnd = box.CaretIndex = caret;
@@ -161,7 +161,7 @@ internal sealed class TextField : Canvas, IOpenLayerText
     /// <summary>Opens the field on the layer the session types into, or closes it, and lays it over the layer as it is now.</summary>
     private void Refresh()
     {
-        var typing = session is { Typing: true, SelectedLayer: TextLayer or CaptionBarLayer };
+        var typing = session is { Typing: true, Accepts: true, SelectedLayer: TextLayer or CaptionBarLayer };
         if (typing && !open)
         {
             box.Text = session!.SelectedLayer switch

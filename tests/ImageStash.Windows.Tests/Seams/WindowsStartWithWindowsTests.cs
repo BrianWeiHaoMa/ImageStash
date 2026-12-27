@@ -1,4 +1,10 @@
+using ImageStash.Editor;
+using ImageStash.Media;
+using ImageStash.Seams;
+using ImageStash.Store;
+using ImageStash.Window;
 using ImageStash.Windows.Seams;
+using ImageStash.Windows.Tests.Support;
 using Microsoft.Win32;
 
 namespace ImageStash.Windows.Tests.Seams;
@@ -112,6 +118,62 @@ public sealed class WindowsStartWithWindowsTests
         Assert.IsFalse(outcome.Succeeded);
         Assert.AreEqual("Start with Windows", outcome.Failure!.Action);
         Assert.IsNull(RunValue());
+    }
+
+    [TestMethod]
+    public async Task FailedEnablePersistenceRollsBackTheRealWindowsRunValue()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "ImageStash.RunRollback." + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var settingsPath = Path.Combine(folder, Settings.FileName);
+            File.WriteAllText(settingsPath, """{"version":1,"startWithWindows":false}""");
+            var retry = TimeSpan.FromMilliseconds(300);
+            var load = Settings.Load(folder, retry);
+            var keeper = new SettingsKeeper(folder, load, retry, TimeSpan.FromSeconds(30), _ => { });
+            var seam = new WindowsStartWithWindows(valueName);
+            var listing = new Listing(_ => { });
+            var notices = new Notices(TimeProvider.System);
+            var dialogs = new PresetDialogs();
+            var handoff = new Handoff(listing, notices, new NotificationStacks(notices), null!, null!, TimeProvider.System, TimeSpan.Zero, TimeSpan.Zero);
+            var moving = new Moving(listing, notices, keeper, dialogs, handoff, _ => throw new InvalidOperationException(), () => Task.CompletedTask);
+            var editing = new Editing(listing, notices, handoff, FinishedPicture.Render, new ColorChoices(), TimeSpan.Zero);
+            var openWith = new OpenWith(listing, notices, editing, dialogs, TimeProvider.System, action => action());
+            var transferring = new Transferring(listing, notices, keeper, dialogs, null!, handoff, openWith, moving, _ => Outcome.Done, TimeProvider.System, TimeSpan.Zero);
+            var shortcuts = new GlobalShortcuts(keeper, GlobalShortcuts.Bindings(() => { }, () => { }, () => { }, () => { }), new WindowsShortcuts(), _ => { }, action => action());
+            var page = new SettingsPage(keeper, load, shortcuts, new TestLocationsAt(folder), seam, dialogs, moving, transferring,
+                new ThumbnailSizing(keeper), listing, _ => { }, @"C:\Apps\ImageStash\ImageStash.Windows.exe");
+            try
+            {
+                Outcome outcome;
+                using (new FileStream(settingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    outcome = await page.SetStartWithWindows(true);
+                }
+
+                Assert.IsFalse(outcome.Succeeded);
+                Assert.IsFalse(page.StartWithWindows);
+                Assert.IsNull(RunValue(), "failed Off -> On persistence must clear the real Windows Run value (F1, G32)");
+                Assert.AreEqual(outcome.Failure!.Sentence, page.WarningOf(SettingsPage.StartWithWindowsTitle));
+            }
+            finally
+            {
+                page.Close();
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        }
+    }
+
+    private sealed record TestLocationsAt(string SettingsFolder) : ILocations
+    {
+        public string DefaultStashFolder => Path.Combine(SettingsFolder, "stash");
     }
 
     private string? RunValue()

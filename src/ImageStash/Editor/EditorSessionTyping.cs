@@ -128,7 +128,13 @@ public sealed partial class EditorSession
     /// no text but white space is removed, as part of that step for one that was there before, and for one the click had
     /// just added by putting the list back as it was before the click, no step at all.
     /// </summary>
-    public void EndTyping() => CloseField();
+    public void EndTyping()
+    {
+        if (!quitting)
+        {
+            CloseField();
+        }
+    }
 
     /// <summary>Shows <paramref name="layers"/>, which add the layer at <paramref name="index"/>, and opens its field; the add becomes a step with what is typed.</summary>
     internal void TypeIntoAdded(LayerList layers, int index)

@@ -149,7 +149,7 @@ public sealed class SettingsWindow : Avalonia.Controls.Window
         });
         // The press a field waits for will not come once the user has gone elsewhere.
         Deactivated += (_, _) => page.CancelRecording();
-        page.Changed += Refresh;
+        page.Changed += OnPageChanged;
         Refresh();
     }
 
@@ -214,9 +214,32 @@ public sealed class SettingsWindow : Avalonia.Controls.Window
     protected override void OnClosed(EventArgs e)
     {
         closed = true;
-        page.Changed -= Refresh;
+        page.Changed -= OnPageChanged;
         page.Close();
         base.OnClosed(e);
+    }
+
+    private void OnPageChanged()
+    {
+        if (closed)
+        {
+            return;
+        }
+
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            Refresh();
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!closed)
+                {
+                    Refresh();
+                }
+            });
+        }
     }
 
     /// <summary>

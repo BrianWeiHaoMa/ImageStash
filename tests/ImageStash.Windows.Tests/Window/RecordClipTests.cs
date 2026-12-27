@@ -434,6 +434,48 @@ public sealed class RecordClipTests
             $"the last frame shows the stash window where the first showed what lay there before, as any window inside the region is recorded (G15): {changed} of {inside.Width * inside.Height} pixels changed in {inside}");
     }
 
+    [TestMethod]
+    public async Task ClickingRecordOnTheRealBarDuringAHeldSettingsQuitFlushNeverSilentlyDiscardsARecording()
+    {
+        using var desk = await CaptureDesk.Open();
+        var chat = Rectangle(desk.Chat.Window);
+        var recording = desk.Record();
+        await desk.OverlayInFront();
+        await CaptureDesk.Drag(new PixelPoint(chat.X + 40, chat.Y + 60), new PixelPoint(chat.X + 300, chat.Y + 200));
+        await desk.WhileWaiting();
+
+        var quits = 0;
+        var guard = TrayDesktop.Get(() => new QuitGuard(
+            desk.Shown.Notices,
+            desk.Shown.Editing,
+            desk.Shown.Import,
+            desk.RecordClip,
+            () => desk.Shown.Window.SummonFromTray(),
+            () => quits++,
+            keeper: desk.Shown.Settings,
+            listing: desk.Shown.Listing));
+
+        using (new FileStream(desk.Shown.SettingsPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            TrayDesktop.Run(() =>
+            {
+                var recordButton = desk.Frame.Bar?.RecordButton;
+                desk.Shown.Settings.Change(s => s with { Theme = Theme.Dark });
+                guard.Request();
+                // Raise a click on the bar's Record button (or any queued callback) while settings flush is held.
+                recordButton?.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            });
+
+            await guard.Flushing.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+
+        await recording.WaitAsync(TimeSpan.FromSeconds(15));
+        await CaptureDesk.NothingOfTheRecordingLeft();
+        Assert.AreEqual(1, quits);
+        Assert.IsFalse(TrayDesktop.Get(() => desk.Session.RecordingUnfinished), "Quit must never exit after accepting a recording started during settings flush (G3, G15)");
+        Assert.IsEmpty(desk.Items(), "no recording clip may be saved after Quit closed the waiting bar");
+    }
+
     /// <summary>A real click inside the region is the chat's own, the chat in front with its keystrokes after it.</summary>
     private static async Task ClickInsideIsTheChats(CaptureDesk desk, PixelRect region, string when)
     {

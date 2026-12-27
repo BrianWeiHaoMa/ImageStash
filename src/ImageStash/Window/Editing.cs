@@ -84,6 +84,7 @@ public sealed class Editing
     private int changesBegun;
     private string? busy;
     private (EditorSession Session, Task<Outcome> Task)? activeSave;
+    private bool quitting;
 
     /// <param name="handoff">The window's one clipboard writer, which replaces its copy of a saved item (G26).</param>
     /// <param name="colors">The window's one set of recent colours, kept for the run (G21).</param>
@@ -117,6 +118,13 @@ public sealed class Editing
     public EditorSession? Session { get; private set; }
 
     public bool IsOpen => Session is not null;
+
+    /// <summary>Stops accepting new edits or changes to an open edit while ImageStash is shutting down (G3, G20).</summary>
+    internal void StopAcceptingForQuit()
+    {
+        quitting = true;
+        Session?.StopAcceptingForQuit();
+    }
 
     // A superseded read can finish after Cancel returns the current edit's keys to the grid.
     internal bool TakesDeleteKey => IsOpen || openingOn is not null || openingRequest is not null;
@@ -198,6 +206,11 @@ public sealed class Editing
     /// </summary>
     private async Task<Outcome> Opening(StashItem item, EditOrigin from, LayerList? startOn, bool trim = false, bool begins = true, byte[]? discardedFromOriginalSha256 = null)
     {
+        if (quitting || listing.Quitting)
+        {
+            return Failure.Refusal(Action, Name(item), QuitGuard.QuittingReason);
+        }
+
         if (begins && startOn is null && listing.WholeStashActAsked is { } asked && !Occupies(item.Id))
         {
             return Failure.Refusal(Action, Name(item), asked);
@@ -314,9 +327,9 @@ public sealed class Editing
         try
         {
             opened = await EditorSession.Open(store, edit, renderer, colors, heldFileRetry, layersToOpen);
-            if (opening != openings || IsOpen)
+            if (opening != openings || IsOpen || quitting || listing.Quitting)
             {
-                // Another opening went ahead meanwhile.
+                // Another opening went ahead meanwhile, or ImageStash began shutting down.
                 Retire(opened.Value);
                 return Outcome.Done;
             }
@@ -337,7 +350,7 @@ public sealed class Editing
             // Revalidate in the store after decoding on the pool: the item may have been removed or replaced while
             // MediaDecoder read an already-opened FileShare.Delete handle (G16, G20, G27).
             var current = await store.ForEdit(item.Id);
-            if (opening != openings || IsOpen)
+            if (opening != openings || IsOpen || quitting || listing.Quitting)
             {
                 Retire(opened.Value);
                 return Outcome.Done;
@@ -480,6 +493,11 @@ public sealed class Editing
         if (Session is not { IsOpen: true } session)
         {
             return Task.FromResult(Outcome.Done);
+        }
+
+        if (quitting || listing.Quitting)
+        {
+            return Task.FromResult<Outcome>(Failure.Refusal(asNewItem ? SaveAsNewItemAction : SaveAct, Name(session.Item), QuitGuard.QuittingReason));
         }
 
         // Coalesce repeated clicks for the same session's in-flight save only; a prior edit's delayed clipboard refresh

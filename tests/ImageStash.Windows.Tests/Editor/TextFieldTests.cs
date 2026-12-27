@@ -528,6 +528,61 @@ public sealed class TextFieldTests
         });
     }
 
+    [TestMethod]
+    public async Task TypingIntoAnUnchangedRealTextFieldDuringAHeldSettingsQuitFlushNeverSilentlyDiscardsText()
+    {
+        using var shown = ShownWindow.Open();
+        using var editor = new ShownEditor(shown);
+        var item = (await shown.OpenStash(shown.Picture("grey.png", 200, 150, (_, _) => Grey))).Single();
+        await EditorOverlayTests.Open(shown, item);
+        var recordClip = TrayDesktop.Get(() =>
+        {
+            var capture = new ImageStash.Capture.CaptureSession(new ImageStash.Windows.Seams.WindowsScreen(), new ImageStash.Capture.RegionOverlay(),
+                new ImageStash.Capture.RecordingFrame(shown.QuietWindows, new ImageStash.Windows.Seams.WindowsScreen(), TimeProvider.System),
+                ImageStash.Media.GifEncoder.Opener(ImageStash.Files.HeldFileRetry.Duration), TimeProvider.System, _ => { });
+            var captured = new CaptureNotification(new NotificationStacks(shown.Notifications), shown.Listing, shown.Handoff, shown.QuietWindows, ImageStash.Files.HeldFileRetry.Duration);
+            return new RecordClip(shown.Listing, shown.Notifications, captured, shown.Handoff, capture, shown.Settings, shown.Window.CaptureHiding, shown.Window, _ => { }, ImageStash.Files.HeldFileRetry.Duration);
+        });
+
+        var quits = 0;
+        var guard = TrayDesktop.Get(() => new QuitGuard(
+            shown.Notices,
+            shown.Editing,
+            shown.Import,
+            recordClip,
+            () => shown.Window.SummonFromTray(),
+            () => quits++,
+            keeper: shown.Settings,
+            listing: shown.Listing));
+
+        TrayDesktop.Run(() =>
+        {
+            editor.Click(0.5, 0.25);
+            Assert.IsNotNull(editor.Field, "blank new text draft field is open");
+            Assert.IsFalse(editor.Session!.WouldLoseChanges);
+        });
+
+        using (new FileStream(shown.SettingsPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            TrayDesktop.Run(() =>
+            {
+                var field = editor.Field!;
+                shown.Settings.Change(s => s with { Theme = ImageStash.Store.Theme.Dark });
+                guard.Request();
+                ShownWindow.Type(field, "unsaved");
+            });
+
+            await guard.Flushing.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+
+        Assert.AreEqual(1, quits);
+        TrayDesktop.Run(() =>
+        {
+            Assert.IsFalse(editor.Session!.Typing, "Quit closes the open blank text field");
+            Assert.IsFalse(editor.Session.WouldLoseChanges, "typing during settings flush must never be accepted and silently discarded (G3, G20)");
+        });
+    }
+
     /// <summary>
     /// A click on <paramref name="button"/> as the pointer makes one, without the rendered frame a raised release needs to
     /// land on it: the press's focus moved to it, then its Click.

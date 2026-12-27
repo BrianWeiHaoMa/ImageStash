@@ -66,6 +66,11 @@ public sealed class SettingsPage
     /// <summary>The quiet line under Hardware acceleration while the chosen value differs from the mode this run started with (G32).</summary>
     public const string HardwareAccelerationRestartWords = "Restart ImageStash for this change to take effect.";
 
+    /// <summary>Row warning while a Hardware acceleration change failed to save and differs from what settings.json will use next start (G32, G35).</summary>
+    public static string HardwareAccelerationUnsavedWords(bool savedOn) => savedOn
+        ? "This change is not saved yet; ImageStash will still start with hardware acceleration on until settings.json is saved."
+        : "This change is not saved yet; ImageStash will still start with hardware acceleration off until settings.json is saved.";
+
     /// <summary>The short list of recording lengths offered, in seconds (L2), 30 among them as G32's default.</summary>
     public static readonly IReadOnlyList<int> Lengths = [10, 15, 30, 60];
 
@@ -113,7 +118,9 @@ public sealed class SettingsPage
     private readonly Transferring transferring;
     private readonly ThumbnailSizing thumbnails;
     private readonly Listing listing;
+    private readonly Notices? closedNotices;
     private readonly Dictionary<string, Failure> warnings = [];
+    private Failure? writeFailure;
     private string? moved;
 
     /// <param name="load">The start's read of the settings file, whose failure the page names while nothing is written.</param>
@@ -125,7 +132,7 @@ public sealed class SettingsPage
     /// <param name="applyTheme">Gives every window the theme at once (F10).</param>
     /// <param name="executablePath">What Start with Windows registers: the running executable (F1).</param>
     public SettingsPage(SettingsKeeper keeper, SettingsLoad load, GlobalShortcuts shortcuts, ILocations locations, IStartWithWindows startWithWindows, IDialogsAndExplorer dialogs,
-        Moving moving, Transferring transferring, ThumbnailSizing thumbnails, Listing listing, Action<Theme> applyTheme, string executablePath)
+        Moving moving, Transferring transferring, ThumbnailSizing thumbnails, Listing listing, Action<Theme> applyTheme, string executablePath, Notices? closedNotices = null)
     {
         this.listing = listing;
         this.moving = moving;
@@ -139,6 +146,7 @@ public sealed class SettingsPage
         this.dialogs = dialogs;
         this.applyTheme = applyTheme;
         this.executablePath = executablePath;
+        this.closedNotices = closedNotices;
         ShortcutFields =
         [
             new(ShortcutAct.Open, OpenTitle, shortcuts, EndOtherRecordings, RaiseChanged),
@@ -150,6 +158,12 @@ public sealed class SettingsPage
         moving.Changed += RaiseChanged;
         transferring.Changed += RaiseChanged;
         thumbnails.Changed += ThumbnailSizeChanged;
+        keeper.StartWithWindowsCompleted += OnStartWithWindowsCompleted;
+        keeper.WriteSettled += OnKeeperWriteSettled;
+        if (keeper.DetachedStartWithWindowsFailure is { } detachedFailure)
+        {
+            warnings[StartWithWindowsTitle] = detachedFailure;
+        }
     }
 
     /// <summary>Raised after a row's value or warning changed, on the thread that changed it, the UI thread.</summary>
@@ -181,7 +195,7 @@ public sealed class SettingsPage
     public Failure? ReadFailure => load.AsSaved ? null : load.Failure;
 
     /// <summary>The last write of the settings that was still refused after its retry, until the next change writes them again (G35).</summary>
-    public Failure? WriteFailure { get; private set; }
+    public Failure? WriteFailure => writeFailure ?? keeper.LastWriteFailure;
 
     public bool AlsoCopyCapture => keeper.Current.AlsoCopyCapture;
 
@@ -225,10 +239,18 @@ public sealed class SettingsPage
 
     public bool HardwareAcceleration => keeper.Current.HardwareAcceleration;
 
-    /// <summary>The quiet line under Hardware acceleration while the saved choice differs from the mode this run started with; else null (G32).</summary>
+    /// <summary>The Hardware acceleration mode currently persisted on disk for the next start (G32).</summary>
+    public bool SavedHardwareAcceleration => keeper.Saved.HardwareAcceleration;
+
+    private bool HardwareAccelerationUnsaved =>
+        load.AsSaved && keeper.HasUnsavedWriteFailure && HardwareAcceleration != keeper.Saved.HardwareAcceleration;
+
+    /// <summary>The quiet line under Hardware acceleration while the chosen or persisted next-start mode differs from the mode this run started with; else null (G32).</summary>
     public string? HardwareAccelerationLine =>
         // While the start could not read settings.json nothing is saved across a restart, so promising one would mislead (G35).
-        load.AsSaved && HardwareAcceleration != load.Settings.HardwareAcceleration ? HardwareAccelerationRestartWords : null;
+        load.AsSaved && (HardwareAcceleration != load.Settings.HardwareAcceleration || (keeper.HasUnsavedWriteFailure && keeper.Saved.HardwareAcceleration != load.Settings.HardwareAcceleration))
+            ? HardwareAccelerationRestartWords
+            : null;
 
     public Theme Theme => keeper.Current.Theme;
 
@@ -239,8 +261,11 @@ public sealed class SettingsPage
     /// <summary>A length in the words the list shows it in.</summary>
     public static string LengthWords(int seconds) => seconds == 1 ? "1 second" : $"{seconds} seconds";
 
-    /// <summary>The words under the row: a shortcut field's warning as guidance, else the failure of the row's last act, or null.</summary>
-    public string? WarningOf(string title) => ShortcutField(title) is { } field ? field.WarningWords : warnings.GetValueOrDefault(title)?.Sentence;
+    /// <summary>The words under the row: a shortcut field's warning as guidance, else an unsaved Hardware acceleration notice, else the failure of the row's last act, or null.</summary>
+    public string? WarningOf(string title) =>
+        ShortcutField(title) is { } field ? field.WarningWords
+        : title == HardwareAccelerationTitle && HardwareAccelerationUnsaved ? HardwareAccelerationUnsavedWords(keeper.Saved.HardwareAcceleration)
+        : warnings.GetValueOrDefault(title)?.Sentence;
 
     /// <summary>Ends the recording in progress, if any, with nothing changed: the window lost the user's attention.</summary>
     public void CancelRecording()
@@ -259,6 +284,8 @@ public sealed class SettingsPage
         moving.Changed -= RaiseChanged;
         transferring.Changed -= RaiseChanged;
         thumbnails.Changed -= ThumbnailSizeChanged;
+        keeper.StartWithWindowsCompleted -= OnStartWithWindowsCompleted;
+        keeper.WriteSettled -= OnKeeperWriteSettled;
     }
 
     /// <summary>Whether the next screenshot and recording are also put on the clipboard (G14, G15).</summary>
@@ -336,17 +363,21 @@ public sealed class SettingsPage
     /// nothing: the Run entry follows the choice at once, the choice holds until ImageStash quits (<see cref="NotKept"/>),
     /// and the row shows what the Run entry answered.
     /// </summary>
-    public Task<Outcome> SetStartWithWindows(bool on) =>
-        keeper.RunStartWithWindows(() => ApplyStartWithWindowsAsync(on));
+    public Task<Outcome> SetStartWithWindows(bool on)
+    {
+        using var acting = UserAct.Begin(StartWithWindowsTitle);
+        var act = UserAct.Current;
+        return keeper.RunStartWithWindows(() => ApplyStartWithWindowsAsync(on, act));
+    }
 
-    private async Task<Outcome> ApplyStartWithWindowsAsync(bool on)
+    private async Task<Outcome> ApplyStartWithWindowsAsync(bool on, UserAct? act)
     {
         // No write to order the Run entry against: the keeper would only answer the read failure, which is not this row's.
         if (!load.AsSaved)
         {
             var applied = StartWithWindowsRule.Apply(on, startWithWindows, executablePath);
             Change(s => s with { StartWithWindows = on });
-            Show(StartWithWindowsTitle, applied);
+            ReportStartWithWindows(applied, writeSucceeded: false, act);
             return applied;
         }
 
@@ -355,26 +386,76 @@ public sealed class SettingsPage
             var written = await keeper.ChangeNow(s => s with { StartWithWindows = false });
             if (!written.Succeeded)
             {
-                Show(StartWithWindowsTitle, written);
+                ReportStartWithWindows(written, writeSucceeded: false, act);
                 return written;
             }
 
-            WriteFailure = null;
             var cleared = StartWithWindowsRule.Apply(false, startWithWindows, executablePath);
-            Show(StartWithWindowsTitle, cleared);
+            ReportStartWithWindows(cleared, writeSucceeded: true, act);
             return cleared;
         }
 
+        var wasOn = keeper.Current.StartWithWindows;
         var set = StartWithWindowsRule.Apply(true, startWithWindows, executablePath);
         var saved = await keeper.ChangeNow(s => s with { StartWithWindows = true });
-        if (saved.Succeeded)
+        if (!saved.Succeeded)
         {
-            WriteFailure = null;
+            Outcome outcome;
+            if (!wasOn && set.Succeeded && !keeper.Current.StartWithWindows)
+            {
+                // Roll back the Run entry when Off -> On failed to save so sign-in matches settings.json (F1, G32).
+                var rolledBack = StartWithWindowsRule.Apply(false, startWithWindows, executablePath);
+                outcome = rolledBack.Succeeded ? saved : StartWithWindowsRule.RollbackFailed(saved.Failure, rolledBack.Failure);
+            }
+            else
+            {
+                outcome = !set.Succeeded ? set : saved;
+            }
+
+            ReportStartWithWindows(outcome, writeSucceeded: false, act);
+            return outcome;
         }
 
-        var outcome = !set.Succeeded ? set : saved;
+        ReportStartWithWindows(set, writeSucceeded: true, act);
+        return set;
+    }
+
+    private void ReportStartWithWindows(Outcome outcome, bool writeSucceeded, UserAct? act)
+    {
+        if (keeper.PublishStartWithWindowsOutcome(outcome, writeSucceeded) || outcome.Succeeded)
+        {
+            return;
+        }
+
+        if (closedNotices is not null)
+        {
+            using var acting = act is not null ? UserAct.Within(act) : UserAct.Begin(StartWithWindowsTitle);
+            closedNotices.Raise(outcome.Failure);
+        }
+        else
+        {
+            keeper.NotifyDetachedFailure(outcome.Failure);
+        }
+    }
+
+    private void OnStartWithWindowsCompleted(Outcome outcome, bool writeSucceeded)
+    {
+        if (writeSucceeded)
+        {
+            writeFailure = null;
+        }
+
         Show(StartWithWindowsTitle, outcome);
-        return outcome;
+    }
+
+    private void OnKeeperWriteSettled()
+    {
+        if (!keeper.HasUnsavedWriteFailure)
+        {
+            writeFailure = null;
+        }
+
+        Changed?.Invoke();
     }
 
     /// <summary>Opens the stash folder in the platform's file browser, whether or not the stash opened (G32).</summary>
@@ -438,7 +519,12 @@ public sealed class SettingsPage
     /// <summary>A write of the settings refused after its retry, which the keeper names (G35): shown at the top of the page.</summary>
     public void WriteFailed(Failure failure)
     {
-        WriteFailure = failure;
+        if (keeper.IsStaleWriteFailure(failure))
+        {
+            return;
+        }
+
+        writeFailure = failure;
         Changed?.Invoke();
     }
 
@@ -446,7 +532,7 @@ public sealed class SettingsPage
     private void Change(Func<Settings, Settings> change)
     {
         keeper.Change(change);
-        WriteFailure = null;
+        writeFailure = null;
     }
 
     /// <summary>The page holds one recording at a time: a field beginning ends any other's first.</summary>
@@ -474,7 +560,7 @@ public sealed class SettingsPage
     /// <summary>The size changed, here or by a step in the grid: written with every other setting again, so an earlier refused write is no longer the last.</summary>
     private void ThumbnailSizeChanged()
     {
-        WriteFailure = null;
+        writeFailure = null;
         Changed?.Invoke();
     }
 

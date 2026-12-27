@@ -56,6 +56,17 @@ public static class StashExport
             return unfinished;
         }
 
+        // Wait for any in-flight Start with Windows persistence before snapshotting travelling settings (G36).
+        while (keeper.StartWithWindowsInFlight)
+        {
+            if (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+            }
+
+            store.Thread.WaitAnsweringReads(TimeSpan.FromMilliseconds(20));
+        }
+
         if (cancel.IsCancellationRequested)
         {
             return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);

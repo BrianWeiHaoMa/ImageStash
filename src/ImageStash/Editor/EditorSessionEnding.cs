@@ -68,6 +68,15 @@ public sealed partial class EditorSession
             return running;
         }
 
+        if (quitting)
+        {
+            return Task.FromResult(new EditResult(
+                EditEnding.Refused,
+                null,
+                Failure.Refusal(asNewItem ? ItemSaveAsNewItem.Action : ItemSave.Action, Subject, Files.HeldFileRetry.CancelledReason),
+                null));
+        }
+
         return saving = Saved(asNewItem, beforeRefusal);
     }
 

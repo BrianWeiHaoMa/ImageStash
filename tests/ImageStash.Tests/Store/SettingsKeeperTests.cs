@@ -209,4 +209,27 @@ public sealed class SettingsKeeperTests
         Assert.AreEqual(new WindowSize(980, 680), saved.PinnedSize);
         Assert.AreEqual(Theme.Dark, saved.Theme);
     }
+
+    [TestMethod]
+    public async Task SavedTracksLastPersistedSettingsAcrossRefusedWritesAndRetries()
+    {
+        using var scratch = new ScratchFolder();
+        var keeper = Keeper(scratch, TimeSpan.Zero);
+        Assert.IsTrue(keeper.Saved.HardwareAcceleration);
+
+        keeper.Change(s => s with { HardwareAcceleration = false });
+        Assert.IsTrue((await keeper.Flush()).Succeeded);
+        Assert.IsFalse(keeper.Saved.HardwareAcceleration);
+
+        using (new FileStream(scratch.File(Settings.FileName), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            keeper.Change(s => s with { HardwareAcceleration = true });
+            Assert.IsFalse((await keeper.Flush()).Succeeded);
+            Assert.IsTrue(keeper.Current.HardwareAcceleration);
+            Assert.IsFalse(keeper.Saved.HardwareAcceleration, "Saved stays at last persisted value while write failed");
+        }
+
+        Assert.IsTrue((await keeper.Flush()).Succeeded);
+        Assert.IsTrue(keeper.Saved.HardwareAcceleration, "Saved updates once retry persists");
+    }
 }

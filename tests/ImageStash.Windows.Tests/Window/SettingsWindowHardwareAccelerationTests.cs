@@ -99,6 +99,56 @@ public sealed class SettingsWindowHardwareAccelerationTests
         }
     }
 
+    [TestMethod]
+    public async Task RefusedHardwareAccelerationToggleBackToStartupModeShowsRestartNoteAndSavedModeWarningAcrossReopenAndClearsOnRetry()
+    {
+        using var settings = new SettingsFolder(retry: TimeSpan.FromMilliseconds(300), quiet: TimeSpan.Zero);
+        TrayDesktop.UseProductTheme();
+        var window = TrayDesktop.Get(() => SettingsWindow.Open(null, () => settings.Page()));
+        SettingsWindow? reopened = null;
+        try
+        {
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() => window.IsVisible));
+            TrayDesktop.Run(() => ((ToggleSwitch)Control(window, SettingsPage.HardwareAccelerationTitle)).IsChecked = false);
+            await ShownWindow.Eventually(() => !settings.Keeper.HasPendingWrite && !settings.Keeper.Saved.HardwareAcceleration);
+
+            using (new FileStream(settings.SettingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                TrayDesktop.Run(() => ((ToggleSwitch)Control(window, SettingsPage.HardwareAccelerationTitle)).IsChecked = true);
+                await settings.Keeper.Flush().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() => WarningUnder(window, SettingsPage.HardwareAccelerationTitle) is not null));
+            TrayDesktop.Run(() =>
+            {
+                Assert.IsTrue(((ToggleSwitch)Control(window, SettingsPage.HardwareAccelerationTitle)).IsChecked, "visible pending intent stays On");
+                Assert.IsTrue(RestartNoteVisible(window), "persisted Off differs from startup On, so restart note stays visible (G32)");
+                StringAssert.Contains(WarningUnder(window, SettingsPage.HardwareAccelerationTitle), "off");
+            });
+
+            TrayDesktop.Run(window.Close);
+            reopened = TrayDesktop.Get(() => SettingsWindow.Open(null, () => settings.Page()));
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() => reopened.IsVisible));
+            TrayDesktop.Run(() =>
+            {
+                Assert.IsTrue(((ToggleSwitch)Control(reopened, SettingsPage.HardwareAccelerationTitle)).IsChecked);
+                Assert.IsTrue(RestartNoteVisible(reopened));
+                StringAssert.Contains(WarningUnder(reopened, SettingsPage.HardwareAccelerationTitle), "off");
+            });
+
+            Assert.IsTrue((await settings.Keeper.Flush().WaitAsync(TimeSpan.FromSeconds(10))).Succeeded);
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() => !RestartNoteVisible(reopened) && WarningUnder(reopened, SettingsPage.HardwareAccelerationTitle) is null));
+        }
+        finally
+        {
+            TrayDesktop.Run(() =>
+            {
+                window.Close();
+                reopened?.Close();
+            });
+        }
+    }
+
     private static bool RestartNoteVisible(SettingsWindow window) =>
         window.GetVisualDescendants().OfType<TextBlock>()
             .Any(text => text.IsEffectivelyVisible && text.Text == SettingsPage.HardwareAccelerationRestartWords);

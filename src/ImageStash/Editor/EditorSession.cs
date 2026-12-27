@@ -40,6 +40,7 @@ public sealed partial class EditorSession : IDisposable
     private RectangleF? handleRoom;
     private Task<EditResult>? saving;
     private bool closed;
+    private bool quitting;
     private LayerList layers;
     private long dirtyGeneration;
     private bool wasDirty;
@@ -109,6 +110,11 @@ public sealed partial class EditorSession : IDisposable
             if (!Tools.Contains(value))
             {
                 throw new ArgumentException("The tool is not one of this session's.", nameof(value));
+            }
+
+            if (!Accepts)
+            {
+                return;
             }
 
             EndTyping();
@@ -243,8 +249,33 @@ public sealed partial class EditorSession : IDisposable
 
     private CropTool? Crop => Tools.OfType<CropTool>().FirstOrDefault();
 
-    /// <summary>Whether the layers may change now: the session is open and no Save runs.</summary>
-    internal bool Accepts => !closed && Busy is null;
+    /// <summary>Whether the layers may change now: the session is open, not shutting down, and no Save runs.</summary>
+    internal bool Accepts => !closed && !quitting && Busy is null;
+
+    /// <summary>Stops accepting further edits or typing while ImageStash is shutting down (G3, G20).</summary>
+    internal void StopAcceptingForQuit()
+    {
+        if (quitting || closed)
+        {
+            return;
+        }
+
+        quitting = true;
+        tool.Abandon();
+        if (textField is not null)
+        {
+            if (PendingTypingChange == TypingChange.DismissDraft)
+            {
+                CloseField();
+            }
+            else
+            {
+                textField = null;
+            }
+        }
+
+        RaiseChanged();
+    }
 
     /// <summary>The item's name as failures and busy states give it: its name, or its file's when it has none.</summary>
     internal string Subject => ItemQueries.Named(Item.Name, Item.FileName);

@@ -6,6 +6,10 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 
 ### Fixed
 
+- Choosing `Quit ImageStash` while settings are finishing a save no longer exits silently after a recording is started on a waiting bar, text is typed into an open editor layer, or an editor save is requested during the flush.
+- `Export stash…` now waits for an in-flight `Start with Windows` change before packing travelling settings (ending promptly on cancellation), a failed `Start with Windows` enable rolls back its Windows sign-in entry or warns if clearing it also fails, and late `Start with Windows` results reach a reopened Settings window or raise a notification when Settings stays closed.
+- The **Hardware acceleration** row now keeps its restart note and names the saved next-start mode whenever an unsaved change fails to write, across closing, reopening, and retrying.
+- Clip recordings now anchor their maximum-length cap when `Record` is accepted, so a delayed start never admits frames past the cap and a stall reaching the cap before any frame ends cleanly without saving an empty item.
 - `Enter`, `Delete`, and `Ctrl+D` now act only on the items that survive the latest applied tag filter—keeping explicit tile clicks made after the filter or when a filter read fails—and pressing `Ctrl+D` on a stale tile after a failed scope read now explains why favorites cannot be changed without affecting explicit `Ctrl+C`.
 - Clicking a capture notification's body now holds immediate `Enter` (from the grid, search box, or preview) until the clicked capture settles on `All`, preserves newer search typing entered while the stash is busy, and refuses by name without silently handing off the previously selected picture if the capture cannot be read or is gone.
 - Capture notifications now show `On the clipboard · Ctrl+V pastes it` only while ImageStash's clipboard write for that capture remains current, retiring stale claims across later captures, capture Undo, search-text copies, Save/Rename clipboard refreshes, and external clipboard changes before display without reading clipboard data or monitoring the clipboard.

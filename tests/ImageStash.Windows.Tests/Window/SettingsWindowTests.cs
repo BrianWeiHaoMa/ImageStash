@@ -505,6 +505,70 @@ public sealed class SettingsWindowTests
         }
     }
 
+    [TestMethod]
+    public async Task ReopeningSettingsWindowDuringInFlightStartWithWindowsReflectsCompletionAndClosedRefusalRaisesNotice()
+    {
+        // 1. Reopened window reflects completion of an in-flight Start with Windows toggle started before closing.
+        using (var settings = new SettingsFolder(retry: TimeSpan.FromSeconds(5)))
+        {
+            TrayDesktop.UseProductTheme();
+            var notices = Notices.InWindow(new StoppedClock());
+            var first = TrayDesktop.Get(() => SettingsWindow.Open(null, () => settings.Page(closedNotices: notices)));
+            SettingsWindow? reopened = null;
+            try
+            {
+                await ShownWindow.Eventually(() => TrayDesktop.Get(() => first.IsVisible));
+                Task<Outcome> toggling;
+                using (new FileStream(settings.SettingsPath, FileMode.OpenOrCreate, FileAccess.Read, FileShare.Read))
+                {
+                    toggling = TrayDesktop.Get(() => first.Page.SetStartWithWindows(false));
+                    TrayDesktop.Run(first.Close);
+                    reopened = TrayDesktop.Get(() => SettingsWindow.Open(null, () => settings.Page(closedNotices: notices)));
+                    await ShownWindow.Eventually(() => TrayDesktop.Get(() => reopened.IsVisible));
+                }
+
+                var outcome = await toggling.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.IsTrue(outcome.Succeeded, outcome.Failure?.Sentence);
+                await ShownWindow.Eventually(() => TrayDesktop.Get(() => ((ToggleSwitch)Control(reopened, SettingsPage.StartWithWindowsTitle)).IsChecked == false));
+                Assert.IsEmpty(TrayDesktop.Get(() => notices.Shown.ToList()));
+            }
+            finally
+            {
+                TrayDesktop.Run(() =>
+                {
+                    first.Close();
+                    reopened?.Close();
+                });
+            }
+        }
+
+        // 2. When Settings stays closed and persistence fails, a notice surfaces the refusal (G16, G35).
+        using (var settings = new SettingsFolder(retry: TimeSpan.FromMilliseconds(300)))
+        {
+            TrayDesktop.UseProductTheme();
+            var notices = Notices.InWindow(new StoppedClock());
+            var window = TrayDesktop.Get(() => SettingsWindow.Open(null, () => settings.Page(closedNotices: notices)));
+            try
+            {
+                await ShownWindow.Eventually(() => TrayDesktop.Get(() => window.IsVisible));
+                Outcome outcome;
+                using (new FileStream(settings.SettingsPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                {
+                    var toggling = TrayDesktop.Get(() => window.Page.SetStartWithWindows(false));
+                    TrayDesktop.Run(window.Close);
+                    outcome = await toggling.WaitAsync(TimeSpan.FromSeconds(10));
+                }
+
+                Assert.IsFalse(outcome.Succeeded);
+                Assert.AreEqual(outcome.Failure!.Sentence, TrayDesktop.Get(() => notices.Shown.Single().Text));
+            }
+            finally
+            {
+                TrayDesktop.Run(window.Close);
+            }
+        }
+    }
+
     /// <summary>The first words the page shows, its glyphs aside.</summary>
     private static string Top(SettingsWindow window) =>
         window.GetVisualDescendants().OfType<TextBlock>().First(text => text.IsEffectivelyVisible && !string.IsNullOrEmpty(text.Text) && text.FontFamily.Name != "Segoe Fluent Icons").Text!;

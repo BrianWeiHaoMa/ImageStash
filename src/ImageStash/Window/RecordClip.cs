@@ -75,6 +75,9 @@ public sealed class RecordClip
     /// </summary>
     public bool RecordingUnfinished => capture.RecordingUnfinished;
 
+    /// <summary>Stops accepting Record starts while ImageStash is shutting down (G3, G15).</summary>
+    internal void StopAcceptingForQuit() => capture.StopAcceptingForQuit();
+
     /// <summary>
     /// From now on the recording's bar names the record shortcut of <paramref name="shortcuts"/> while a press of it would
     /// act, and follows each change of them (a pause, its toggle back, a rebind, one made unavailable) while it shows.
@@ -89,7 +92,7 @@ public sealed class RecordClip
     /// <summary>One press: the user's, from the shortcut, the tray menu or the window's own menu. UI thread.</summary>
     public async Task StartOrStop()
     {
-        if (capture.RecordingWaiting)
+        if (capture.RecordingWaiting && !capture.RecordingAccepted)
         {
             if (listing.Quitting)
             {
@@ -101,7 +104,7 @@ public sealed class RecordClip
             return;
         }
 
-        if (capture.RecordingSampling)
+        if (capture.RecordingSampling || capture.RecordingAccepted)
         {
             // G15 "on the shortcut", unconditional: the same as Stop on the bar, the window left as the end decides.
             capture.StopRecording();

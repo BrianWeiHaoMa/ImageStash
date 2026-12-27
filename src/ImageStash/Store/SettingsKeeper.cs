@@ -20,17 +20,22 @@ public sealed class SettingsKeeper
     private readonly Action<Failure> failed;
     private readonly Failure? unwritable;
     private Settings current;
+    private Settings saved;
     private long revision;
     private long savedRevision;
     private long writingRevision;
     private int inFlight;
     private Outcome lastWrite = Outcome.Done;
+    private Failure? lastWriteFailure;
+    private readonly Queue<Failure> issuedWriteFailures = new();
+    private Failure? detachedStartWithWindowsFailure;
     private bool scheduled;
     // Ends the quiet spell of the write scheduled, once a ChangeNow or Flush is waiting behind it.
     private CancellationTokenSource? hurry;
     private Task writes = Task.CompletedTask;
     private Task startWithWindowsQueue = Task.CompletedTask;
     private int startWithWindowsInFlight;
+    private event Action<Outcome, bool>? startWithWindowsCompleted;
 
     /// <param name="load">The settings start read. While the file there could not be read or parsed, nothing is
     /// written: the defaults standing in would replace the user's own choices, the stash location among them.</param>
@@ -44,6 +49,7 @@ public sealed class SettingsKeeper
         this.quiet = quiet;
         this.failed = failed;
         current = load.Settings;
+        saved = load.Settings;
     }
 
     public Settings Current
@@ -56,6 +62,135 @@ public sealed class SettingsKeeper
             }
         }
     }
+
+    /// <summary>The last settings confirmed written to <c>settings.json</c> (or loaded at start), which the next start will read (G32).</summary>
+    public Settings Saved
+    {
+        get
+        {
+            lock (gate)
+            {
+                return saved;
+            }
+        }
+    }
+
+    /// <summary>The latest refused background write until the next change or successful write clears it (G35).</summary>
+    internal Failure? LastWriteFailure
+    {
+        get
+        {
+            lock (gate)
+            {
+                return lastWriteFailure;
+            }
+        }
+    }
+
+    /// <summary>True when <paramref name="failure"/> was issued by an earlier background write that a newer change or successful write already superseded.</summary>
+    internal bool IsStaleWriteFailure(Failure failure)
+    {
+        lock (gate)
+        {
+            if (ReferenceEquals(failure, lastWriteFailure))
+            {
+                return false;
+            }
+
+            foreach (var issued in issuedWriteFailures)
+            {
+                if (ReferenceEquals(issued, failure))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>The latest Start-with-Windows refusal that completed while no Settings page was open, until a newer outcome replaces or clears it (G32, G35).</summary>
+    internal Failure? DetachedStartWithWindowsFailure
+    {
+        get
+        {
+            lock (gate)
+            {
+                return detachedStartWithWindowsFailure;
+            }
+        }
+    }
+
+    /// <summary>True when a <see cref="Change"/> revision failed to persist and has not yet been saved on disk.</summary>
+    internal bool HasUnsavedWriteFailure
+    {
+        get
+        {
+            lock (gate)
+            {
+                return writable && revision > savedRevision && !lastWrite.Succeeded;
+            }
+        }
+    }
+
+    /// <summary>True while one or more serialized Start-with-Windows updates are in flight (G36).</summary>
+    internal bool StartWithWindowsInFlight
+    {
+        get
+        {
+            lock (gate)
+            {
+                return startWithWindowsInFlight > 0;
+            }
+        }
+    }
+
+    /// <summary>Raised when the serialized Start-with-Windows queue becomes idle.</summary>
+    internal event Action? StartWithWindowsChanged;
+
+    /// <summary>Raised when a background write fails or succeeds after an earlier write failure.</summary>
+    internal event Action? WriteSettled;
+
+    /// <summary>Raised on completion of each serialized Start-with-Windows toggle for any open Settings page (G16, G32).</summary>
+    internal event Action<Outcome, bool>? StartWithWindowsCompleted
+    {
+        add
+        {
+            lock (gate)
+            {
+                startWithWindowsCompleted += value;
+            }
+        }
+        remove
+        {
+            lock (gate)
+            {
+                startWithWindowsCompleted -= value;
+            }
+        }
+    }
+
+    /// <summary>Delivers a Start-with-Windows completion to every open Settings page, returning true when at least one received it.</summary>
+    internal bool PublishStartWithWindowsOutcome(Outcome outcome, bool writeSucceeded)
+    {
+        Action<Outcome, bool>? handlers;
+        lock (gate)
+        {
+            handlers = startWithWindowsCompleted;
+            detachedStartWithWindowsFailure = handlers is null && !outcome.Succeeded ? outcome.Failure : null;
+        }
+
+        if (handlers is null)
+        {
+            return false;
+        }
+
+        handlers(outcome, writeSucceeded);
+        return true;
+    }
+
+    /// <summary>Forwards a failure when no Settings page is open to display it (G16, G35).</summary>
+    internal void NotifyDetachedFailure(Failure failure) => failed(failure);
 
     /// <summary>True while a write or Start-with-Windows update is scheduled or in flight, or an earlier <see cref="Change"/> revision has not yet landed on disk.</summary>
     public bool HasPendingWrite
@@ -93,9 +228,16 @@ public sealed class SettingsKeeper
             }
             finally
             {
+                bool idle;
                 lock (gate)
                 {
                     startWithWindowsInFlight--;
+                    idle = startWithWindowsInFlight == 0;
+                }
+
+                if (idle)
+                {
+                    StartWithWindowsChanged?.Invoke();
                 }
             }
         }
@@ -111,6 +253,7 @@ public sealed class SettingsKeeper
                 return;
             }
 
+            lastWriteFailure = null;
             revision++;
             if (scheduled)
             {
@@ -256,18 +399,43 @@ public sealed class SettingsKeeper
             try
             {
                 var written = Settings.Write(folder, latest, heldFileRetry);
+                bool notifySettled;
                 lock (gate)
                 {
+                    var hadFailure = !lastWrite.Succeeded || lastWriteFailure is not null;
                     lastWrite = written;
-                    if (written.Succeeded && targetRevision > savedRevision)
+                    if (written.Succeeded)
                     {
-                        savedRevision = targetRevision;
+                        saved = latest;
+                        lastWriteFailure = null;
+                        if (targetRevision > savedRevision)
+                        {
+                            savedRevision = targetRevision;
+                        }
+
+                        notifySettled = hadFailure;
+                    }
+                    else
+                    {
+                        lastWriteFailure = written.Failure;
+                        if (issuedWriteFailures.Count >= 16)
+                        {
+                            issuedWriteFailures.Dequeue();
+                        }
+
+                        issuedWriteFailures.Enqueue(written.Failure);
+                        notifySettled = true;
                     }
                 }
 
                 if (!written.Succeeded)
                 {
                     failed(written.Failure);
+                }
+
+                if (notifySettled)
+                {
+                    WriteSettled?.Invoke();
                 }
             }
             finally
@@ -301,16 +469,21 @@ public sealed class SettingsKeeper
             }
 
             var written = Settings.Write(folder, changed, heldFileRetry);
+            var notifySettled = false;
             if (written.Succeeded)
             {
                 lock (gate)
                 {
+                    var hadFailure = !lastWrite.Succeeded || lastWriteFailure is not null;
+                    saved = changed;
                     current = change(current);
                     if (revision == baseRevision)
                     {
                         revision++;
                         savedRevision = revision;
                         lastWrite = Outcome.Done;
+                        lastWriteFailure = null;
+                        notifySettled = hadFailure;
                     }
                     else
                     {
@@ -318,6 +491,11 @@ public sealed class SettingsKeeper
                         revision++;
                     }
                 }
+            }
+
+            if (notifySettled)
+            {
+                WriteSettled?.Invoke();
             }
 
             return written;

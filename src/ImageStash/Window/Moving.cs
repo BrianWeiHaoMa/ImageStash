@@ -60,6 +60,8 @@ public sealed class Moving
         this.handoff = handoff;
         this.openStash = openStash;
         this.nextTurn = nextTurn;
+        // Wait for any in-flight Start with Windows persistence so whole-stash transfers snapshot settled settings (G36).
+        WaitFor(() => keeper.StartWithWindowsInFlight ? "Start with Windows" : null, heard => keeper.StartWithWindowsChanged += heard);
     }
 
     /// <summary>Raised whenever <see cref="Busy"/>, <see cref="Asked"/> or <see cref="From"/> changes.</summary>

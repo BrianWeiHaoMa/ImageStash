@@ -79,6 +79,11 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
 
     // UI thread. True from Record (RecordLive) until the clip is saved or the recording ends.
     private bool recordingLive;
+    private bool recordingAccepted;
+    private bool stopRequested;
+    private bool quitting;
+    private long? recordingAcceptedAt;
+    private string? recordingAcceptedName;
     private long nextRecordingId;
     private long? activeRecordingId;
 
@@ -89,7 +94,7 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
     public bool RecordingSampling { get; private set; }
 
     /// <summary>True from Record until the clip is saved into the stash, false while selecting, waiting, or once cancelled (G3, G15).</summary>
-    public bool RecordingUnfinished => recordingLive && !cancelled;
+    public bool RecordingUnfinished => (recordingAccepted || recordingLive) && !cancelled;
 
     /// <summary>Identity of the currently active unfinished recording, or null when none is active (G3).</summary>
     public long? ActiveRecordingId => RecordingUnfinished ? activeRecordingId : null;
@@ -98,8 +103,22 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
     public void MarkRecordingSaved()
     {
         recordingLive = false;
+        recordingAccepted = false;
         activeRecordingId = null;
     }
+
+    /// <summary>Stops accepting new recordings or Record starts while shutting down, closing any waiting region (G3, G15).</summary>
+    internal void StopAcceptingForQuit()
+    {
+        quitting = true;
+        if (RecordingWaiting && !recordingAccepted)
+        {
+            CancelRecording();
+        }
+    }
+
+    /// <summary>True once Record was accepted on the waiting bar and before RecordLive begins sampling (G15).</summary>
+    internal bool RecordingAccepted => recordingAccepted;
 
     /// <summary>The recording's stage as the tray shows it.</summary>
     public RecordingStage Stage => RecordingWaiting ? RecordingStage.Waiting : RecordingSampling ? RecordingStage.Sampling : RecordingStage.None;
@@ -194,7 +213,7 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
                 return selected.Failure;
             }
 
-            if (selected.Value is not { } released)
+            if (selected.Value is not { } released || quitting)
             {
                 return Outcome<RecordedClip?>.Of(null);
             }
@@ -223,7 +242,8 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
         {
             // Whatever ended this, nothing of the recording shows past it (F4).
             CloseFrame();
-            (recorder, waiting) = (null, null);
+            (recorder, waiting, recordingAcceptedAt, recordingAcceptedName) = (null, null, null, null);
+            (recordingLive, recordingAccepted, stopRequested, activeRecordingId) = (false, false, false, null);
             SetStage(waiting: false, sampling: false);
             RecordingInProgress = false;
         }
@@ -249,9 +269,12 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
     /// </summary>
     public void StartRecording()
     {
-        if (RecordingWaiting)
+        if (RecordingWaiting && !recordingAccepted && !quitting && !cancelled && waiting?.TrySetResult(true) == true)
         {
-            waiting?.TrySetResult(true);
+            recordingAcceptedAt = clock.GetTimestamp();
+            recordingAcceptedName = AutoName.Recording(clock.GetLocalNow());
+            recordingAccepted = true;
+            activeRecordingId ??= ++nextRecordingId;
         }
     }
 
@@ -270,6 +293,13 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
             frame.Saving();
             RecordingChanged?.Invoke();
         }
+        else if (RecordingWaiting && recordingAccepted && !stopRequested && !cancelled)
+        {
+            stopRequested = true;
+            recordingAccepted = false;
+            activeRecordingId = null;
+            frame.Saving();
+        }
     }
 
     /// <summary>
@@ -282,7 +312,11 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
         if (RecordingWaiting)
         {
             cancelled = true;
+            recordingAccepted = false;
+            activeRecordingId = null;
             waiting?.TrySetResult(false);
+            recorder?.Cancel();
+            CloseFrame();
         }
         else if (RecordingSampling && recorder is { } running)
         {
@@ -302,7 +336,8 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
     private async Task<Outcome<bool>> WaitForRecord(SelectedRegion region, TimeSpan cap)
     {
         // The press that answers returns before the recording starts, so its own handler is never reentered by the start.
-        (waiting, cancelled, frameOpen) = (new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously), false, true);
+        (waiting, cancelled, frameOpen, recordingAccepted, stopRequested, recordingAcceptedAt, recordingAcceptedName) =
+            (new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously), false, true, false, false, null, null);
         if (Shown(() => frame.Show(region, cap, shortcut, StartRecording, StopRecording, CancelRecording), "the screen").Failure is { } unseen)
         {
             return unseen;
@@ -310,29 +345,34 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
 
         SetStage(waiting: true, sampling: false);
         var record = await waiting.Task;
-        return Outcome<bool>.Of(record && !cancelled);
+        return Outcome<bool>.Of(record && !cancelled && !quitting);
     }
 
     /// <summary>The live part of a recording, from Record: the name, the clip's path, the recorder, the frame's recording look, and the end.</summary>
     private async Task<Outcome<RecordedClip?>> RecordLive(StashStore store, SelectedRegion region, RecordingOptions options, Func<RecordedClip, Task> finish)
     {
-        // F12: the recording's start, which is Record, never the release's moment, nor Stop's, nor the commit's.
-        var name = AutoName.Recording(clock.GetLocalNow());
+        // F12, G15: anchor both the auto name and the cap deadline to the moment Record was accepted.
+        var acceptedAt = recordingAcceptedAt ?? clock.GetTimestamp();
+        var name = recordingAcceptedName ?? AutoName.Recording(clock.GetLocalNow());
+        if (cancelled || stopRequested || clock.GetElapsedTime(acceptedAt) >= options.Cap)
+        {
+            ClearBeforeSampling();
+            return Outcome<RecordedClip?>.Of(null);
+        }
+
         var path = store.AllocateWorkPath(".gif");
         if (!path.Succeeded)
         {
-            SetStage(waiting: false, sampling: false);
-            CloseFrame();
+            ClearBeforeSampling();
             return new Failure(Recorder.Action, name, path.Failure.Reason);
         }
 
         var workPath = path.Value!;
         var running = new Recorder(screen, openClip, clock);
-        var started = running.Start(region.Rectangle, options.Pointer, options.Cap, workPath, name);
+        var started = running.Start(region.Rectangle, options.Pointer, options.Cap, workPath, name, acceptedAt);
         if (!started.Succeeded)
         {
-            SetStage(waiting: false, sampling: false);
-            CloseFrame();
+            ClearBeforeSampling();
             // An encoder that opened before a thread failed to start leaves its file closed for the discard.
             await running.Ended;
             await DiscardClip(store, workPath);
@@ -340,35 +380,65 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
         }
 
         recorder = running;
-        activeRecordingId = ++nextRecordingId;
+        activeRecordingId ??= ++nextRecordingId;
         recordingLive = true;
+        recordingAccepted = false;
+        if (cancelled)
+        {
+            running.Cancel();
+        }
+
+        return await RunRecordingLoop(store, region, running, workPath, name, finish);
+    }
+
+    private void ClearBeforeSampling()
+    {
+        recordingLive = false;
+        recordingAccepted = false;
+        stopRequested = false;
+        activeRecordingId = null;
+        SetStage(waiting: false, sampling: false);
+        CloseFrame();
+    }
+
+    private async Task<Outcome<RecordedClip?>> RunRecordingLoop(
+        StashStore store,
+        SelectedRegion region,
+        Recorder running,
+        string workPath,
+        string name,
+        Func<RecordedClip, Task> finish)
+    {
         try
         {
-            if (Shown(() => frame.Recording(running), name).Failure is { } unseen)
+            if (!running.Ended.IsCompleted)
             {
-                // A recording the frame cannot mark ends at its start, so nothing is recorded unmarked (G15, G35).
-                recordingLive = false;
-                SetStage(waiting: false, sampling: false);
-                CloseFrame();
-                running.Cancel();
-                await running.Ended;
-                await DiscardClip(store, workPath);
-                return unseen;
-            }
+                if (Shown(() => frame.Recording(running), name).Failure is { } unseen)
+                {
+                    // A recording the frame cannot mark ends at its start, so nothing is recorded unmarked (G15, G35).
+                    recordingLive = false;
+                    SetStage(waiting: false, sampling: false);
+                    CloseFrame();
+                    running.Cancel();
+                    await running.Ended;
+                    await DiscardClip(store, workPath);
+                    return unseen;
+                }
 
-            SetStage(waiting: false, sampling: true);
-            // The cap, a refused grab and an encoder failure end the sampling too, always before the clip has ended:
-            // the bar names the saving of a clip being finished, and offers no Stop or Cancel that would do nothing;
-            // on cancel or failure, close the frame and bar before teardown so no dead buttons remain clickable.
-            var saving = await running.SamplingEnded;
-            if (saving && RecordingSampling)
-            {
-                frame.Saving();
-            }
-            else if (!saving)
-            {
-                recordingLive = false;
-                CloseFrame();
+                SetStage(waiting: false, sampling: true);
+                // The cap, a refused grab and an encoder failure end the sampling too, always before the clip has ended:
+                // the bar names the saving of a clip being finished, and offers no Stop or Cancel that would do nothing;
+                // on cancel or failure, close the frame and bar before teardown so no dead buttons remain clickable.
+                var saving = await running.SamplingEnded;
+                if (saving && RecordingSampling)
+                {
+                    frame.Saving();
+                }
+                else if (!saving)
+                {
+                    recordingLive = false;
+                    CloseFrame();
+                }
             }
 
             SetStage(waiting: false, sampling: false);

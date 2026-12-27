@@ -216,6 +216,8 @@ public sealed class QuitGuard
             listing.WholeStashActBegun = true;
         }
 
+        editing.StopAcceptingForQuit();
+        recordClip.StopAcceptingForQuit();
         moving?.CancelForQuit();
         transferring?.CancelForQuit();
         if (keeper is null || !keeper.HasPendingWrite)

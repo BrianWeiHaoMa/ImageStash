@@ -327,6 +327,11 @@ public abstract class EditorTool
     {
         // A colour being dragged on the picker is put back first: this change is its own step, from what was committed.
         Abandon();
+        if (!Session.Accepts)
+        {
+            return;
+        }
+
         var chosenFor = Session.SelectedLayer;
         if (Session.OptionsKeepField)
         {

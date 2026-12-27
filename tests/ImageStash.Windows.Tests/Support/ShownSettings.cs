@@ -69,7 +69,7 @@ public static class ShownSettings
         private readonly WindowsShortcuts seam = new();
         private readonly int[] pressed = new int[4];
 
-        public SettingsFolder(string? file = null)
+        public SettingsFolder(string? file = null, TimeSpan? retry = null, TimeSpan? quiet = null)
         {
             Directory.CreateDirectory(folder);
             if (file is not null)
@@ -77,12 +77,15 @@ public static class ShownSettings
                 File.WriteAllText(Path.Combine(folder, Store.Settings.FileName), file);
             }
 
-            load = Store.Settings.Load(folder, HeldFileRetry.Duration);
-            Keeper = new SettingsKeeper(folder, load, HeldFileRetry.Duration, SettingsKeeper.Quiet, _ => { });
+            var heldRetry = retry ?? HeldFileRetry.Duration;
+            load = Store.Settings.Load(folder, heldRetry);
+            Keeper = new SettingsKeeper(folder, load, heldRetry, quiet ?? SettingsKeeper.Quiet, _ => { });
             Shortcuts = new GlobalShortcuts(Keeper,
                 GlobalShortcuts.Bindings(() => Interlocked.Increment(ref pressed[0]), () => Interlocked.Increment(ref pressed[1]), () => Interlocked.Increment(ref pressed[2]), () => Interlocked.Increment(ref pressed[3])),
                 seam, Named.Add, action => Dispatcher.UIThread.Post(action));
         }
+
+        public string SettingsPath => Path.Combine(folder, Store.Settings.FileName);
 
         public SettingsKeeper Keeper { get; }
 
@@ -104,11 +107,11 @@ public static class ShownSettings
         /// <param name="transferring">Export stash… and Import stash… as a check's own stash window asks them; by default, over a stash that never opens.</param>
         /// <param name="thumbnails">The thumbnail size as a check's own stash window holds it; by default, one over this folder's settings.</param>
         /// <param name="listing">The listing a check's own stash window shows; by default, one over this folder's settings that never opens a stash.</param>
-        public SettingsPage Page(Action<Store.Theme>? applyTheme = null, Moving? moving = null, Transferring? transferring = null, ThumbnailSizing? thumbnails = null, Listing? listing = null)
+        public SettingsPage Page(Action<Store.Theme>? applyTheme = null, Moving? moving = null, Transferring? transferring = null, ThumbnailSizing? thumbnails = null, Listing? listing = null, Notices? closedNotices = null)
         {
             moving ??= NeverOpened();
             return new(Keeper, load, Shortcuts, new WindowsLocationsAt(DefaultStash, folder), Run, Dialogs, moving, transferring ?? NeverOpenedTransfers(moving),
-                thumbnails ?? new ThumbnailSizing(Keeper), listing ?? new Listing(_ => { }, () => Keeper.Current.SearchLooksIn), applyTheme ?? (_ => { }), Executable);
+                thumbnails ?? new ThumbnailSizing(Keeper), listing ?? new Listing(_ => { }, () => Keeper.Current.SearchLooksIn), applyTheme ?? (_ => { }), Executable, closedNotices);
         }
 
         /// <summary>Move… over a stash still opening, as the page's other rows are checked: it refuses before anything else.</summary>

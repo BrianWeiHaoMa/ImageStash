@@ -19,7 +19,7 @@ namespace ImageStash.Tests.Capture;
 /// nothing once it has ended.
 /// </summary>
 [TestClass]
-public sealed class RecordingSessionTests
+public sealed partial class RecordingSessionTests
 {
     private static readonly PixelRect Region = new(100, 50, 32, 24);
 

@@ -18,6 +18,16 @@ public static class StartWithWindowsRule
         on ? startWithWindows.Set(executablePath, Launch.SignInArgument) : startWithWindows.Clear();
 
     /// <summary>
+    /// Composes the warning when enabling Start with Windows fails to persist <c>settings.json</c> and clearing the
+    /// newly written Windows Run entry also fails (F1, G32, G35).
+    /// </summary>
+    public static Failure RollbackFailed(Failure saveFailure, Failure clearFailure) =>
+        new(
+            saveFailure.Action,
+            saveFailure.Subject,
+            $"{saveFailure.Reason.Trim().TrimEnd('.')}; ImageStash also could not clear the Windows sign-in entry ({clearFailure.Reason.Trim().TrimEnd('.')}), so turn Start with Windows on and off again or remove ImageStash from Windows Startup apps");
+
+    /// <summary>
     /// Formats the quoted Run command line within <see cref="MaxRunCommandLength"/> characters (S8). Valid paths whose
     /// command line already fits are accepted directly; oversized paths use <paramref name="tryShortPath"/> only when it
     /// returns a valid path that <paramref name="sameExistingFile"/> confirms resolves to the same existing file and

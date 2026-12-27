@@ -386,6 +386,132 @@ public sealed class RecorderEndingTests
         Assert.IsEmpty(recording.Screen.Grabs);
     }
 
+    [TestMethod]
+    public async Task DelayedFirstWakeNeverAdmitsASampleTakenPastTheCapDeadlineFromStart()
+    {
+        using var scratch = new ScratchFolder();
+        var path = scratch.File("clip.gif");
+        var recording = new SteppedRecorder(GifEncoder.Opener(TestStash.ShortRetry));
+        recording.Start(path, TimeSpan.FromSeconds(30));
+        try
+        {
+            // Simulate a stalled first wake arriving 1,000 ms after Start (Start anchored the cap at 0 ms).
+            recording.Clock.Pass(TimeSpan.FromSeconds(1));
+            recording.Step(0);
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (recording.Screen.Grabs.Count < 1)
+            {
+                Assert.IsLessThan(deadline, DateTime.UtcNow, "first sample never grabbed");
+                await Task.Delay(5);
+            }
+
+            // Stall until 30,500 ms after Start (past the 30 s cap, though only 29.5 s after the first wake).
+            recording.Clock.Pass(TimeSpan.FromMilliseconds(29_500));
+            recording.Step(0);
+            var ended = await recording.Ended();
+
+            Assert.IsTrue(ended.Succeeded, ended.Failure?.Sentence);
+            Assert.IsNotNull(ended.Value);
+            Assert.HasCount(1, recording.Screen.Grabs, "a sample arriving past Start + cap must never be admitted (G15, G32)");
+            Assert.IsLessThanOrEqualTo(30_000L, ended.Value.DurationMs);
+        }
+        finally
+        {
+            recording.Recorder.Cancel();
+            await recording.Ended();
+        }
+    }
+
+    [TestMethod]
+    public async Task FirstWakeArrivingAtOrPastCapGrabsNothingAndEndsCleanly()
+    {
+        using var scratch = new ScratchFolder();
+        var path = scratch.File("clip.gif");
+        var recording = new SteppedRecorder(GifEncoder.Opener(TestStash.ShortRetry));
+        recording.Start(path, TimeSpan.FromSeconds(5));
+        try
+        {
+            // Stall past the cap before the very first sampler wake fires.
+            recording.Clock.Pass(TimeSpan.FromSeconds(6));
+            recording.Step(0);
+            var ended = await recording.Ended();
+
+            Assert.IsTrue(ended.Succeeded, ended.Failure?.Sentence);
+            Assert.IsNull(ended.Value, "zero-frame cap expiry produces no clip");
+            Assert.IsEmpty(recording.Screen.Grabs, "zero grabs when first wake arrives past cap");
+            Assert.IsFalse(recording.Recorder.Sampling);
+            Assert.IsFalse(File.Exists(path), "no leftover file for zero-frame cap expiry");
+        }
+        finally
+        {
+            recording.Recorder.Cancel();
+            await recording.Ended();
+        }
+    }
+
+    [TestMethod]
+    public async Task DelayedFirstWakePreservesSkippedSampleFrameTimingWhileRejectingLateSamples()
+    {
+        var recording = new SteppedRecorder();
+        recording.Encoder.Hold();
+        recording.Start(cap: TimeSpan.FromMilliseconds(1_400));
+        try
+        {
+            // Delayed first wake at 1,000 ms -> frameMs = 980.
+            recording.Clock.Pass(TimeSpan.FromMilliseconds(1_000));
+            recording.Step(0);
+            recording.Encoder.WaitForAppendsBegun(1);
+
+            // Next ticks at 1,050 and 1,120 fill the bounded queue (2 queued + 1 appending).
+            recording.Step(50);
+            recording.Step(70);
+            // Ticks at 1,190 and 1,260 are skipped while queue is full.
+            recording.Step(70);
+            recording.Step(70);
+            Assert.HasCount(3, recording.Screen.Grabs, "samples at 1,190 and 1,260 skipped while queue full");
+
+            // Drain encoder so 1,330 is grabbed; then cap at 1,400 rejects the 1,400 tick.
+            recording.Encoder.LetAllThrough();
+            recording.Encoder.WaitForAppends(3);
+            recording.Step(70);
+            recording.Encoder.WaitForAppends(4);
+            recording.Step(70);
+
+            var ended = await recording.Ended();
+            Assert.IsTrue(ended.Succeeded, ended.Failure?.Sentence);
+            CollectionAssert.AreEqual(new long[] { 980, 1050, 1120, 1330 }, recording.Encoder.Appends.Select(a => a.AtMs).ToList(),
+                "skipped-sample durations are preserved on the 70 ms timeline anchored to Start");
+            Assert.AreEqual(1_400L, recording.Encoder.StoppedAt);
+            Assert.HasCount(4, recording.Screen.Grabs);
+        }
+        finally
+        {
+            recording.Encoder.LetAllThrough();
+            recording.Recorder.Cancel();
+            await recording.Ended();
+        }
+    }
+
+    [TestMethod]
+    public async Task StartWithTimestampAlreadyPastCapGrabsNothingCreatesNoFileAndCompletesNull()
+    {
+        using var scratch = new ScratchFolder();
+        var path = scratch.File("never-opened.gif");
+        var recording = new SteppedRecorder(GifEncoder.Opener(TestStash.ShortRetry));
+        var acceptedAt = recording.Clock.GetTimestamp();
+        recording.Clock.Pass(TimeSpan.FromSeconds(6));
+
+        var started = recording.Recorder.Start(SteppedRecorder.Display.Bounds, withPointer: true, TimeSpan.FromSeconds(5), path, SteppedRecorder.Clip, acceptedAt);
+        var ended = await recording.Ended();
+
+        Assert.IsTrue(started.Succeeded, started.Failure?.Sentence);
+        Assert.IsTrue(ended.Succeeded, ended.Failure?.Sentence);
+        Assert.IsNull(ended.Value);
+        Assert.IsFalse(recording.Recorder.Sampling);
+        Assert.IsEmpty(recording.Screen.Grabs);
+        Assert.IsFalse(File.Exists(path), "pre-start cap expiry never opens or leaves a clip file");
+    }
+
     private static void AssertClosed(string path)
     {
         Assert.IsTrue(File.Exists(path), "the file left for the caller to discard through Store");

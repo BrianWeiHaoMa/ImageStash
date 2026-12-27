@@ -564,10 +564,10 @@ public sealed class EditorOverlay : Border
         // G24: the size for the live layers; the estimate only once it is known for them, never a stale one as certain.
         var output = shown.OutputSize;
         sizeText.Text = $"{output.Width} × {output.Height}" + (shown.EstimatedBytes is { } bytes ? " · " + FileSize.Words(bytes) : shown.Estimating ? " · …" : "");
-        // G35: the running Save named, and nothing else asked of the session meanwhile.
+        // G35: the running Save named, and nothing else asked of the session meanwhile or once Quit begins.
         busy.IsVisible = shown.Busy is not null;
         busyText.Text = shown.Busy ?? "";
-        save.IsEnabled = cancel.IsEnabled = size.IsEnabled = more.IsEnabled = shown.Busy is null && shown.IsOpen;
+        save.IsEnabled = cancel.IsEnabled = size.IsEnabled = more.IsEnabled = shown.Accepts;
     }
 
     /// <summary>Whether keyboard focus is in the editor, on one of its controls that shows, or in its pane.</summary>

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using ImageStash.Capture;
 using ImageStash.Media;
 using ImageStash.Seams;
@@ -221,5 +222,191 @@ public sealed class QuitGuardRevalidationTests
             releaseCopy.SetResult();
             await recording.WaitAsync(TimeSpan.FromSeconds(10));
         }
+    }
+
+    [TestMethod]
+    public async Task ClickingRecordOnWaitingBarDuringHeldSettingsQuitFlushNeverSilentlyDiscardsAnActiveRecording()
+    {
+        var clock = new SteppedClock { Zone = SetClock.Ahead };
+        using var walked = await StashWithTray.Open([], opener: null, clock);
+        walked.Listed.Selection.Answer = new SelectedRegion(RecordingScreen.Primary, ClipRecording.Region);
+        var recording = walked.Listed.RecordClip.StartOrStop();
+        await walked.Listed.WhileWaiting();
+        // Capture the bar's Record delegate before Quit to mirror a callback already queued on the UI thread.
+        var queuedRecord = walked.Listed.Frame.Shown!.Value.Record;
+
+        var settingsPath = MovingStash.SettingsPath(walked.Listed.Stash);
+        using (new FileStream(settingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            walked.Listed.Settings.Change(s => s with { Theme = Theme.Dark });
+            Assert.IsTrue(walked.Listed.Settings.HasPendingWrite);
+
+            walked.ChooseQuit();
+            Assert.AreEqual(0, walked.Quits, "Quit waits for held settings flush");
+
+            // Simulate both an already-queued bar callback and a direct Record click mid-flush.
+            queuedRecord();
+            walked.Listed.Frame.PressRecord();
+            await recording.WaitAsync(TimeSpan.FromSeconds(10));
+
+            await walked.QuitGuard.Flushing.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.IsFalse(walked.Listed.Capture.RecordingUnfinished, "Quit must never silently exit after accepting a recording started during settings flush (G3, G15)");
+        Assert.IsFalse(walked.Listed.Capture.RecordingSampling, "no active recording may be left running across shutdown");
+        Assert.AreEqual(1, walked.Quits);
+    }
+
+    [TestMethod]
+    public async Task RecordAcceptedJustBeforeQuitStillPromptsQuitAnywayAndIdleQuitFlushesAndExitsOnce()
+    {
+        // 1. Record accepted just before Quit (while RecordLive continuation is still queued on the UI thread) still prompts Quit anyway.
+        var clock = new SteppedClock { Zone = SetClock.Ahead };
+        using (var walked = await StashWithTray.Open([], opener: null, clock))
+        {
+            walked.Listed.Selection.Answer = new SelectedRegion(RecordingScreen.Primary, ClipRecording.Region);
+            var previous = SynchronizationContext.Current;
+            var ui = new QueuedContext();
+            Task? recording = null;
+            SynchronizationContext.SetSynchronizationContext(ui);
+            try
+            {
+                recording = walked.Listed.RecordClip.StartOrStop();
+                var waitDeadline = DateTime.UtcNow.AddSeconds(10);
+                while (!walked.Listed.Capture.RecordingWaiting)
+                {
+                    Assert.IsLessThan(waitDeadline, DateTime.UtcNow, "recording did not enter waiting state");
+                    ui.Drain();
+                    Thread.Sleep(5);
+                }
+
+                // Press Record without draining the UI queue so RecordLive has not resumed yet.
+                walked.Listed.Frame.PressRecord();
+                Assert.IsFalse(walked.Listed.Capture.RecordingSampling, "RecordLive continuation must still be queued");
+                walked.ChooseQuit();
+
+                Assert.AreEqual(0, walked.Quits, "a recording already accepted before Quit must not exit silently (G3, G15)");
+                Assert.AreEqual(1, walked.Summons);
+                var notice = walked.Listed.Notices.Shown.Single();
+                StringAssert.Contains(notice.Text, "recording");
+                Assert.AreEqual(QuitGuard.QuitAnywayLabel, notice.Button?.Label);
+            }
+            finally
+            {
+                walked.Listed.Frame.PressCancel();
+                if (recording is not null)
+                {
+                    var endDeadline = DateTime.UtcNow.AddSeconds(10);
+                    while (!recording.IsCompleted && DateTime.UtcNow < endDeadline)
+                    {
+                        ui.Drain();
+                        Thread.Sleep(5);
+                    }
+                }
+
+                SynchronizationContext.SetSynchronizationContext(previous);
+            }
+
+            Assert.IsTrue(recording!.IsCompleted, "cancelled recording should finish cleanly");
+            await recording;
+        }
+
+        // 2. Idle Quit with pending settings flushes once and exits once without prompting.
+        using (var walked = await StashWithTray.Open())
+        {
+            walked.Listed.Settings.Change(s => s with { Theme = Theme.Dark });
+            Assert.IsTrue(walked.Listed.Settings.HasPendingWrite);
+
+            walked.ChooseQuit();
+            await walked.QuitGuard.Flushing.WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.AreEqual(1, walked.Quits);
+            Assert.AreEqual(0, walked.Summons);
+            Assert.IsEmpty(walked.Listed.Notices.Shown);
+            Assert.AreEqual(Theme.Dark, MovingStash.Saved(walked.Listed.Stash).Theme);
+        }
+    }
+
+    [TestMethod]
+    public async Task EditorSaveAndSaveAsNewItemDuringHeldSettingsQuitFlushAreRefusedWithoutWriting()
+    {
+        using var walked = await StashWithTray.Open();
+        var item = await walked.Listed.Stash.ImportFixture("cat", "still.png");
+        Assert.IsTrue((await walked.Listed.Editing.Open(item, EditOrigin.Grid)).Succeeded);
+        var session = walked.Listed.Editing.Session!;
+        Assert.IsFalse(session.WouldLoseChanges);
+
+        var settingsPath = MovingStash.SettingsPath(walked.Listed.Stash);
+        using (new FileStream(settingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            walked.Listed.Settings.Change(s => s with { Theme = Theme.Dark });
+            Assert.IsTrue(walked.Listed.Settings.HasPendingWrite);
+
+            walked.ChooseQuit();
+            Assert.AreEqual(0, walked.Quits, "Quit waits for held settings flush");
+
+            var savedNew = await walked.Listed.Editing.SaveAsNewItem();
+            var savedOver = await walked.Listed.Editing.Save();
+            var directSave = await session.SaveAsNewItem();
+
+            Assert.IsFalse(savedNew.Succeeded, "Save as new item must be refused once Quit is accepted (G3)");
+            Assert.AreEqual(QuitGuard.QuittingReason, savedNew.Failure!.Reason);
+            Assert.IsFalse(savedOver.Succeeded, "Save must be refused once Quit is accepted (G3)");
+            Assert.AreEqual(QuitGuard.QuittingReason, savedOver.Failure!.Reason);
+            Assert.AreEqual(ImageStash.Editor.EditEnding.Refused, directSave.Ending);
+            Assert.HasCount(1, await walked.Listed.Stash.All(), "no new item may be committed during accepted Quit");
+
+            await walked.QuitGuard.Flushing.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.AreEqual(1, walked.Quits);
+    }
+
+    private sealed class QueuedContext : SynchronizationContext
+    {
+        private readonly ConcurrentQueue<(SendOrPostCallback Callback, object? State)> queue = new();
+
+        public override void Post(SendOrPostCallback d, object? state) => queue.Enqueue((d, state));
+
+        public void Drain()
+        {
+            while (queue.TryDequeue(out var item))
+            {
+                item.Callback(item.State);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task TypingIntoUnchangedTextLayerDuringHeldSettingsQuitFlushNeverSilentlyDiscardsTypedText()
+    {
+        using var walked = await StashWithTray.Open();
+        var item = await walked.Listed.Stash.ImportFixture("cat", "still.png");
+        Assert.IsTrue((await walked.Listed.Editing.Open(item, EditOrigin.Grid)).Succeeded);
+        var session = walked.Listed.Editing.Session!;
+        session.Tool = session.Text();
+        session.Click(4, 4);
+        Assert.IsTrue(session.Typing);
+        Assert.IsFalse(session.WouldLoseChanges);
+
+        var settingsPath = MovingStash.SettingsPath(walked.Listed.Stash);
+        using (new FileStream(settingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            walked.Listed.Settings.Change(s => s with { Theme = Theme.Dark });
+            Assert.IsTrue(walked.Listed.Settings.HasPendingWrite);
+
+            walked.ChooseQuit();
+            Assert.AreEqual(0, walked.Quits, "Quit waits for held settings flush");
+
+            // Simulate queued typing, tool options, and drag gestures arriving during settings flush.
+            session.SetTypedText("unsaved words");
+            session.Shrink = ImageStash.Layers.Shrink.Half;
+            session.DragThrough((1, 1), (5, 5));
+            await walked.QuitGuard.Flushing.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.IsFalse(session.Typing, "open blank text field closes when Quit starts flushing");
+        Assert.IsFalse(session.WouldLoseChanges, "Quit must never silently exit after accepting newly typed editor text during settings flush (G3, G20)");
+        Assert.AreEqual(1, walked.Quits, "when no guarded work was accepted before Quit, shutdown still completes once");
     }
 }

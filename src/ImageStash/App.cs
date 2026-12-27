@@ -29,6 +29,7 @@ public sealed class App : Application
     private readonly ShowRequestGate showRequests = new();
     private StashWindow? window;
     private Listing? listing;
+    private Notices? notifications;
     private StashClipboardImage? stashClipboardImage;
     private Screenshot? screenshot;
     private RecordClip? recordClip;
@@ -77,7 +78,7 @@ public sealed class App : Application
         // Before the shortcuts, which Settings remaps through it.
         var keeper = KeepSettings(desktop, settings, notices);
         // Before the shortcuts too, which tell them a shortcut that became unavailable (G33, G16).
-        var notifications = new Notices(LocalClock.Instance);
+        var notifications = this.notifications = new Notices(LocalClock.Instance);
         var shortcutNotifications = new ShortcutNotifications(notifications, act => OpenSettingsOn(act));
         var shortcuts = this.shortcuts = Shortcuts(keeper, trayMenu, shortcutNotifications);
         trayMenu.Show(shortcuts);
@@ -394,7 +395,7 @@ public sealed class App : Application
 
         var open = settingsWindow;
         settingsWindow = SettingsWindow.Open(open, () => new SettingsPage(settings, load, bound, seams.Locations, seams.StartWithWindows, seams.DialogsAndExplorer,
-            move, transfer, stash.ThumbnailSizing, listed, ApplyTheme, Environment.ProcessPath!),
+            move, transfer, stash.ThumbnailSizing, listed, ApplyTheme, Environment.ProcessPath!, notifications),
             row, asker);
         if (!ReferenceEquals(open, settingsWindow))
         {

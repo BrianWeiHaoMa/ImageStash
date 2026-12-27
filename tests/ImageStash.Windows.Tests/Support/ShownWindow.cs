@@ -84,6 +84,9 @@ public sealed class ShownWindow : IDisposable
     /// <summary>The settings the window reads and remembers its sizes in, as the keeper holds them.</summary>
     public SettingsKeeper Settings { get; }
 
+    /// <summary>Full path of the check's <c>settings.json</c> file.</summary>
+    public string SettingsPath => Path.Combine(settingsFolder, Store.Settings.FileName);
+
     public TextBox Search => Window.GetVisualDescendants().OfType<TextBox>().Single(box => AutomationProperties.GetName(box) == "Search your stash");
 
     /// <summary>The tag field Add tags… and <c>Ctrl+T</c> open over the grid, open or not.</summary>

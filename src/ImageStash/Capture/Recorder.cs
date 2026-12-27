@@ -122,12 +122,16 @@ public sealed class Recorder(IScreen screen, ClipOpener openClip, TimeProvider c
 
     /// <summary>
     /// Opens the clip at <paramref name="workPath"/>, a <c>.work\</c> path Store allocated and the only path the recorder
-    /// writes, with the region's size, then starts the sampler and the encoder threads and returns at once. A refused
-    /// open, or a thread that cannot start, is this action's failure on <paramref name="name"/>, and <see cref="Ended"/>
-    /// completes with it, or with nothing when a Cancel from another thread came first.
+    /// writes, with the region's size, then starts the sampler and the encoder threads and returns at once. The cap
+    /// deadline is anchored to <paramref name="startTimestamp"/> (when Record was accepted) or the clock reading at
+    /// <see cref="Start"/>. A refused open, or a thread that cannot start, is this action's failure on
+    /// <paramref name="name"/>, and <see cref="Ended"/> completes with it, or with nothing when a Cancel from another
+    /// thread came first.
     /// </summary>
-    public Outcome Start(PixelRect region, bool withPointer, TimeSpan cap, string workPath, string name)
+    public Outcome Start(PixelRect region, bool withPointer, TimeSpan cap, string workPath, string name, long? startTimestamp = null)
     {
+        var startedAt = startTimestamp ?? clock.GetTimestamp();
+        var maxMs = (long)cap.TotalMilliseconds;
         lock (gate)
         {
             if (started)
@@ -136,9 +140,27 @@ public sealed class Recorder(IScreen screen, ClipOpener openClip, TimeProvider c
             }
 
             started = true;
+            anchor = startedAt;
         }
 
-        (this.region, this.withPointer, capMs, this.name) = (region, withPointer, (long)cap.TotalMilliseconds, name);
+        (this.region, this.withPointer, capMs, this.name) = (region, withPointer, maxMs, name);
+        if (maxMs <= 0 || (startTimestamp is not null && clock.GetElapsedTime(startedAt).Ticks / TimeSpan.TicksPerMillisecond >= maxMs))
+        {
+            lock (gate)
+            {
+                if (ending == Ending.None)
+                {
+                    EndSampling(Ending.Stop, Math.Max(0, maxMs));
+                }
+
+                samplerDone = true;
+                Monitor.PulseAll(gate);
+            }
+
+            ended.TrySetResult(Outcome<GifClip?>.Of(null));
+            return Outcome.Done;
+        }
+
         Outcome<IClipEncoder> opened;
         try
         {
@@ -288,10 +310,14 @@ public sealed class Recorder(IScreen screen, ClipOpener openClip, TimeProvider c
                 return false;
             }
 
-            // One reading of the clock for the whole tick, so the first sample is exactly the timeline's start.
+            // Anchor was set when Record was accepted (or Start ran), so delayed first wakes never extend the cap (G15, G32).
             var now = clock.GetTimestamp();
-            anchor ??= now;
-            var elapsed = clock.GetElapsedTime(anchor.Value, now);
+            var elapsed = clock.GetElapsedTime(anchor!.Value, now);
+            if (elapsed < TimeSpan.Zero)
+            {
+                elapsed = TimeSpan.Zero;
+            }
+
             atMs = Math.Min(elapsed.Ticks / TimeSpan.TicksPerMillisecond, capMs);
             if (atMs >= capMs)
             {
