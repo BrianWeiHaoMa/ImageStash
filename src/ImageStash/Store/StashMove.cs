@@ -47,6 +47,10 @@ public static class MoveReasons
     public const string InsideTheStash = "it lies inside the stash folder";
 
     public const string InsidePendingMove = "it lies inside a folder a Move is still finishing";
+
+    public const string UnreadableStore = "its store file cannot be read, so its files were left untouched";
+
+    public const string UnownedFileLeft = "it does not belong to the stash copy, so it and its folder were left untouched";
 }
 
 /// <summary>
@@ -88,7 +92,7 @@ public static class StashMove
         var old = Full(store.Folder.Root);
         Outcome Wait(Task<Outcome> written) => WaitAnsweringReads(store, written);
         Outcome Step(string action, string path, Action step) => store.RetryHeldFile(action, path, step, cancel: cancel);
-        if (FinishLeftOver(keeper, old, Step, Wait).FirstOrDefault() is { } leftOver)
+        if (FinishLeftOver(keeper, old, Step, Wait, store.RetryDuration, store.Thread.WaitAnsweringReads, cancel).FirstOrDefault() is { } leftOver)
         {
             return leftOver;
         }
@@ -163,10 +167,15 @@ public static class StashMove
         // From here this store is not the record: nothing it was asked runs, and the store file can go.
         store.MoveStage = MoveStage.Switched;
         store.Connection.Dispose();
-        var removed = Empty(Action, old, chosen, partialCopy: false, Step, progress, cancel: cancel);
-        if (!removed.Succeeded)
+        var removed = EmptyWithStatus(Action, old, chosen, partialCopy: false, Step, progress, store.RetryDuration, store.Thread.WaitAnsweringReads, cancel: cancel);
+        if (!removed.Outcome.Succeeded)
         {
-            return Outcome<string>.FailAfterCommit(removed.Failure, chosen);
+            if (removed.ClearField)
+            {
+                Clear(keeper, s => s with { PreviousStashFolderPendingRemoval = null }, Wait);
+            }
+
+            return Outcome<string>.FailAfterCommit(removed.Outcome.Failure, chosen);
         }
 
         progress?.Report(new MoveProgress(MovePhase.Finishing, 0, 0));
@@ -215,15 +224,19 @@ public static class StashMove
                 keeper,
                 stash,
                 (action, path, step) => HeldFileRetry.Run(action, path, heldFileRetry, step),
-                written => written.GetAwaiter().GetResult());
+                written => written.GetAwaiter().GetResult(),
+                heldFileRetry,
+                waitReads: null,
+                CancellationToken.None);
         });
 
     // What the settings say an earlier Move left, finished against the stash at stash; the failures named, empty when
     // nothing was left or all of it is finished. An import finishes it first too, since the folders it makes beside the
     // stash may lie inside an old folder still to remove.
-    internal static List<Failure> FinishLeftOver(SettingsKeeper keeper, string stash, FileStep step, Func<Task<Outcome>, Outcome> wait)
+    internal static List<Failure> FinishLeftOver(
+        SettingsKeeper keeper, string stash, FileStep step, Func<Task<Outcome>, Outcome> wait, TimeSpan retryDuration, Action<TimeSpan>? waitReads, CancellationToken cancel)
     {
-        var (named, clearCopy, clearRemoval) = CleanLeftOver(keeper, stash, step);
+        var (named, clearCopy, clearRemoval) = CleanLeftOver(keeper, stash, step, retryDuration, waitReads, cancel: cancel);
         if (clearCopy || clearRemoval)
         {
             var cleared = ClearLeftOverFields(keeper, clearCopy, clearRemoval, wait);
@@ -239,12 +252,12 @@ public static class StashMove
     // Runs leftover Move folder cleanup without writing settings.json, protecting both stash and optional extraKeep
     // (such as a staged import candidate beside a nested stash) so the caller can clear completed fields atomically.
     internal static (List<Failure> Failures, bool ClearCopy, bool ClearRemoval) CleanLeftOver(
-        SettingsKeeper keeper, string stash, FileStep step, string? extraKeep = null)
+        SettingsKeeper keeper, string stash, FileStep step, TimeSpan retryDuration, Action<TimeSpan>? waitReads, string? extraKeep = null, CancellationToken cancel = default)
     {
         var settings = keeper.Current;
         var named = new List<Failure>();
-        var clearCopy = settings.MoveCopyInProgress is { } copy && FinishNamed(copy, stash, partialCopy: true, step, named, extraKeep);
-        var clearRemoval = settings.PreviousStashFolderPendingRemoval is { } previous && FinishNamed(previous, stash, partialCopy: false, step, named, extraKeep);
+        var clearCopy = settings.MoveCopyInProgress is { } copy && FinishNamed(copy, stash, partialCopy: true, step, retryDuration, waitReads, named, extraKeep, cancel);
+        var clearRemoval = settings.PreviousStashFolderPendingRemoval is { } previous && FinishNamed(previous, stash, partialCopy: false, step, retryDuration, waitReads, named, extraKeep, cancel);
         return (named, clearCopy, clearRemoval);
     }
 
@@ -260,7 +273,8 @@ public static class StashMove
         Clear(keeper, s => ApplyClearedFields(s, clearCopy, clearRemoval), wait);
 
     // Whether the folder a field names is dealt with, so the field can go; a failure to name is added either way.
-    private static bool FinishNamed(string named, string stash, bool partialCopy, FileStep step, List<Failure> failures, string? extraKeep)
+    private static bool FinishNamed(
+        string named, string stash, bool partialCopy, FileStep step, TimeSpan retryDuration, Action<TimeSpan>? waitReads, List<Failure> failures, string? extraKeep, CancellationToken cancel)
     {
         string folder;
         try
@@ -273,15 +287,13 @@ public static class StashMove
             return true;
         }
 
-        var finished = Empty(FinishAction, folder, stash, partialCopy, step, progress: null, extraKeep: extraKeep);
-        if (finished.Succeeded)
+        var finished = EmptyWithStatus(FinishAction, folder, stash, partialCopy, step, progress: null, retryDuration, waitReads, extraKeep: extraKeep, cancel: cancel);
+        if (!finished.Outcome.Succeeded)
         {
-            return true;
+            failures.Add(finished.Outcome.Failure);
         }
 
-        failures.Add(finished.Failure);
-        // A folder that is not a stash is left as it is and forgotten; one still held is tried again at the next start.
-        return finished.Failure.Reason is MoveReasons.NotAStash or MoveReasons.TheStashItself or MoveReasons.HoldsTheStash or MoveReasons.InsideTheStash;
+        return finished.ClearField;
     }
 
     // The chosen folder as its full path, or why a Move cannot keep a stash whole there, judged by its path alone:
@@ -384,7 +396,16 @@ public static class StashMove
         try
         {
             files = [.. FilesIn(old, skip).OrderBy(file => IsStoreFile(old, file) ? 0 : 1)];
-            folders = [.. FoldersIn(old, skip)];
+            // Exclude empty ancestor folders of a nested destination inside old (such as holding\ for old\holding\dest)
+            // while keeping stash folders (originals\, .work\) and any ancestor that holds copied files (G30, State: Move).
+            folders =
+            [
+                .. FoldersIn(old, skip).Where(folder =>
+                    !Inside(skip, folder)
+                    || Same(folder, store.Folder.Originals)
+                    || Same(folder, store.Folder.Work)
+                    || files.Any(file => Inside(file, folder))),
+            ];
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -392,6 +413,22 @@ public static class StashMove
         }
 
         progress?.Report(new MoveProgress(MovePhase.Copying, 0, files.Count));
+        // Copy stash.db first before creating subdirectories so a kill before stash.db lands never leaves stray empty
+        // directories without a store file in the chosen folder (State: Move, G28).
+        var startIndex = 0;
+        if (files.Count > 0 && IsStoreFile(old, files[0]))
+        {
+            var storeTarget = Path.Combine(chosen, Path.GetRelativePath(old, files[0]));
+            var copiedStore = store.RetryHeldFile(Action, files[0], () => CopyFile(store, files[0], storeTarget, cancel), cancel: cancel);
+            if (!copiedStore.Succeeded)
+            {
+                return copiedStore;
+            }
+
+            startIndex = 1;
+            progress?.Report(new MoveProgress(MovePhase.Copying, 1, files.Count));
+        }
+
         try
         {
             foreach (var folder in folders)
@@ -409,7 +446,7 @@ public static class StashMove
             return new Failure(Action, Subject(chosen), HeldFileRetry.ReasonFor(e));
         }
 
-        for (var i = 0; i < files.Count; i++)
+        for (var i = startIndex; i < files.Count; i++)
         {
             if (cancel.IsCancellationRequested)
             {
@@ -462,8 +499,10 @@ public static class StashMove
         FileStep cleanupStep = quitting
             ? (action, path, step) => store.TryHeldFileOnce(action, path, step)
             : (action, path, step) => store.RetryHeldFile(action, path, step);
-        var deleted = Empty(Action, chosen, old, partialCopy: true, cleanupStep, progress: null);
-        if (deleted.Succeeded)
+        var deleted = EmptyWithStatus(
+            Action, chosen, old, partialCopy: true, cleanupStep, progress: null,
+            quitting ? TimeSpan.Zero : store.RetryDuration, store.Thread.WaitAnsweringReads);
+        if (deleted.ClearField)
         {
             Clear(keeper, s => s with { MoveCopyInProgress = null }, written => WaitAnsweringReads(store, written));
         }

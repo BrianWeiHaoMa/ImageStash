@@ -480,9 +480,9 @@ public sealed class StashStore : IDisposable
     /// <summary>The folder keeping Open with… copies outside the stash folder, or null when this store keeps none.</summary>
     internal string? OpenWithRoot => store.OpenWithRoot;
 
-    /// <summary>Copies <paramref name="current"/>'s finished picture to <paramref name="chosen"/>, coordinating if <paramref name="chosen"/> targets a watched Open with… copy.</summary>
-    internal Task<Outcome> SaveACopyCoordinatingOpenWith(StashItem current, string chosen, bool confirmed, TimeSpan heldFileRetry) =>
-        OpenWithSelfWrite.Copy(thread, store, current, chosen, confirmed, heldFileRetry);
+    /// <summary>Copies <paramref name="current"/>'s finished picture to <paramref name="chosen"/>, refusing live-stash and pending-Move paths and coordinating if <paramref name="chosen"/> targets a watched Open with… copy.</summary>
+    internal Task<Outcome> SaveACopyCoordinatingOpenWith(SettingsKeeper? settings, StashItem current, string chosen, bool confirmed, TimeSpan heldFileRetry) =>
+        OpenWithSelfWrite.Copy(thread, store, settings, current, chosen, confirmed, heldFileRetry);
 
     /// <summary>
     /// Adopts the rewrite of the item's Open with… copy that awaits adoption (G27): the bytes taken from the copy now

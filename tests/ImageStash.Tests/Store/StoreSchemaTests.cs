@@ -69,8 +69,10 @@ public sealed class StoreSchemaTests
         stash.Close();
 
         var columns = Columns(stash);
-        // Version 4's column follows them (F11: a later step appends and never edits one).
-        CollectionAssert.AreEqual(FinishedFacts.Concat(VersionThreeStore.FourthStepColumns).ToList(), columns.Select(c => c.Name).SkipWhile(name => name != "adoption_undo").Skip(1).ToList());
+        // Version 4's and version 7's columns follow them (F11: a later step appends and never edits one).
+        CollectionAssert.AreEqual(
+            FinishedFacts.Concat(VersionThreeStore.FourthStepColumns).Concat(VersionSixStore.SeventhStepColumns).ToList(),
+            columns.Select(c => c.Name).SkipWhile(name => name != "adoption_undo").Skip(1).ToList());
         Assert.IsTrue(columns.Where(c => FinishedFacts.Contains(c.Name)).All(c => !c.NotNull && c.Default is null));
         CollectionAssert.IsSubsetOf(new[] { "format", "width", "height", "animated", "frame_count", "duration_ms" }, columns.Select(c => c.Name).ToList());
     }
@@ -228,7 +230,7 @@ public sealed class StoreSchemaTests
     /// </summary>
     private static List<string> Rows(TestStash stash, string[]? keeping = null)
     {
-        string[] later = [.. FinishedFacts, .. VersionThreeStore.FourthStepColumns];
+        string[] later = [.. FinishedFacts, .. VersionThreeStore.FourthStepColumns, .. VersionSixStore.SeventhStepColumns];
         var itemColumns = string.Join(", ", Columns(stash).Select(c => c.Name).Where(name => !later.Contains(name) || (keeping ?? []).Contains(name)));
         return
         [

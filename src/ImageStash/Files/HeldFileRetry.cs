@@ -158,17 +158,26 @@ public static class HeldFileRetry
         RunOnStore(action, storePath, duration, transaction, opening: false);
 
     /// <summary>Opens the store's connection, again while another program holds the store file or its journal.</summary>
-    public static Outcome<T> OpenStore<T>(string action, string storePath, TimeSpan duration, Func<T> open) =>
-        RunOnStore(action, storePath, duration, open, opening: true);
+    public static Outcome<T> OpenStore<T>(string action, string storePath, TimeSpan duration, Func<T> open, Action<TimeSpan>? wait = null, CancellationToken cancel = default) =>
+        RunOnStore(action, storePath, duration, open, opening: true, wait, cancel);
 
-    private static Outcome<T> RunOnStore<T>(string action, string storePath, TimeSpan duration, Func<T> work, bool opening)
+    private static Outcome<T> RunOnStore<T>(string action, string storePath, TimeSpan duration, Func<T> work, bool opening, Action<TimeSpan>? wait = null, CancellationToken cancel = default)
     {
         var clock = Stopwatch.StartNew();
         while (true)
         {
+            if (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(action, Path.GetFileName(storePath), CancelledReason);
+            }
+
             try
             {
                 return Outcome<T>.Of(work());
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(action, Path.GetFileName(storePath), CancelledReason);
             }
             catch (SqliteException e)
             {
@@ -196,7 +205,12 @@ public static class HeldFileRetry
                 }
             }
 
-            Thread.Sleep(Spacing);
+            if (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(action, Path.GetFileName(storePath), CancelledReason);
+            }
+
+            WaitSpacing(wait, cancel);
         }
     }
 

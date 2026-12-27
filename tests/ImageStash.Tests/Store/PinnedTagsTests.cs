@@ -25,7 +25,7 @@ public sealed class PinnedTagsTests
         var reopened = await stash.OpenCleanly();
 
         Assert.AreEqual((long)StoreSchema.CurrentVersion, StoreVersion(stash.Folder.StoreFile));
-        Assert.AreEqual(6, StoreSchema.CurrentVersion);
+        Assert.AreEqual(7, StoreSchema.CurrentVersion);
         CollectionAssert.AreEqual(tagsBefore, stash.TagRows());
         Assert.IsEmpty(await Pinned(reopened));
 

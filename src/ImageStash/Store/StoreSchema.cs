@@ -84,6 +84,12 @@ internal static class StoreSchema
 
         // Version 6 keeps pinned tags in pin order.
         PinnedTags.Migration,
+
+        // Version 7 records per item whether an earlier store's upright header or render-facts check is still owed
+        // after a held read (F11, G31, G35, State: The store). New items default to 0 so settled opens scan zero files.
+        """
+        ALTER TABLE items ADD COLUMN size_check_owed INTEGER NOT NULL DEFAULT 0;
+        """,
     ];
 
     public static int CurrentVersion => Steps.Length;
@@ -99,6 +105,13 @@ internal static class StoreSchema
             for (var step = (int)version; step < Steps.Length; step++)
             {
                 store.Execute(Steps[step]);
+            }
+
+            if (version >= 1 && version < RecordedSizePass.RetryTrackingFrom)
+            {
+                // A deleted-marked row whose files are still in place may be rolled back to deleted = 0 by Resolve
+                // at this open; marking it owed costs zero header reads now and lets post-Resolve settle it if restored.
+                store.Execute("UPDATE items SET size_check_owed = 1 WHERE deleted = 1 AND (format IN ('Jpeg', 'WebP') OR finished_format IS NULL)");
             }
 
             RecordedSizePass.Write(store, sizes);

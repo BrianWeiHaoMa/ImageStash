@@ -216,19 +216,25 @@ public sealed class SavedLayerTextMigrationTests
     [TestMethod]
     [DataRow(5)]
     [DataRow(6)]
+    [DataRow(7)]
     public async Task ImportDerivesTextFromTheSourceListsEvenIfTheArchiveHasStaleText(int archiveVersion)
     {
         using var source = new TestStash();
         await source.OpenCleanly();
         var edited = await Save(source, await source.ImportFixture("edited", "still.png"), Caption("source text"));
-        var rewind = archiveVersion == 5 ? $"{VersionFiveStore.WithoutSixthStep}\nPRAGMA user_version = 5;\n" : "";
+        var rewind = archiveVersion switch
+        {
+            5 => $"{VersionFiveStore.WithoutSixthStep}\nPRAGMA user_version = 5;\n",
+            6 => $"{VersionSixStore.WithoutSeventhStep}\nPRAGMA user_version = 6;\n",
+            _ => "",
+        };
         var exported = await Export(source, MovingStash.Keeper(source, []));
         var archive = WithStore(exported, source.Outside($"stale-v{archiveVersion}.zip"), $$"""
             {{rewind}}UPDATE saved_layer_text SET strings = '["stale text"]';
             """);
-        if (archiveVersion == 5)
+        if (archiveVersion < StoreSchema.CurrentVersion)
         {
-            archive = Rewritten(archive, source.Outside("stale-v5-manifest.zip"), ("manifest.json", Manifest(storeVersion: 5, items: 1)));
+            archive = Rewritten(archive, source.Outside($"stale-v{archiveVersion}-manifest.zip"), ("manifest.json", Manifest(storeVersion: archiveVersion, items: 1)));
         }
 
         using var target = new TestStash();

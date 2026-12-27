@@ -241,7 +241,7 @@ public static class StashExport
     private static List<(string Source, string Entry)> Files(StashFolder folder)
     {
         bool Carried(string file) =>
-            !StashArchive.IsStoreFileName(Path.GetFileName(file)) && !(IsMarker(file) && new FileInfo(file).Length == 0) && !StashImportFolders.IsMarker(file);
+            !StashArchive.IsStoreFileName(Path.GetFileName(file)) && !IsZeroByteMarker(new FileInfo(file)) && !StashImportFolders.IsMarker(file);
         return
         [
             (folder.StoreFile, StashArchive.StoreEntry),

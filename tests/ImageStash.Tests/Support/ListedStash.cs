@@ -40,8 +40,9 @@ public sealed class ListedStash : IDisposable
         // The window's rule telling its notices whether it shows; these checks stand for a window that shows, until told otherwise.
         WindowShowing = new WindowShowing(Notices);
         WindowShowing.Seen(visible: true, minimised: false);
-        // Where a search looks is read from the settings the checks keep, as the app reads it (G32); they are made below, before any load.
-        Listing = new Listing(Failures.Add, () => Settings!.Current.SearchLooksIn);
+        Settings = MovingStash.Keeper(stash, Failures);
+        // Where a search looks is read from the settings the checks keep, as the app reads it (G32).
+        Listing = new Listing(Failures.Add, () => Settings.Current.SearchLooksIn);
         Import = new Import(Listing, Notices, TestStash.ShortRetry);
         Clipboard = new RecordingClipboard(stash.Clock);
         Paste = new ClipboardPaste(Listing, Notices, Import, Clipboard, stash.Clock, TestStash.ShortRetry);
@@ -84,7 +85,7 @@ public sealed class ListedStash : IDisposable
                 });
         };
         OpenWith = new OpenWith(Listing, Notifications, Editing, Dialogs, OpenWithClock, action => action());
-        ItemMenu = new ItemMenu(Listing, Notices, Handoff, Organising, Deletion, Editing, OpenWith, Dialogs, saveACopyRetry ?? TestStash.ShortRetry);
+        ItemMenu = new ItemMenu(Listing, Notices, Handoff, Organising, Deletion, Editing, OpenWith, Dialogs, saveACopyRetry ?? TestStash.ShortRetry, Settings);
         PasteKey = new PasteKey(Paste, Editing);
         // The window's controls are not here: the preview and the "Tags of …" field are what a check says they are.
         TagKey = new TagKey(Listing, () => PreviewOpen, () => PreviewTagsFocused++, () => TagFieldItems.Count > 0, items => TagFieldItems = items);
@@ -126,7 +127,6 @@ public sealed class ListedStash : IDisposable
         }, Editing, () => PreviewOpen = false);
         StashClipboardImage = new StashClipboardImage(Listing, Notifications, CaptureNotification, Clipboard, stash.Clock, TestStash.ShortRetry, TestStash.ShortRetry);
         Capture = new CaptureSession(Screen, Selection, Frame, opener ?? GifEncoder.Opener(TestStash.ShortRetry), captureClock, failure => Notifications.Raise(failure));
-        Settings = MovingStash.Keeper(stash, Failures);
         ThumbnailSizing = new ThumbnailSizing(Settings);
         Hiding = new CaptureHiding(
             () =>

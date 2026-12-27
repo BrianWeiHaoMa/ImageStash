@@ -204,6 +204,14 @@ internal static class StoreOpen
             return named.Failure;
         }
 
+        // Any row that owed a check while pending steps or deletion marks were in flight (such as a rolled-back
+        // Revert or adoption) is now settled on disk: check and clear size_check_owed before anything reads the stash.
+        var postResolve = RetrySettledAfterResolve(store, migrated.Value.FailedPaths);
+        if (!postResolve.Succeeded)
+        {
+            return postResolve.Failure;
+        }
+
         // After Resolve, which finishes or undoes an adoption, and before the sessions are classified, so a record
         // expires at the next start whatever adoption made it (State: Open with…).
         var expired = AdoptionUndo.ExpireAtStart(store);
@@ -215,14 +223,35 @@ internal static class StoreOpen
             return cleaned.Failure;
         }
 
-        IReadOnlyList<Failure> failures = [.. migrated.Value.Named, .. named.Value!, .. expired, .. classified, .. cleaned.Value!];
+        IReadOnlyList<Failure> failures = [.. migrated.Value.Named, .. named.Value!, .. postResolve.Value!, .. expired, .. classified, .. cleaned.Value!];
         return Outcome<(StoreContext, IReadOnlyList<Failure>)>.Of((store, failures));
     }
 
+    private static Outcome<IReadOnlyList<Failure>> RetrySettledAfterResolve(StoreContext store, IReadOnlySet<string> failedInMigration)
+    {
+        var retry = RecordedSizePass.Read(store, StoreSchema.CurrentVersion, skipPaths: failedInMigration, settledOnly: true);
+        if (!retry.Succeeded)
+        {
+            return retry.Failure;
+        }
+
+        if (retry.Value!.Corrections.Count > 0)
+        {
+            var written = store.Change(Action, () => RecordedSizePass.Write(store, retry.Value.Corrections));
+            if (!written.Succeeded)
+            {
+                return written.Failure;
+            }
+        }
+
+        return Outcome<IReadOnlyList<Failure>>.Of(retry.Value.Named);
+    }
+
     // The store's connection opened, its version read again, its journal set and verified, an older store's recorded sizes
-    // read again and the store brought up: everything an open does before the pending steps are resolved. Answers the
-    // failures of the files whose sizes could not be read again and the store's post-rollback version before migration.
-    private static Outcome<(IReadOnlyList<Failure> Named, long OriginalVersion)> ConnectAndMigrate(StoreContext store, bool staged = false, string? notAStore = null)
+    // read again and the store brought up (or owed rows retried at the current version): everything an open does before
+    // the pending steps are resolved.
+    private static Outcome<(IReadOnlyList<Failure> Named, long OriginalVersion, IReadOnlySet<string> FailedPaths)> ConnectAndMigrate(
+        StoreContext store, bool staged = false, string? notAStore = null)
     {
         var connected = HeldFileRetry.OpenStore(Action, store.Folder.StoreFile, store.RetryDuration, () =>
         {
@@ -284,7 +313,45 @@ internal static class StoreOpen
 
         if (version.Value >= StoreSchema.CurrentVersion)
         {
-            return Outcome<(IReadOnlyList<Failure>, long)>.Of(([], version.Value));
+            if (staged)
+            {
+                // Validate column existence and integer 0/1 domain BEFORE RecordedSizePass can rewrite any row.
+                var validOwed = HeldFileRetry.RunTransaction(Action, store.Folder.StoreFile, store.RetryDuration, () =>
+                {
+                    if (!store.Query("PRAGMA table_info('items')", r => r.GetString(1)).Contains("size_check_owed", StringComparer.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+
+                    return (long)store.Scalar("SELECT COUNT(*) FROM items WHERE typeof(size_check_owed) <> 'integer' OR size_check_owed NOT IN (0, 1)")! == 0;
+                });
+                if (!validOwed.Succeeded)
+                {
+                    return validOwed.Failure;
+                }
+
+                if (!validOwed.Value)
+                {
+                    return Failure.Refusal(Action, StashFolder.StoreFileName, notAStore!);
+                }
+            }
+
+            var retried = RecordedSizePass.Read(store, version.Value);
+            if (!retried.Succeeded)
+            {
+                return retried.Failure;
+            }
+
+            if (retried.Value!.Corrections.Count > 0)
+            {
+                var written = store.Change(Action, () => RecordedSizePass.Write(store, retried.Value.Corrections));
+                if (!written.Succeeded)
+                {
+                    return written.Failure;
+                }
+            }
+
+            return Outcome<(IReadOnlyList<Failure>, long, IReadOnlySet<string>)>.Of((retried.Value.Named, version.Value, retried.Value.FailedPaths));
         }
 
         // Read between the version read and the migration, so no file is read inside its transaction (RecordedSizePass).
@@ -294,7 +361,9 @@ internal static class StoreOpen
             return sizes.Failure;
         }
 
-        var migrated = StoreSchema.Migrate(store, version.Value, sizes.Value.Corrections);
-        return migrated.Succeeded ? Outcome<(IReadOnlyList<Failure>, long)>.Of((sizes.Value.Named, version.Value)) : migrated.Failure;
+        var migrated = StoreSchema.Migrate(store, version.Value, sizes.Value!.Corrections);
+        return migrated.Succeeded
+            ? Outcome<(IReadOnlyList<Failure>, long, IReadOnlySet<string>)>.Of((sizes.Value.Named, version.Value, sizes.Value.FailedPaths))
+            : migrated.Failure;
     }
 }

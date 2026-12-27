@@ -5,7 +5,7 @@ namespace ImageStash.Tests.Support;
 /// <summary>A closed store taken back to the version before pinned tags, keeping every earlier table and trigger.</summary>
 public static class VersionFiveStore
 {
-    public const string WithoutSixthStep = "DROP TABLE IF EXISTS pinned_tags;";
+    public const string WithoutSixthStep = VersionSixStore.WithoutSeventhStep + "\nDROP TABLE IF EXISTS pinned_tags;";
 
     public static void Make(string storeFile)
     {

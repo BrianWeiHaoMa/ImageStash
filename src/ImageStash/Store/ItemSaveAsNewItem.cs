@@ -197,11 +197,11 @@ internal static class ItemSaveAsNewItem
             INSERT INTO items (name, added_at, format, width, height, animated, frame_count, duration_ms,
                                original_file, original_in_originals, finished_file, original_sha256, layers,
                                finished_format, finished_width, finished_height, finished_animated, finished_frame_count, finished_duration_ms,
-                               pending_steps)
+                               pending_steps, size_check_owed)
             SELECT $name, $added_at, format, width, height, animated, frame_count, duration_ms,
                    $original, $in_originals, $finished, original_sha256, $layers,
                    $finished_format, $finished_width, $finished_height, $finished_animated, $finished_frame_count, $finished_duration_ms,
-                   $steps
+                   $steps, size_check_owed
             FROM items WHERE id = $source
             RETURNING id
             """,

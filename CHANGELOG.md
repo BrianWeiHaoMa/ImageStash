@@ -6,6 +6,8 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 
 ### Fixed
 
+- `Save a copy…` now refuses destinations inside a folder a Move… is still copying to or finishing removing (directly or through folder links), and Move… and startup cleanups verify ownership from `stash.db` before removing files so unexpected files and linked folders survive intact while keeping cleanup retryable.
+- Legacy portrait JPEG and WebP photos (and unrecorded edited renders) whose headers were held open during an upgrade—including stores already brought up to version 6—now retry and recover upright dimensions on the next clean open or `Import stash…`, without rescanning settled photos on later opens.
 - `Open with…` session cleanups on repeat opens, deletion, restart, and `Import stash…` now remove only ImageStash's own temporary copy and empty folders, keeping sibling project files or backup archives saved beside a copy intact.
 - `Save a copy…` overwriting another item's watched `Open with…` copy no longer adopts that copy into the other item, live or across a restart, while still adopting later edits from outside programs.
 - When `Revert to original` from a menu fails after restoring the original picture, the failure notice now also offers Undo so your layers can still be restored once the problem clears.

@@ -98,7 +98,7 @@ public sealed partial class StashWindow : Avalonia.Controls.Window
         organising = new Organising(listing, notices);
         paste = new ClipboardPaste(listing, notices, import, drops, notices.Clock, HeldClipboard.Retry);
         pasteKey = new PasteKey(paste, editing);
-        itemMenu = new ItemMenu(listing, notices, handoff, organising, deletion, editing, openWith, dialogs, HeldFileRetry.Duration);
+        itemMenu = new ItemMenu(listing, notices, handoff, organising, deletion, editing, openWith, dialogs, HeldFileRetry.Duration, settings);
         busy = new WindowBusy(paste, import, handoff, deletion, renaming, editing, moving, transferring);
         // What a Move waits for in this window (State: Move); the wait itself is Moving's.
         moving.WaitForWindow(paste, import, handoff, deletion, renaming, organising, editing, itemMenu, notices);

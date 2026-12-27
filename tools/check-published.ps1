@@ -27,7 +27,7 @@ Runs against the signed-in user's real %LOCALAPPDATA%\ImageStash, Run key, clipb
 start while ImageStash runs or while %LOCALAPPDATA%\ImageStash exists, so a person's stash and settings are never
 opened or modified, and removes everything it created when it finishes, restoring the Run value it found (except the
 clipboard, which keeps the copy). Without -EarlierCommit, a commit this repository holds whose store is at a lower
-version than this build's (any from before store version 6), the earlier-build phase is skipped. Pass -EarlierCaption
+version than this build's (any from before store version 7), the earlier-build phase is skipped. Pass -EarlierCaption
 with an editor-capable commit to save a caption there and find and paste it after the upgrade.
 
 .EXAMPLE
@@ -192,7 +192,7 @@ function StoreHeader {
 }
 
 # The version a store this build creates carries: StoreSchema.CurrentVersion.
-$storeVersion = 6
+$storeVersion = 7
 
 # A rollback-journal commit is complete only once its journal is deleted, after the header already reads the new version.
 function StoreAtCurrentVersion {

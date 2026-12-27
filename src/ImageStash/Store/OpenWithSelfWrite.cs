@@ -1,3 +1,5 @@
+using ImageStash.Files;
+
 namespace ImageStash.Store;
 
 /// <summary>
@@ -13,20 +15,31 @@ namespace ImageStash.Store;
 internal static class OpenWithSelfWrite
 {
     private const string Action = SaveACopyFile.Action;
+    private const string InsideStashReason = "it would be inside the stash folder, which holds only ImageStash's own files";
 
     /// <summary>
-    /// Copies <paramref name="current"/>'s finished picture to <paramref name="chosen"/> (overwriting only when
+    /// Checks <paramref name="chosen"/> against the live stash and any pending Move folder (<see cref="TransferArchiveGuard"/>),
+    /// then copies <paramref name="current"/>'s finished picture to <paramref name="chosen"/> (overwriting only when
     /// <paramref name="confirmed"/>). If <paramref name="chosen"/> matches a watched <c>Open with…</c> session copy,
     /// runs the crash-safe two-phase coordinated replacement; otherwise stages beside <paramref name="chosen"/> and
     /// atomically replaces it via <see cref="SaveACopyFile.CopyAtomically"/>.
     /// </summary>
     public static Task<Outcome> Copy(
-        StoreThread thread, StoreContext store, StashItem current, string chosen, bool confirmed, TimeSpan heldFileRetry) =>
-        CopyAttempt(thread, store, current, chosen, confirmed, heldFileRetry, attempt: 0);
+        StoreThread thread, StoreContext store, SettingsKeeper? settings, StashItem current, string chosen, bool confirmed, TimeSpan heldFileRetry) =>
+        CopyAttempt(thread, store, settings, current, chosen, confirmed, heldFileRetry, attempt: 0);
 
     private static async Task<Outcome> CopyAttempt(
-        StoreThread thread, StoreContext store, StashItem current, string chosen, bool confirmed, TimeSpan heldFileRetry, int attempt)
+        StoreThread thread, StoreContext store, SettingsKeeper? settings, StashItem current, string chosen, bool confirmed, TimeSpan heldFileRetry, int attempt)
     {
+        if (attempt == 0)
+        {
+            var contained = await CheckDestination(thread, store, settings, chosen);
+            if (!contained.Succeeded)
+            {
+                return contained;
+            }
+        }
+
         if (!confirmed && File.Exists(chosen))
         {
             return Failure.Refusal(Action, SaveACopyFile.SubjectOf(chosen), SaveACopyFile.ExistsReason);
@@ -40,6 +53,12 @@ internal static class OpenWithSelfWrite
 
         if (matched.Value is not { } target)
         {
+            var recheck = await CheckDestination(thread, store, settings, chosen);
+            if (!recheck.Succeeded)
+            {
+                return recheck;
+            }
+
             return await Task.Run(() => SaveACopyFile.CopyAtomically(current.FilePath, chosen, confirmed, heldFileRetry));
         }
 
@@ -57,6 +76,12 @@ internal static class OpenWithSelfWrite
 
         if (rechecked.Value is not { } active)
         {
+            var recheck = await CheckDestination(thread, store, settings, chosen);
+            if (!recheck.Succeeded)
+            {
+                return recheck;
+            }
+
             return await Task.Run(() => SaveACopyFile.CopyAtomically(current.FilePath, chosen, confirmed, heldFileRetry));
         }
 
@@ -64,7 +89,7 @@ internal static class OpenWithSelfWrite
         if (active.ItemId != target.ItemId && attempt < 3)
         {
             gate.Dispose();
-            return await CopyAttempt(thread, store, current, chosen, confirmed, heldFileRetry, attempt + 1);
+            return await CopyAttempt(thread, store, settings, current, chosen, confirmed, heldFileRetry, attempt + 1);
         }
 
         if (!confirmed && File.Exists(chosen))
@@ -104,16 +129,26 @@ internal static class OpenWithSelfWrite
             {
                 // Session folder/file changed before Phase 1 committed: re-evaluate coordination.
                 gate.Dispose();
-                return await CopyAttempt(thread, store, current, chosen, confirmed, heldFileRetry, attempt + 1);
+                return await CopyAttempt(thread, store, settings, current, chosen, confirmed, heldFileRetry, attempt + 1);
+            }
+
+            var recheck = await CheckDestination(thread, store, settings, chosen);
+            if (!recheck.Succeeded)
+            {
+                return recheck;
             }
 
             return await Task.Run(() => SaveACopyFile.CopyAtomically(current.FilePath, chosen, confirmed, heldFileRetry));
         }
 
         // Atomic rename of the fully staged file onto the resolved watched copy target (following a file symlink
-        // whether at chosen or at the watched copy so both spellings reflect the new bytes, G9, G27).
-        var targetPath = ResolvePath(active.Session.CopyPath(root));
-        var moved = await Task.Run(() => SaveACopyFile.MoveFile(tempPath, targetPath, chosen, confirmed, heldFileRetry));
+        // whether at chosen or at the watched copy so both spellings reflect the new bytes, G9, G27), rechecking
+        // containment after resolving so a link replaced during staging never redirects into the stash or a Move folder.
+        var targetPath = TransferArchiveGuard.ResolvePath(active.Session.CopyPath(root));
+        var targetClear = await CheckDestination(thread, store, settings, targetPath);
+        var moved = targetClear.Succeeded
+            ? await Task.Run(() => SaveACopyFile.MoveFile(tempPath, targetPath, chosen, confirmed, heldFileRetry))
+            : targetClear;
 
         if (!moved.Succeeded)
         {
@@ -147,32 +182,32 @@ internal static class OpenWithSelfWrite
         return Outcome.Done;
     }
 
-    /// <summary>
-    /// Resolves <paramref name="path"/> to its canonical full path with any directory or file symlinks/junctions
-    /// followed; an unreadable link stays as spelled. Shared with <c>ItemMenu</c> so path containment and watched-copy
-    /// matching follow one rule.
-    /// </summary>
-    public static string ResolvePath(string path)
+    private static Task<Outcome> CheckDestination(StoreThread thread, StoreContext store, SettingsKeeper? settings, string chosen)
     {
-        var full = Path.GetFullPath(path);
-        var resolved = Path.GetPathRoot(full)!;
-        foreach (var part in full[resolved.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
-        {
-            resolved = Path.Combine(resolved, part);
-            try
+        var subject = SaveACopyFile.SubjectOf(chosen);
+        return thread.RunOrClosed<Outcome>(
+            () =>
             {
-                FileSystemInfo entry = Directory.Exists(resolved) ? new DirectoryInfo(resolved) : new FileInfo(resolved);
-                if (entry.LinkTarget is not null && entry.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+                if (store.MoveRefusal(Action, subject) is { } moving)
                 {
-                    resolved = target.FullName;
+                    return moving;
                 }
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-            }
-        }
 
-        return resolved;
+                string normalized;
+                try
+                {
+                    normalized = MoveFolders.Full(chosen);
+                }
+                catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    return new Failure(Action, subject, HeldFileRetry.ReasonFor(e));
+                }
+
+                var refused = TransferArchiveGuard.CheckContainment(
+                    store, settings, Action, normalized, subject, requireWritableParent: true, insideStashReason: InsideStashReason);
+                return refused is null ? Outcome.Done : refused;
+            },
+            () => Failure.Refusal(Action, subject, StoreThread.ClosedReason));
     }
 
     private static Task<Outcome<MatchedSession?>> FindMatchingSession(StoreThread thread, StoreContext store, string chosen)
@@ -182,7 +217,7 @@ internal static class OpenWithSelfWrite
             return Task.FromResult(Outcome<MatchedSession?>.Of(null));
         }
 
-        var resolvedChosen = ResolvePath(chosen);
+        var resolvedChosen = TransferArchiveGuard.ResolvePath(chosen);
         return thread.ReadOrClosed(
             () => FindMatchingSessionOnStoreThread(store, root, resolvedChosen),
             () => Failure.Refusal(Action, Path.GetFileName(chosen), StoreThread.ClosedReason));
@@ -201,7 +236,7 @@ internal static class OpenWithSelfWrite
 
         foreach (var (id, session) in read.Value!)
         {
-            var resolvedCopy = ResolvePath(session.CopyPath(root));
+            var resolvedCopy = TransferArchiveGuard.ResolvePath(session.CopyPath(root));
             if (MoveFolders.Same(resolvedChosen, resolvedCopy))
             {
                 return Outcome<MatchedSession?>.Of(new MatchedSession(id, session));

@@ -194,27 +194,19 @@ public static class StashImport
 
         // Clean leftover Move folders only after the archive is fully validated and staged, protecting both the live
         // stash and the candidate sibling, and clear completed Move fields atomically in the ImportPending write (G36).
+        // On failure or cancellation before ImportPending, leave settings.json untouched (G36).
         var (leftOverFailures, clearCopy, clearRemoval) = StashMove.CleanLeftOver(
-            keeper, stash, (action, path, step) => store.RetryHeldFile(action, path, step, cancel: cancel), extraKeep: record.ExtractedFolder);
+            keeper, stash, (action, path, step) => store.RetryHeldFile(action, path, step, cancel: cancel),
+            store.RetryDuration, store.Thread.WaitAnsweringReads, extraKeep: record.ExtractedFolder, cancel: cancel);
         if (leftOverFailures.FirstOrDefault() is { } unfinished)
         {
             Discard(store, record.ExtractedFolder, quitting: cancel.IsCancellationRequested);
-            if (clearCopy || clearRemoval)
-            {
-                StashMove.ClearLeftOverFields(keeper, clearCopy, clearRemoval, written => StashMove.WaitAnsweringReads(store, written));
-            }
-
             return unfinished;
         }
 
         if (cancel.IsCancellationRequested)
         {
             Discard(store, record.ExtractedFolder, quitting: true);
-            if (clearCopy || clearRemoval)
-            {
-                StashMove.ClearLeftOverFields(keeper, clearCopy, clearRemoval, written => StashMove.WaitAnsweringReads(store, written));
-            }
-
             return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
         }
 
@@ -428,6 +420,12 @@ public static class StashImport
         public static StagedStore Read(StoreContext staged, long? originalVersion)
         {
             if (!SavedLayerText.HasSchema(staged) || !PinnedTags.HasSchema(staged) || !PinnedTags.HasValidRows(staged))
+            {
+                return Undecodable;
+            }
+
+            var invalidOwed = (long)staged.Scalar("SELECT COUNT(*) FROM items WHERE typeof(size_check_owed) <> 'integer' OR size_check_owed NOT IN (0, 1)")!;
+            if (invalidOwed > 0)
             {
                 return Undecodable;
             }

@@ -22,7 +22,7 @@ public sealed class PreviewRunHost
     {
         this.listed = listed;
         itemMenu = new ItemMenu(listed.Listing, listed.Notices, listed.Handoff, listed.Organising, listed.Deletion,
-            listed.Editing, listed.OpenWith, listed.Dialogs, TimeSpan.Zero);
+            listed.Editing, listed.OpenWith, listed.Dialogs, TimeSpan.Zero, listed.Settings);
         ChipRow = new ChipRow(listed.Listing, listed.Organising, () => null);
         Preview = new Preview(listed.Listing, listed.Handoff, listed.Organising, listed.Deletion, listed.Renaming,
             listed.Editing, itemMenu, listed.Notices, listed.Stash.Clock, listed.PasteTarget, _ => { }, new Border());

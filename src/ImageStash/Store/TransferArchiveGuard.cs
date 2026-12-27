@@ -36,36 +36,87 @@ internal static class TransferArchiveGuard
 {
     /// <summary>
     /// Refuses <paramref name="archive"/> when it lies inside the live stash or either pending Move folder, returning
-    /// null when the path is clear.
+    /// null when the path is clear. Checks pure path and link containment across all protected folders before writing
+    /// any alias-probe marker so a pending Move folder is never touched by the live-stash probe.
     /// </summary>
     public static Failure? CheckContainment(
-        StoreContext store, SettingsKeeper keeper, string action, string archive, string subject, bool requireWritableParent)
+        StoreContext store, SettingsKeeper? keeper, string action, string archive, string subject, bool requireWritableParent,
+        string insideStashReason = MoveReasons.InsideTheStash)
     {
-        var settings = keeper.Current;
+        var protectedFolders = new List<(string Folder, string Reason)>(3)
+        {
+            (store.Folder.Root, insideStashReason),
+        };
+        if (keeper is not null)
+        {
+            var settings = keeper.Current;
+            if (settings.PreviousStashFolderPendingRemoval is { } previous)
+            {
+                protectedFolders.Add((previous, MoveReasons.InsidePendingMove));
+            }
+
+            if (settings.MoveCopyInProgress is { } copy)
+            {
+                protectedFolders.Add((copy, MoveReasons.InsidePendingMove));
+            }
+        }
+
+        // Pass 1: pure path and link resolution across all protected folders (zero disk writes).
+        foreach (var (folder, reason) in protectedFolders)
+        {
+            if (CheckPathContainment(action, archive, folder, subject, reason) is { } refused)
+            {
+                return refused;
+            }
+        }
+
+        // Pass 2: marker-based alias detection (e.g., subst drives or short-name aliases) only after path checks clear.
         var parent = Path.GetDirectoryName(archive);
-
-        if (CheckFolder(store, action, archive, parent, store.Folder.Root, subject, MoveReasons.InsideTheStash, requireWritableParent) is { } inStash)
+        if (parent is null || !Directory.Exists(parent))
         {
-            return inStash;
+            return null;
         }
 
-        if (settings.PreviousStashFolderPendingRemoval is { } previous
-            && CheckFolder(store, action, archive, parent, previous, subject, MoveReasons.InsidePendingMove, requireWritableParent) is { } inPrevious)
+        foreach (var (folder, reason) in protectedFolders)
         {
-            return inPrevious;
-        }
-
-        if (settings.MoveCopyInProgress is { } copy
-            && CheckFolder(store, action, archive, parent, copy, subject, MoveReasons.InsidePendingMove, requireWritableParent) is { } inCopy)
-        {
-            return inCopy;
+            if (CheckMarkerAlias(store, action, parent, folder, subject, reason, requireWritableParent) is { } refused)
+            {
+                return refused;
+            }
         }
 
         return null;
     }
 
-    private static Failure? CheckFolder(
-        StoreContext store, string action, string archive, string? parent, string protectedFolder, string subject, string reason, bool requireWritableParent)
+    /// <summary>
+    /// Resolves <paramref name="path"/> top-down to its canonical full path with any directory or file symlinks/junctions
+    /// followed; an unreadable link stays as spelled. Shared with <see cref="OpenWithSelfWrite"/> so path containment
+    /// and watched-copy matching follow one rule with one-way dependencies.
+    /// </summary>
+    public static string ResolvePath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var resolved = Path.GetPathRoot(full)!;
+        foreach (var part in full[resolved.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            resolved = Path.Combine(resolved, part);
+            try
+            {
+                FileSystemInfo entry = Directory.Exists(resolved) ? new DirectoryInfo(resolved) : new FileInfo(resolved);
+                if (entry.LinkTarget is not null && entry.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+                {
+                    resolved = target.FullName;
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        return resolved;
+    }
+
+    private static Failure? CheckPathContainment(string action, string archive, string protectedFolder, string subject, string reason)
     {
         string target;
         try
@@ -77,32 +128,54 @@ internal static class TransferArchiveGuard
             return null;
         }
 
-        if (Same(archive, target) || Inside(archive, target))
+        var resolvedTarget = TryResolvePath(target);
+        bool Matches(string candidate) =>
+            Same(candidate, target) || Inside(candidate, target)
+            || (resolvedTarget is not null && (Same(candidate, resolvedTarget) || Inside(candidate, resolvedTarget)));
+
+        if (Matches(archive))
         {
             return Failure.Refusal(action, subject, reason);
         }
 
-        var resolvedTarget = ResolveFinalPath(target);
-        if (resolvedTarget is not null && (Same(archive, resolvedTarget) || Inside(archive, resolvedTarget)))
+        // Top-down link resolution catches nonexistent subdirectories beneath a junction/symlink and chained links
+        // even when parent does not yet exist on disk (G9, G30).
+        if (TryResolvePath(archive) is { } resolvedArchive && Matches(resolvedArchive))
         {
             return Failure.Refusal(action, subject, reason);
         }
 
-        if (ResolveFileLink(archive) is { } linkedFile
-            && (Same(linkedFile, target) || Inside(linkedFile, target)
-                || (resolvedTarget is not null && (Same(linkedFile, resolvedTarget) || Inside(linkedFile, resolvedTarget)))))
+        if (ResolveFileLink(archive) is { } linkedFile && Matches(linkedFile))
         {
             return Failure.Refusal(action, subject, reason);
         }
 
-        if (parent is null || !Directory.Exists(parent) || !Directory.Exists(target))
+        return null;
+    }
+
+    private static Failure? CheckMarkerAlias(
+        StoreContext store, string action, string parent, string protectedFolder, string subject, string reason, bool requireWritableParent)
+    {
+        string target;
+        try
+        {
+            target = Full(protectedFolder);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
         {
             return null;
         }
 
-        if (ResolvedUnder(parent, target) || (resolvedTarget is not null && ResolvedUnder(parent, resolvedTarget)))
+        if (!Directory.Exists(target))
         {
-            return Failure.Refusal(action, subject, reason);
+            return null;
+        }
+
+        // Never drop a probe marker inside OpenWithRoot, where live FileSystemWatchers watch session folders:
+        // probe from target\.work instead when present, walking parent's ancestors.
+        if (store.OpenWithRoot is { } openWith && CheckPathContainment(action, parent, openWith, subject, reason) is not null)
+        {
+            return CheckWorkMarkerAncestor(store, action, parent, target, subject, reason);
         }
 
         var (spelled, markerLeft) = SpelledUnderWithMarker(action, parent, target, (a, path, step) => store.RetryHeldFile(a, path, step));
@@ -116,6 +189,64 @@ internal static class TransferArchiveGuard
         return spelled.Value is null ? null : Failure.Refusal(action, subject, reason);
     }
 
+    private static Failure? CheckWorkMarkerAncestor(
+        StoreContext store, string action, string parent, string target, string subject, string reason)
+    {
+        var work = Path.Combine(target, StashFolder.WorkFolderName);
+        if (!Directory.Exists(work))
+        {
+            return null;
+        }
+
+        var markerName = MarkerPrefix + Guid.NewGuid().ToString("N");
+        var marker = Path.Combine(work, markerName);
+        try
+        {
+            File.WriteAllBytes(marker, []);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        var matched = false;
+        try
+        {
+            for (var current = Full(parent); current is not null; current = Path.GetDirectoryName(current))
+            {
+                if (File.Exists(Path.Combine(current, markerName))
+                    || File.Exists(Path.Combine(current, StashFolder.WorkFolderName, markerName)))
+                {
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        var deleted = store.RetryHeldFile(action, marker, () => File.Delete(marker));
+        if (!deleted.Succeeded)
+        {
+            return new Failure(action, subject, deleted.Failure.Reason);
+        }
+
+        return matched ? Failure.Refusal(action, subject, reason) : null;
+    }
+
+    private static string? TryResolvePath(string path)
+    {
+        try
+        {
+            return ResolvePath(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
     private static string? ResolveFileLink(string path)
     {
         try
@@ -126,68 +257,5 @@ internal static class TransferArchiveGuard
         {
             return null;
         }
-    }
-
-    private static string? ResolveFinalPath(string folder)
-    {
-        try
-        {
-            var current = Full(folder);
-            var suffix = "";
-            while (current is not null)
-            {
-                var resolved = Directory.ResolveLinkTarget(current, returnFinalTarget: true);
-                if (resolved is not null)
-                {
-                    return string.IsNullOrEmpty(suffix) ? resolved.FullName : Path.Combine(resolved.FullName, suffix);
-                }
-
-                var name = Path.GetFileName(current);
-                suffix = string.IsNullOrEmpty(suffix) ? name : Path.Combine(name, suffix);
-                current = Path.GetDirectoryName(current);
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
-        {
-        }
-
-        return null;
-    }
-
-    // Walks parent and its ancestors resolving reparse-point targets so a junction/symlink into target is caught even
-    // when parent is read-only.
-    private static bool ResolvedUnder(string folder, string target)
-    {
-        try
-        {
-            var current = Full(folder);
-            var suffix = "";
-            while (current is not null)
-            {
-                if (Same(current, target) || Inside(current, target))
-                {
-                    return true;
-                }
-
-                var resolved = Directory.ResolveLinkTarget(current, returnFinalTarget: true);
-                if (resolved is not null)
-                {
-                    var candidate = string.IsNullOrEmpty(suffix) ? resolved.FullName : Path.Combine(resolved.FullName, suffix);
-                    if (Same(candidate, target) || Inside(candidate, target))
-                    {
-                        return true;
-                    }
-                }
-
-                var name = Path.GetFileName(current);
-                suffix = string.IsNullOrEmpty(suffix) ? name : Path.Combine(name, suffix);
-                current = Path.GetDirectoryName(current);
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
-        {
-        }
-
-        return false;
     }
 }

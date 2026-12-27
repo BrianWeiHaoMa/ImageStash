@@ -78,9 +78,10 @@ public sealed class ItemMenu
     private readonly OpenWith openWith;
     private readonly IDialogsAndExplorer dialogs;
     private readonly TimeSpan heldFileRetry;
+    private readonly SettingsKeeper? settings;
     private ContextMenu? openMenu;
 
-    public ItemMenu(Listing listing, Notices notices, Handoff handoff, Organising organising, Deletion deletion, Editing editing, OpenWith openWith, IDialogsAndExplorer dialogs, TimeSpan heldFileRetry)
+    public ItemMenu(Listing listing, Notices notices, Handoff handoff, Organising organising, Deletion deletion, Editing editing, OpenWith openWith, IDialogsAndExplorer dialogs, TimeSpan heldFileRetry, SettingsKeeper? settings = null)
     {
         this.listing = listing;
         this.notices = notices;
@@ -91,6 +92,7 @@ public sealed class ItemMenu
         this.openWith = openWith;
         this.dialogs = dialogs;
         this.heldFileRetry = heldFileRetry;
+        this.settings = settings;
         // An import reuses item IDs: close any open item menu when the stash is withdrawn (G36).
         listing.LetGoWhenWithdrawn(LetGo);
     }
@@ -407,18 +409,13 @@ public sealed class ItemMenu
             return Named(inHand.Items[0].Failure!);
         }
 
-        if (InsideStash(chosen))
-        {
-            return Named(Failure.Refusal(SaveACopyAction, Path.GetFileName(chosen), "it would be inside the stash folder, which holds only ImageStash's own files"));
-        }
-
-        // In the turn of the refusal it passed, so a Move asked from now on waits until the file is written.
+        // In the turn of the refusal it passed, so a Move asked from now on waits until the destination check and write finish.
         Interlocked.Increment(ref savingACopy);
         Changed?.Invoke();
         Outcome copied;
         try
         {
-            copied = await SaveACopySessionGuard.Copy(store, current, chosen, confirmed, heldFileRetry);
+            copied = await SaveACopySessionGuard.Copy(store, settings, current, chosen, confirmed, heldFileRetry);
         }
         finally
         {
@@ -533,17 +530,6 @@ public sealed class ItemMenu
         };
         var patterns = format is { } known ? ImageFormatExtensions.Of(known).Select(extension => "*" + extension).ToList() : ["*" + Path.GetExtension(fileName)];
         return new PickerFilter($"{words} picture", patterns);
-    }
-
-    /// <summary>
-    /// Whether <paramref name="path"/> lies in the stash folder or below it, compared as Windows compares paths, ignoring
-    /// case, once every link along either (a junction or a symbolic link) is followed, so no other spelling reaches it.
-    /// </summary>
-    private bool InsideStash(string path)
-    {
-        var resolvedPath = SaveACopySessionGuard.ResolvePath(path);
-        var resolvedRoot = SaveACopySessionGuard.ResolvePath(listing.Store!.Folder.Root);
-        return MoveFolders.Same(resolvedPath, resolvedRoot) || MoveFolders.Inside(resolvedPath, resolvedRoot);
     }
 
     private static MenuItem MenuEntry(ItemMenuEntry entry)
