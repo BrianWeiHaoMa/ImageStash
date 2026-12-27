@@ -202,6 +202,8 @@ public sealed class App : Application
         {
             stacks.Reconcile(seams.Screen.Displays());
             places.PlaceAll();
+            // G15: a region waiting or recording on a display that is gone or changed ends there.
+            capture?.DisplaysChanged();
         };
         capture = new CaptureSession(seams.Screen, new RegionOverlay(), new RecordingFrame(seams.QuietWindows, seams.Screen, LocalClock.Instance),
             GifEncoder.Opener(HeldFileRetry.Duration), LocalClock.Instance, failure => notifications.Raise(failure));

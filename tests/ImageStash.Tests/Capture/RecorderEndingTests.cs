@@ -16,7 +16,7 @@ namespace ImageStash.Tests.Capture;
 [TestClass]
 // The real encoder quantizes on the thread pool and waits for it, as GifEncoderTests found: one check at a time.
 [DoNotParallelize]
-public sealed class RecorderEndingTests
+public sealed partial class RecorderEndingTests
 {
     [TestMethod]
     public async Task TheCapEndsTheClipAtTheCapItselfWithEverySampleAnImageLastingUntilTheNext()
@@ -501,7 +501,7 @@ public sealed class RecorderEndingTests
         var acceptedAt = recording.Clock.GetTimestamp();
         recording.Clock.Pass(TimeSpan.FromSeconds(6));
 
-        var started = recording.Recorder.Start(SteppedRecorder.Display.Bounds, withPointer: true, TimeSpan.FromSeconds(5), path, SteppedRecorder.Clip, acceptedAt);
+        var started = recording.Recorder.Start(new SelectedRegion(SteppedRecorder.Display, SteppedRecorder.Display.Bounds), withPointer: true, TimeSpan.FromSeconds(5), path, SteppedRecorder.Clip, acceptedAt);
         var ended = await recording.Ended();
 
         Assert.IsTrue(started.Succeeded, started.Failure?.Sentence);

@@ -1,4 +1,3 @@
-using Avalonia;
 using ImageStash.Media;
 using ImageStash.Seams;
 
@@ -19,9 +18,10 @@ public interface IRecordingReadings
 /// <c>.work\</c> path it was given (R2). A sample due while the queue is full is skipped before any grab, so the frame
 /// before it lasts longer and the clip still lasts the recorded time (T3), with a fixed few full frames held however long
 /// the clip runs (R7). It ends on Stop, which drains the queue and closes the last frame at Stop's moment; at the cap,
-/// which ends the clip at the cap itself; on Cancel, which discards the queue; or on a refused grab or an encoder failure,
-/// named (E5, G35). Nothing throws across it, and it never deletes a file: a clip it did not finish is left closed for its
-/// caller to discard.
+/// which ends the clip at the cap itself; on Cancel, which discards the queue; or on a refused grab, an encoder failure or
+/// the region's display gone from where it was (<see cref="RecordedDisplay"/>, read around every grab and when the session
+/// reports a change), named (E5, G15, G35). Nothing throws across it, and it never deletes a file: a clip it did not
+/// finish is left closed for its caller to discard.
 /// One instance per recording; its calls come from any thread.
 /// </summary>
 public sealed class Recorder(IScreen screen, ClipOpener openClip, TimeProvider clock) : IRecordingReadings
@@ -43,7 +43,7 @@ public sealed class Recorder(IScreen screen, ClipOpener openClip, TimeProvider c
 
     private IClipEncoder? encoder;
     private ITimer? timer;
-    private PixelRect region;
+    private SelectedRegion region = null!;
     private bool withPointer;
     private long capMs;
     private string name = "";
@@ -128,7 +128,7 @@ public sealed class Recorder(IScreen screen, ClipOpener openClip, TimeProvider c
     /// <paramref name="name"/>, and <see cref="Ended"/> completes with it, or with nothing when a Cancel from another
     /// thread came first.
     /// </summary>
-    public Outcome Start(PixelRect region, bool withPointer, TimeSpan cap, string workPath, string name, long? startTimestamp = null)
+    public Outcome Start(SelectedRegion region, bool withPointer, TimeSpan cap, string workPath, string name, long? startTimestamp = null)
     {
         var startedAt = startTimestamp ?? clock.GetTimestamp();
         var maxMs = (long)cap.TotalMilliseconds;
@@ -164,7 +164,7 @@ public sealed class Recorder(IScreen screen, ClipOpener openClip, TimeProvider c
         Outcome<IClipEncoder> opened;
         try
         {
-            opened = openClip(workPath, region.Width, region.Height, name);
+            opened = openClip(workPath, region.Rectangle.Width, region.Rectangle.Height, name);
         }
         catch (Exception e)
         {
@@ -232,6 +232,21 @@ public sealed class Recorder(IScreen screen, ClipOpener openClip, TimeProvider c
             {
                 EndSampling(Ending.Cancel, Elapsed());
                 Discard();
+            }
+        }
+    }
+
+    /// <summary>
+    /// The window system reported a change of the displays: when the region's is no longer where it was, the sampling ends
+    /// as a failure at this moment, whatever the next tick waits for (G15). After Stop, the cap or another end, nothing.
+    /// </summary>
+    public void DisplaysChanged()
+    {
+        if (Sampling && DisplayGone() is { } gone)
+        {
+            lock (gate)
+            {
+                LoseDisplay(gone);
             }
         }
     }
@@ -351,12 +366,19 @@ public sealed class Recorder(IScreen screen, ClipOpener openClip, TimeProvider c
             frameMs = elapsed.Ticks / SamplePeriod.Ticks * (SamplePeriod.Ticks / TimeSpan.TicksPerMillisecond);
         }
 
-        var grab = screen.Grab(region, withPointer);
+        var (grab, gone) = GrabFromItsDisplay();
         lock (gate)
         {
+            if (gone is not null)
+            {
+                framesHeld--;
+                LoseDisplay(gone);
+                return false;
+            }
+
             // A grab that started at or after Stop's moment is not part of the clip; one before it is, refused or not.
             var wanted = ending == Ending.None || (ending == Ending.Stop && atMs < stopMs);
-            if (wanted && grab.Succeeded)
+            if (wanted && grab!.Succeeded)
             {
                 queue.Enqueue((grab.Value!, frameMs));
                 Monitor.PulseAll(gate);
@@ -366,7 +388,7 @@ public sealed class Recorder(IScreen screen, ClipOpener openClip, TimeProvider c
                 framesHeld--;
                 if (wanted)
                 {
-                    Fail(grab.Failure!);
+                    Fail(grab!.Failure!);
                 }
             }
 
@@ -379,6 +401,23 @@ public sealed class Recorder(IScreen screen, ClipOpener openClip, TimeProvider c
             return true;
         }
     }
+
+    /// <summary>
+    /// The region's pixels, its display read before and after them, so a sample whose display changed under the grab is
+    /// never taken for one of the region (G15); or, with that display gone at either reading, that failure instead.
+    /// </summary>
+    private (Outcome<MediaFrame>? Grab, Failure? Gone) GrabFromItsDisplay()
+    {
+        if (DisplayGone() is { } before)
+        {
+            return (null, before);
+        }
+
+        var grab = screen.Grab(region.Rectangle, withPointer);
+        return (grab, DisplayGone());
+    }
+
+    private Failure? DisplayGone() => RecordedDisplay.Gone(screen, region.Display, name);
 
     /// <summary>
     /// Arms the timer for the next tick after one that started at <paramref name="startedMs"/>: the next multiple of the
@@ -518,6 +557,27 @@ public sealed class Recorder(IScreen screen, ClipOpener openClip, TimeProvider c
         }
 
         Discard();
+    }
+
+    /// <summary>
+    /// Under the gate: the region's display was seen gone. A recording Stop or the cap already ended is finished from the
+    /// samples taken before, the cap's moment counting though no tick has noticed it yet; else this is its failure (G15).
+    /// </summary>
+    private void LoseDisplay(Failure gone)
+    {
+        if (ending != Ending.None)
+        {
+            return;
+        }
+
+        if (Elapsed() >= capMs)
+        {
+            EndSampling(Ending.Stop, capMs);
+        }
+        else
+        {
+            Fail(gone);
+        }
     }
 
     /// <summary>Under the gate: the queued frames let go, unappended.</summary>

@@ -55,6 +55,10 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
     // UI thread. The wait's answer while the region waits: true for Record, false for Cancel.
     private TaskCompletionSource<bool>? waiting;
 
+    // UI thread. The region while it waits, and the failure that ended the wait once its display was seen gone (G15).
+    private SelectedRegion? waitingRegion;
+    private Failure? displayGone;
+
     // UI thread. Set by Cancel while the bar offered it, so a clip the cap finished in the same moment is discarded too,
     // and a Cancel that comes after Record but before the recording has started ends it before it starts.
     private bool cancelled;
@@ -187,8 +191,9 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
     /// One recording of a region the user selects (G15): its clip written and <paramref name="finish"/> run on it, which
     /// commits it; a done outcome with null when the user cancelled the selection, the wait or the recording, or Stop came
     /// before any frame, which says nothing (E3); or the failure that ended it, unchanged as its step names it: a refused
-    /// grab as the screen names it (E5), a frame the platform will not show for the wait as this action on the screen, a
-    /// refused open, encode or close, or a frame that will not take its recording look, as this action on the auto name.
+    /// grab as the screen names it (E5); the region's display gone from where it was (<see cref="DisplaysChanged"/>) or a
+    /// frame the platform will not show, for the wait as this action on the screen; and that display gone while it records,
+    /// a refused open, encode or close, or a frame that will not take its recording look, as this action on the auto name.
     /// A clip a cancel or a failure leaves is discarded through Store (R2), and a refused discard is named through the
     /// constructor's <c>named</c>. Refused at once, showing nothing, while any capture is in progress (Approach). From the
     /// release the overlay is gone and the screen live, and the frame and the bar show until <paramref name="finish"/> has
@@ -236,13 +241,19 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
                 return waited.Failure;
             }
 
+            // Read here, not in the wait: a change reported after Record was accepted still comes before anything is written.
+            if (displayGone is { } gone)
+            {
+                return gone;
+            }
+
             return waited.Value ? await RecordLive(store, region, options, finish) : Outcome<RecordedClip?>.Of(null);
         }
         finally
         {
             // Whatever ended this, nothing of the recording shows past it (F4).
             CloseFrame();
-            (recorder, waiting, recordingAcceptedAt, recordingAcceptedName) = (null, null, null, null);
+            (recorder, waiting, waitingRegion, displayGone, recordingAcceptedAt, recordingAcceptedName) = (null, null, null, null, null, null);
             (recordingLive, recordingAccepted, stopRequested, activeRecordingId) = (false, false, false, null);
             SetStage(waiting: false, sampling: false);
             RecordingInProgress = false;
@@ -269,7 +280,12 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
     /// </summary>
     public void StartRecording()
     {
-        if (RecordingWaiting && !recordingAccepted && !quitting && !cancelled && waiting?.TrySetResult(true) == true)
+        if (!RecordingWaiting || recordingAccepted || quitting || cancelled || EndWaitIfDisplayGone())
+        {
+            return;
+        }
+
+        if (waiting?.TrySetResult(true) == true)
         {
             recordingAcceptedAt = clock.GetTimestamp();
             recordingAcceptedName = AutoName.Recording(clock.GetLocalNow());
@@ -329,12 +345,52 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
     }
 
     /// <summary>
+    /// The window system reported a change of the displays: a region waiting, or a recording sampling, whose display is no
+    /// longer where it was ends here as a failure, its frame and bar gone without a press (G15, G35). Otherwise nothing: a
+    /// change of scaling alone, a recording already stopped, or none in progress.
+    /// </summary>
+    public void DisplaysChanged()
+    {
+        if (recorder is { } running)
+        {
+            running.DisplaysChanged();
+        }
+        else if (RecordingWaiting && !cancelled && !stopRequested)
+        {
+            EndWaitIfDisplayGone();
+        }
+    }
+
+    /// <summary>Whether the waiting region's display is gone, which ends the wait as that failure, nothing written; the subject the screen, since no clip exists.</summary>
+    private bool EndWaitIfDisplayGone()
+    {
+        displayGone ??= RecordedDisplay.Gone(screen, waitingRegion!.Display, "the screen");
+        if (displayGone is null)
+        {
+            return false;
+        }
+
+        recordingAccepted = false;
+        activeRecordingId = null;
+        waiting?.TrySetResult(false);
+        CloseFrame();
+        return true;
+    }
+
+    /// <summary>
     /// The released region waiting, framed, its bar offering Record and Cancel, until one of them, or the record shortcut,
     /// answers it: true for Record, false for Cancel; or the failure that keeps the frame from showing, as this action on
-    /// the screen, since no name exists before Record (G35). Nothing is written meanwhile (G28, R2).
+    /// the screen, since no name exists before Record (G35), as is the region's display gone while the overlay was up,
+    /// whose report came before there was a wait to end (G15). Nothing is written meanwhile (G28, R2).
     /// </summary>
     private async Task<Outcome<bool>> WaitForRecord(SelectedRegion region, TimeSpan cap)
     {
+        if (RecordedDisplay.Gone(screen, region.Display, "the screen") is { } gone)
+        {
+            return gone;
+        }
+
+        waitingRegion = region;
         // The press that answers returns before the recording starts, so its own handler is never reentered by the start.
         (waiting, cancelled, frameOpen, recordingAccepted, stopRequested, recordingAcceptedAt, recordingAcceptedName) =
             (new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously), false, true, false, false, null, null);
@@ -369,7 +425,7 @@ public sealed class CaptureSession(IScreen screen, IRegionSelection selection, I
 
         var workPath = path.Value!;
         var running = new Recorder(screen, openClip, clock);
-        var started = running.Start(region.Rectangle, options.Pointer, options.Cap, workPath, name, acceptedAt);
+        var started = running.Start(region, options.Pointer, options.Cap, workPath, name, acceptedAt);
         if (!started.Succeeded)
         {
             ClearBeforeSampling();

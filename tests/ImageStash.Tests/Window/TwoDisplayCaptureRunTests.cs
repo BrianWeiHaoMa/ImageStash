@@ -1,4 +1,5 @@
 using Avalonia;
+using ImageStash.Capture;
 using ImageStash.Tests.Support;
 using ImageStash.Window;
 
@@ -9,7 +10,7 @@ namespace ImageStash.Tests.Window;
 /// refusal above the tray staying past its time (G16); two screenshots on the second display carded in its stack and
 /// none above the tray (G16); the first card's click opening the flyout on that display, the other card placed again
 /// clear of it (G1, G16); and the clipboard, read as a paste would get it, holding the second capture until its card's
-/// Undo takes it off, the first still listed (G14, G16).
+/// Undo takes it off, the first still listed (G14, G16). And a region waiting on a display that is unplugged, named once.
 /// </summary>
 [TestClass]
 public sealed class TwoDisplayCaptureRunTests
@@ -62,6 +63,31 @@ public sealed class TwoDisplayCaptureRunTests
         CollectionAssert.AreEqual(new[] { first.Id }, (await listed.Stash.All()).Select(item => item.Id).ToList(), "the second capture gone, the first still listed");
         Assert.IsEmpty(displays.OnSecond.Shown);
         Assert.AreSame(refusal, listed.Notifications.Shown.Single(), "the refusal still there at the run's end");
+    }
+
+    [TestMethod]
+    public async Task ARegionWaitingOnADisplayUnpluggedIsNamedOnceAboveTheTrayAndTheNextRecordingIsSaved()
+    {
+        var displays = await TwoDisplays.OpenRecording();
+        using var listed = displays.Listed;
+        var recording = await displays.RecordingWaitingOn(TwoDisplays.Second);
+
+        listed.Screen.Shown = [RecordingScreen.Primary];
+        listed.Capture.DisplaysChanged();
+        await recording.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.AreEqual("Couldn't record a clip (the screen): the display its region was on is gone, or changed size or position.", listed.Notifications.Shown.Single().Text);
+        Assert.IsEmpty(displays.Opened, "no card for a clip that was not made");
+        Assert.IsEmpty(await listed.Stash.All());
+        Assert.IsNull(listed.Clipboard.Holds, "the clipboard untouched");
+        Assert.IsEmpty(listed.Stash.WorkFiles());
+        CollectionAssert.AreEqual(new[] { RecordingStage.Waiting, RecordingStage.None }, listed.TrayRecording);
+        CollectionAssert.AreEqual(new[] { "hide", "restore Flyout" }, listed.WindowSteps, "the window back as a cancel brings it back (G3)");
+
+        await displays.FinishRecording(await displays.RecordingWaitingOn(RecordingScreen.Primary));
+
+        Assert.HasCount(1, await listed.Stash.All());
+        StringAssert.StartsWith(listed.Notifications.Shown.Single().Text, "Recording stashed:", "its card in the failure's place (G16)");
     }
 
     private static void OnControls(Func<Task> act) => ControlThread.Run(() => ControlThread.FinishOnDispatcher(act));

@@ -249,7 +249,7 @@ public sealed class RecorderTests
         var recorder = new Recorder(new RecordingScreen { Shown = [SteppedRecorder.Display] }, GifEncoder.Opener(TestStash.ShortRetry), TimeProvider.System);
         var clock = System.Diagnostics.Stopwatch.StartNew();
 
-        Assert.IsTrue(recorder.Start(SteppedRecorder.Display.Bounds, withPointer: true, TimeSpan.FromMilliseconds(700), path, SteppedRecorder.Clip).Succeeded);
+        Assert.IsTrue(recorder.Start(new SelectedRegion(SteppedRecorder.Display, SteppedRecorder.Display.Bounds), withPointer: true, TimeSpan.FromMilliseconds(700), path, SteppedRecorder.Clip).Succeeded);
         var ended = await recorder.Ended.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.IsTrue(ended.Succeeded, ended.Failure?.Sentence);
@@ -271,7 +271,7 @@ public sealed class RecorderTests
         var path = scratch.File("busy.gif");
         var recorder = new Recorder(screen, GifEncoder.Opener(TestStash.ShortRetry), TimeProvider.System);
 
-        Assert.IsTrue(recorder.Start(display.Bounds, withPointer: false, TimeSpan.FromMilliseconds(1500), path, SteppedRecorder.Clip).Succeeded);
+        Assert.IsTrue(recorder.Start(new SelectedRegion(display, display.Bounds), withPointer: false, TimeSpan.FromMilliseconds(1500), path, SteppedRecorder.Clip).Succeeded);
         var ended = await recorder.Ended.WaitAsync(TimeSpan.FromSeconds(20));
 
         Assert.IsTrue(ended.Succeeded, ended.Failure?.Sentence);

@@ -6,6 +6,7 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 
 ### Fixed
 
+- A clip recording, or a region still waiting for `Record`, now ends with a named failure and keeps nothing when the display it was selected on is unplugged, moved, or changes resolution, so a clip never holds another display's pixels; changing only the display's scale leaves it running.
 - Choosing `Quit ImageStash` while settings are finishing a save no longer exits silently after a recording is started on a waiting bar, text is typed into an open editor layer, or an editor save is requested during the flush.
 - `Export stash…` now waits for an in-flight `Start with Windows` change before packing travelling settings (ending promptly on cancellation), a failed `Start with Windows` enable rolls back its Windows sign-in entry or warns if clearing it also fails, and late `Start with Windows` results reach a reopened Settings window or raise a notification when Settings stays closed.
 - The **Hardware acceleration** row now keeps its restart note and names the saved next-start mode whenever an unsaved change fails to write, across closing, reopening, and retrying.

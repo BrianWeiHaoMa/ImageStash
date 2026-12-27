@@ -29,7 +29,7 @@ public sealed class CaptureDesk : IDisposable
 
     private static readonly TimeSpan PersonsPause = TimeSpan.FromMilliseconds(300);
 
-    private CaptureDesk(IDisposable pointer, ShownWindow shown, WindowsTray tray, StoppedClock clock, Notices notifications, Notification notification, CaptureNotification capture, TargetApp chat)
+    private CaptureDesk(IDisposable pointer, ShownWindow shown, WindowsTray tray, StoppedClock clock, Notices notifications, Notification notification, CaptureNotification capture, TargetApp chat, IScreen screen)
     {
         this.pointer = pointer;
         Shown = shown;
@@ -42,7 +42,7 @@ public sealed class CaptureDesk : IDisposable
         Frame = TrayDesktop.Get(() => new RecordingFrame(new WindowsQuietWindows(tray), new WindowsScreen(), TimeProvider.System));
         Timed = new TimedFrame(Frame);
         // Names on the desk's clock, samples and the cap in real time: the stopped stamps keep notices from expiring.
-        Session = TrayDesktop.Get(() => new CaptureSession(new WindowsScreen(), Overlay, Timed, GifEncoder.Opener(HeldFileRetry.Duration), clock.WithRealTimestamps, failure => notifications.Raise(failure)));
+        Session = TrayDesktop.Get(() => new CaptureSession(screen, Overlay, Timed, GifEncoder.Opener(HeldFileRetry.Duration), clock.WithRealTimestamps, failure => notifications.Raise(failure)));
         Screenshot = TrayDesktop.Get(() => new Screenshot(shown.Listing, notifications, capture, shown.Handoff, Session, shown.Settings, shown.Window.CaptureHiding, shown.Window, HeldFileRetry.Duration));
         RecordClip = TrayDesktop.Get(() => new RecordClip(shown.Listing, notifications, capture, shown.Handoff, Session, shown.Settings, shown.Window.CaptureHiding, shown.Window,
             trayRecording.Add, HeldFileRetry.Duration));
@@ -50,6 +50,8 @@ public sealed class CaptureDesk : IDisposable
         {
             shown.Window.ScreenshotRequested += () => _ = Screenshot.Take();
             shown.Window.RecordRequested += () => _ = RecordClip.StartOrStop();
+            // As the app passes on the window system's reports of a display change.
+            shown.Window.Screens.Changed += (_, _) => Session.DisplaysChanged();
         });
     }
 
@@ -93,7 +95,8 @@ public sealed class CaptureDesk : IDisposable
 
     /// <param name="activations">The seam the card takes the activation through, instead of the one that shows the notification.</param>
     /// <param name="midScreen">The notifications shown above <see cref="TrayIconMidScreen.Icon"/> instead of the tray.</param>
-    public static async Task<CaptureDesk> Open(string[]? pictures = null, IQuietWindows? activations = null, TimeSpan? heldFileRetry = null, ITarget? platformTarget = null, bool midScreen = false, Func<IReadOnlyList<Display>>? displays = null)
+    /// <param name="screen">What the capture reads the displays and their pixels through, instead of the real screen.</param>
+    public static async Task<CaptureDesk> Open(string[]? pictures = null, IQuietWindows? activations = null, TimeSpan? heldFileRetry = null, ITarget? platformTarget = null, bool midScreen = false, Func<IReadOnlyList<Display>>? displays = null, IScreen? screen = null)
     {
         var pointer = TestMouse.PutBackAfterwards();
         var shown = ShownWindow.Open(platformTarget: platformTarget);
@@ -125,7 +128,7 @@ public sealed class CaptureDesk : IDisposable
         });
         var chat = TargetApp.Start("ImageStash check chat", DisplayPlaces.At(DisplayPlaces.Primary(), 100, 100));
         chat.ClickTitleBar();
-        return new CaptureDesk(pointer, shown, tray, clock, notifications, notification, capture, chat) { Stacks = stacks, Elsewhere = elsewhere };
+        return new CaptureDesk(pointer, shown, tray, clock, notifications, notification, capture, chat, screen ?? new WindowsScreen()) { Stacks = stacks, Elsewhere = elsewhere };
     }
 
     public List<StashItem> Items() => TrayDesktop.Get(() => Shown.Listing.Store!.All()).GetAwaiter().GetResult().Value!.OrderBy(item => item.Id).ToList();

@@ -50,7 +50,7 @@ public sealed class SteppedRecorder
 
     /// <summary>Starts recording the whole display: the cap 30 s unless given, with the pointer unless told otherwise.</summary>
     public Outcome Start(string? path = null, TimeSpan? cap = null, bool withPointer = true) =>
-        Recorder.Start(Display.Bounds, withPointer, cap ?? Cap, path ?? Path.Combine(Path.GetTempPath(), "never-written.gif"), Clip);
+        Recorder.Start(new SelectedRegion(Display, Display.Bounds), withPointer, cap ?? Cap, path ?? Path.Combine(Path.GetTempPath(), "never-written.gif"), Clip);
 
     public void Step(long ms) => Clock.Advance(TimeSpan.FromMilliseconds(ms));
 
