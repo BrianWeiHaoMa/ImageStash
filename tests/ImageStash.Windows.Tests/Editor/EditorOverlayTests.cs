@@ -498,7 +498,7 @@ public sealed partial class EditorOverlayTests
         ShownWindow.RaiseClick(picker.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Pick from the picture"));
     }
 
-    /// <summary>Opens the editor on <paramref name="item"/> as Ctrl+E in the grid does, and waits for it.</summary>
+    /// <summary>Opens the editor on <paramref name="item"/> as Ctrl+E in the grid does, and waits for it; an edit already open covers the grid and takes no Ctrl+E.</summary>
     internal static async Task Open(ShownWindow shown, StashItem item)
     {
         TrayDesktop.Run(() =>

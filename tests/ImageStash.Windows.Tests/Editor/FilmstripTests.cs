@@ -2,6 +2,7 @@ using Avalonia;
 using ImageStash.Editor;
 using ImageStash.Files;
 using ImageStash.Media;
+using ImageStash.Window;
 using ImageStash.Windows.Tests.Support;
 
 namespace ImageStash.Windows.Tests.Editor;
@@ -233,8 +234,13 @@ public sealed class FilmstripTests
             await ShownWindow.Eventually(() => TrayDesktop.Get(() => editor.Session!.VisibleThumbnailsComplete && editor.Filmstrip.Cells.Count == 512));
             TrayDesktop.Run(() => Assert.IsLessThanOrEqualTo(ClipTimeline.MaxVisibleThumbnails, editor.Filmstrip.PeakCachedCells));
 
-            // Replacing with a still session clears cached bitmaps, and Show(null) keeps the cache empty.
-            await EditorOverlayTests.Open(shown, items.Single(i => i.Name == "still"));
+            // Replacing with a still session clears cached bitmaps, and Show(null) keeps the cache empty. The open edit covers
+            // the grid and its Ctrl+E, so the still opens by the call a capture card's Edit makes over an open edit (G20).
+            var still = items.Single(i => i.Name == "still");
+            var switched = await TrayDesktop.Get(() => shown.Editing.OpenFromNotification(new CaptureEdit(still, Trim: false))).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.IsTrue(switched.Succeeded, switched.Failure?.Sentence);
+            Assert.AreEqual(still.Id, TrayDesktop.Get(() => editor.Session!.Item.Id));
+            Assert.IsTrue(TrayDesktop.Get(() => editor.Overlay.IsEffectivelyVisible && editor.Texts().Contains(still.Name)), "the editor shows the still");
             Assert.AreEqual(0, TrayDesktop.Get(() => editor.Filmstrip.Cells.Count));
             TrayDesktop.Run(() => editor.Filmstrip.Show(null));
             Assert.AreEqual(0, TrayDesktop.Get(() => editor.Filmstrip.Cells.Count));
