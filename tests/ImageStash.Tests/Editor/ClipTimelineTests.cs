@@ -315,4 +315,207 @@ public sealed class ClipTimelineTests
         Assert.IsNotNull(session.FramesFailure);
         Assert.AreEqual(ImageStash.Files.HeldFileRetry.HeldReason, session.FramesFailure.Reason);
     }
+
+    [TestMethod]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task AHeldFileVisiblePassFailureSettlesOnceWhenChangedReRequestsTheSameVisibleFrames()
+    {
+        using var clip = await AnimationInTheEditor.Open(SyntheticClips.Alternating(512, 16, 12));
+        var session = clip.Session;
+        try
+        {
+            session.Pause();
+            await Until(() => session.TimelineComplete && !session.Estimating, "baseline pass never completed");
+            await session.Idle().WaitAsync(TimeSpan.FromSeconds(10));
+
+            var requested = Enumerable.Range(0, 512).ToArray();
+            var changedCount = 0;
+            Failure? firstFailure = null;
+            var failureChanged = false;
+            void OnChanged()
+            {
+                Interlocked.Increment(ref changedCount);
+                session.RequestVisibleThumbnails(requested);
+                if (session.FramesFailure is { } current)
+                {
+                    var recorded = Interlocked.CompareExchange(ref firstFailure, current, null) ?? current;
+                    if (!ReferenceEquals(recorded, current))
+                    {
+                        Volatile.Write(ref failureChanged, true);
+                    }
+                }
+            }
+
+            using (var held = new FileStream(session.Edit.OriginalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                held.Lock(0, long.MaxValue);
+                session.Changed += OnChanged;
+                try
+                {
+                    session.RequestVisibleThumbnails(requested);
+                    await Until(() => session.VisibleThumbnailsComplete && session.FramesFailure is not null, "visible pass held failure never settled");
+                    await session.Idle().WaitAsync(TimeSpan.FromSeconds(2));
+
+                    var changedAfterSettle = Volatile.Read(ref changedCount);
+                    Assert.IsTrue(session.VisibleThumbnailsComplete, "visible pass stays settled while request and path are unchanged");
+                    Assert.IsLessThanOrEqualTo(2, changedAfterSettle, $"no unbounded retry burst (got {changedAfterSettle} Changed events)");
+                    Assert.IsNotNull(firstFailure, "failure was observed via Changed");
+                    Assert.IsFalse(Volatile.Read(ref failureChanged), "FramesFailure kept its single first failure");
+                    Assert.AreSame(firstFailure, session.FramesFailure);
+                    Assert.AreEqual(ImageStash.Files.HeldFileRetry.HeldReason, session.FramesFailure!.Reason);
+                    Assert.AreEqual(512, session.FrameCount);
+
+                    // Subsequent Filmstrip.Follow() calls (e.g. FrameChanged or Render) with the same frames do not restart the pass.
+                    session.RequestVisibleThumbnails(requested);
+                    Assert.IsTrue(session.VisibleThumbnailsComplete, "unchanged re-request does not restart a failed visible pass");
+                    await session.Idle().WaitAsync(TimeSpan.FromSeconds(2));
+                    Assert.AreEqual(changedAfterSettle, Volatile.Read(ref changedCount), "no further Changed bursts after settling");
+                }
+                finally
+                {
+                    session.Changed -= OnChanged;
+                    held.Unlock(0, long.MaxValue);
+                }
+            }
+
+            // Once the file is free and the strip's requested set changes (e.g. resize), a fresh visible pass succeeds.
+            var resized = Enumerable.Range(0, 500).ToArray();
+            session.RequestVisibleThumbnails(resized);
+            await Until(() => session.VisibleThumbnailsComplete, "resized visible pass never completed after lock release");
+            await session.Idle().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.AreEqual("FFFFFFFF", Convert.ToHexString(session.ThumbnailFor(1)!.Pixels[..4]));
+        }
+        finally
+        {
+            session.Dispose();
+            await session.Idle().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [TestMethod]
+    public async Task ImmediateVisiblePassFailuresSettleOnceWithoutRestartingWhenChangedReRequests()
+    {
+        var cases = new (string Name, Action<string, ScratchFolder> BreakFile, string ExpectedReason)[]
+        {
+            (
+                "missing original",
+                (originalPath, scratch) => File.Move(originalPath, scratch.File("moved-away.gif")),
+                ImageStash.Files.HeldFileRetry.MissingReason),
+            (
+                "unreadable original",
+                (originalPath, scratch) =>
+                {
+                    File.Move(originalPath, scratch.File("moved-original.gif"));
+                    File.WriteAllBytes(originalPath, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
+                },
+                MediaDecoder.UnreadableReason),
+            (
+                "replaced original at same path",
+                (originalPath, scratch) =>
+                {
+                    File.Move(originalPath, scratch.File("moved-replaced.gif"));
+                    File.WriteAllBytes(originalPath, SyntheticClips.Alternating(4, 16, 12));
+                },
+                MediaDecoder.ChangedReason),
+        };
+
+        foreach (var (name, breakFile, expectedReason) in cases)
+        {
+            using var scratch = new ScratchFolder();
+            using var clip = await AnimationInTheEditor.Open(SyntheticClips.Alternating(512, 16, 12));
+            var session = clip.Session;
+            try
+            {
+                session.Pause();
+                await Until(() => session.TimelineComplete && !session.Estimating, $"{name}: baseline pass never completed");
+                await session.Idle().WaitAsync(TimeSpan.FromSeconds(10));
+
+                breakFile(session.Edit.OriginalPath, scratch);
+
+                var requested = Enumerable.Range(0, 512).ToArray();
+                var changedCount = 0;
+                void OnChanged()
+                {
+                    Interlocked.Increment(ref changedCount);
+                    session.RequestVisibleThumbnails(requested);
+                }
+
+                session.Changed += OnChanged;
+                try
+                {
+                    session.RequestVisibleThumbnails(requested);
+                    await Until(() => session.VisibleThumbnailsComplete && session.FramesFailure is not null, $"{name}: visible pass failure never settled");
+                    await session.Idle().WaitAsync(TimeSpan.FromSeconds(2));
+
+                    var changedAfterSettle = Volatile.Read(ref changedCount);
+                    Assert.IsTrue(session.VisibleThumbnailsComplete, $"{name}: visible pass stays settled");
+                    Assert.AreEqual(expectedReason, session.FramesFailure!.Reason, $"{name}: expected failure reason");
+                    Assert.AreEqual(512, session.FrameCount, $"{name}: frames already read are not truncated");
+                    Assert.IsLessThanOrEqualTo(2, changedAfterSettle, $"{name}: no unbounded retry burst (got {changedAfterSettle} Changed events)");
+
+                    session.RequestVisibleThumbnails(requested);
+                    Assert.IsTrue(session.VisibleThumbnailsComplete, $"{name}: unchanged re-request does not restart");
+                    await session.Idle().WaitAsync(TimeSpan.FromSeconds(2));
+                    Assert.AreEqual(changedAfterSettle, Volatile.Read(ref changedCount), $"{name}: no extra Changed events after settling");
+                }
+                finally
+                {
+                    session.Changed -= OnChanged;
+                }
+            }
+            finally
+            {
+                session.Dispose();
+                await session.Idle().WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task VisiblePassRetriesOnceWhenOriginalPathMovesUnderChangedReason()
+    {
+        using var clip = await AnimationInTheEditor.Open(SyntheticClips.Alternating(512, 16, 12));
+        var session = clip.Session;
+        string? oldPath = null;
+        try
+        {
+            session.Pause();
+            await Until(() => session.TimelineComplete && !session.Estimating, "baseline pass never completed");
+            await session.Idle().WaitAsync(TimeSpan.FromSeconds(10));
+
+            oldPath = session.Edit.OriginalPath;
+            var renamed = await clip.Stash.Store!.Rename(clip.Clip, "moved");
+            Assert.IsTrue(renamed.Succeeded, renamed.Failure?.Sentence);
+            // Place another valid picture at the old path so OpenOriginal sees ChangedReason and Reread follows UpdatePath.
+            File.WriteAllBytes(oldPath, SyntheticClips.Alternating(4, 16, 12));
+
+            var requested = Enumerable.Range(0, 512).ToArray();
+            void OnChanged() => session.RequestVisibleThumbnails(requested);
+            session.Changed += OnChanged;
+            try
+            {
+                session.RequestVisibleThumbnails(requested);
+                await Until(
+                    () => session.VisibleThumbnailsComplete
+                        && session.ThumbnailFor(1) is { } odd
+                        && Convert.ToHexString(odd.Pixels[..4]) == "FFFFFFFF",
+                    "visible pass never recovered via UpdatePath after original moved");
+                await session.Idle().WaitAsync(TimeSpan.FromSeconds(2));
+                Assert.IsNull(session.FramesFailure, "moving the original path recovers without naming a failure");
+            }
+            finally
+            {
+                session.Changed -= OnChanged;
+            }
+        }
+        finally
+        {
+            session.Dispose();
+            await session.Idle().WaitAsync(TimeSpan.FromSeconds(5));
+            if (oldPath is not null && File.Exists(oldPath))
+            {
+                File.Delete(oldPath);
+            }
+        }
+    }
 }

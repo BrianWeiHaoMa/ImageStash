@@ -162,7 +162,9 @@ internal sealed class ClipTimeline : IDisposable
         var normalized = FilmstripCells.NormalizeRequested(frames, MaxVisibleThumbnails);
         lock (gate)
         {
-            if (ended.IsCancellationRequested || (requestedVisible.AsSpan().SequenceEqual(normalized) && !visibleNeedsRetry))
+            // Deduplicate identical requests even after a failure so Filmstrip's Changed handler never loops (G35);
+            // only a changed request, a moved path (UpdatePath), or Retarget starts a new visible pass.
+            if (ended.IsCancellationRequested || requestedVisible.AsSpan().SequenceEqual(normalized))
             {
                 return;
             }
