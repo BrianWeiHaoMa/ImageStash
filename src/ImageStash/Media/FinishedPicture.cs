@@ -72,6 +72,30 @@ public static class FinishedPicture
     /// </summary>
     public static Outcome<long> Estimate(string originalPath, byte[] originalSha256, string itemName, LayerList layers, ImageFormat finishedFormat, TimeSpan heldFileRetry, CancellationToken cancel = default)
     {
+        // Store derives the finished format by F3, which never gives WebP; nothing is opened for it.
+        if (finishedFormat == ImageFormat.WebP)
+        {
+            return new Failure(Action, itemName, "ImageStash writes no WebP");
+        }
+
+        if (cancel.IsCancellationRequested)
+        {
+            return new Failure(Action, itemName, Cancelled);
+        }
+
+        // With no layers, Save keeps the untouched original file, so the estimate is its hash-verified byte length (G24, R4).
+        if (layers.IsEmpty)
+        {
+            var verified = MediaDecoder.OpenOriginal(originalPath, itemName, heldFileRetry, originalSha256);
+            if (!verified.Succeeded)
+            {
+                return verified.Failure;
+            }
+
+            using var original = verified.Value!;
+            return cancel.IsCancellationRequested ? new Failure(Action, itemName, Cancelled) : Outcome<long>.Of(original.ByteLength);
+        }
+
         // Hashed: the footer states the size of this item's picture (G24), never of a file renames put at the path.
         var opened = Rendering.Open(originalPath, itemName, layers, finishedFormat, heldFileRetry, originalSha256);
         if (!opened.Succeeded)

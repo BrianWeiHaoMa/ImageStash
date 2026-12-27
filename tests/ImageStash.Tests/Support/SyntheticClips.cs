@@ -39,6 +39,35 @@ public static class SyntheticClips
     }
 
     /// <summary>
+    /// A clip of <paramref name="count"/> alternating solid black (even) and solid white (odd) frames of
+    /// <paramref name="width"/> × <paramref name="height"/>, each lasting <paramref name="durationMs"/>.
+    /// </summary>
+    public static byte[] Alternating(int count, int width, int height, int durationMs = 70)
+    {
+        using var pair = new MemoryStream();
+        var encoder = GifEncoder.Open(pair, width, height, "alternating").Value!;
+        var black = SyntheticFrames.Frame(width, height, (_, _) => ((byte)0, (byte)0, (byte)0));
+        var white = SyntheticFrames.Frame(width, height, (_, _) => ((byte)255, (byte)255, (byte)255));
+        Assert.IsTrue(encoder.Append(black, 0).Succeeded, "frame 0");
+        Assert.IsTrue(encoder.Append(white, durationMs).Succeeded, "frame 1");
+        Assert.IsTrue(encoder.Append(black, 2L * durationMs).Succeeded, "frame 2");
+        Assert.IsNotNull(encoder.Stop(3L * durationMs).Value);
+        var three = pair.ToArray();
+        var (oddStart, oddEnd) = Image(three, 1);
+        var (evenStart, evenEnd) = Image(three, 2);
+        using var clip = new MemoryStream();
+        clip.Write(three, 0, oddEnd);
+        for (var i = 2; i < count; i++)
+        {
+            var (start, end) = i % 2 == 0 ? (evenStart, evenEnd) : (oddStart, oddEnd);
+            clip.Write(three, start, end - start);
+        }
+
+        clip.Write(three, evenEnd, three.Length - evenEnd);
+        return clip.ToArray();
+    }
+
+    /// <summary>
     /// A copy of <paramref name="gif"/> whose image <paramref name="index"/> (counted from zero) holds codes its LZW table
     /// cannot have: the file keeps every frame and its trailer, and that frame alone does not decode.
     /// </summary>

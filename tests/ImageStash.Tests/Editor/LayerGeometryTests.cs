@@ -167,6 +167,86 @@ public sealed class LayerGeometryTests
     }
 
     [TestMethod]
+    public void MultiRunMarksMoveReshapeAndFitWithoutOverflowOrUnmovablePoints()
+    {
+        var multi = new DrawMarkLayer(MarkKind.Pen, [], null, ColorChoices.Red, Thickness.Thin, null)
+        {
+            Runs = [[new(1, 1), new(2, 2)], [new(5, 3), new(6, 4)]],
+        };
+
+        var moved = (DrawMarkLayer)LayerGeometry.Moved(multi, 10, 10, Cat);
+        Assert.HasCount(2, moved.Runs);
+        CollectionAssert.AreEqual(new PixelPoint[] { new(2, 2), new(3, 3) }, moved.Runs[0].ToArray());
+        CollectionAssert.AreEqual(new PixelPoint[] { new(6, 4), new(7, 5) }, moved.Runs[1].ToArray());
+
+        var asMarker = LayerGeometry.Reshaped(multi, MarkKind.Marker);
+        Assert.HasCount(2, asMarker.Runs);
+        CollectionAssert.AreEqual(multi.Points.ToArray(), asMarker.Points.ToArray());
+
+        var asArrow = LayerGeometry.Reshaped(multi, MarkKind.Arrow);
+        Assert.HasCount(1, asArrow.Runs);
+        CollectionAssert.AreEqual(new PixelPoint[] { new(1, 1), new(6, 4) }, asArrow.Points.ToArray());
+
+        var asBox = LayerGeometry.Reshaped(multi, MarkKind.Box);
+        Assert.AreEqual(new PixelRect(1, 1, 6, 4), asBox.Rect);
+        Assert.IsEmpty(asBox.Runs);
+
+        // Extreme coordinates must not overflow Int32 width/height when reshaping to a box.
+        var extreme = new DrawMarkLayer(MarkKind.Pen, [], null, ColorChoices.Red, Thickness.Thin, null)
+        {
+            Runs = [[new(0, 0), new(int.MaxValue, int.MaxValue)]],
+        };
+        var extremeBox = LayerGeometry.Reshaped(extreme, MarkKind.Box);
+        Assert.IsNotNull(extremeBox.Rect);
+        Assert.AreEqual(int.MaxValue, extremeBox.Rect.Value.Width);
+        Assert.AreEqual(int.MaxValue, extremeBox.Rect.Value.Height);
+
+        // Fitting to a smaller original clips runs into in-bounds pieces without adding border strokes, keeping them movable.
+        var bigMark = new DrawMarkLayer(MarkKind.Pen, [], null, ColorChoices.Red, Thickness.Thin, null)
+        {
+            Runs = [[new(2, 2), new(12, 4)], [new(20, 20), new(30, 25)]],
+        };
+        var fitted = LayerFit.ForOriginal(new LayerList([bigMark]), width: 8, height: 6, frameCount: 1);
+        var kept = (DrawMarkLayer)fitted.Layers.Single();
+        Assert.HasCount(1, kept.Runs, "wholly off-canvas run is dropped");
+        Assert.AreEqual(new PixelPoint(2, 2), kept.Runs[0][0]);
+        Assert.IsTrue(kept.Runs[0].All(p => p.X >= 0 && p.X < 8 && p.Y >= 0 && p.Y < 6), "clipped run stays in picture");
+        var movedAfterFit = (DrawMarkLayer)LayerGeometry.Moved(kept, -1, 0, Cat);
+        Assert.AreEqual(new PixelPoint(1, 2), movedAfterFit.Runs[0][0], "clipped mark stays movable");
+
+        // A U-shaped stroke passing outside the right edge splits into two runs without stamping an edge segment at x = 99.
+        var uStroke = new DrawMarkLayer(MarkKind.Pen, [new(10, 10), new(130, 10), new(130, 80), new(10, 80)], null, ColorChoices.Red, Thickness.Thin, null);
+        var fittedU = (DrawMarkLayer)LayerFit.ForOriginal(new LayerList([uStroke]), width: 100, height: 100, frameCount: 1).Layers.Single();
+        Assert.HasCount(2, fittedU.Runs, "off-canvas segment splits into two disconnected runs");
+        var uOriginal = SyntheticFrames.Frame(100, 100, (_, _) => (0, 0, 0));
+        var uComposed = Compositions.Compose(uOriginal, new LayerList([fittedU])).Frame;
+        Assert.AreEqual(SyntheticFrames.Color(0, 0, 0), SyntheticFrames.Pixel(uComposed, 99, 45), "no synthetic border line at x = 99");
+
+        // An exclusive-corner tangent segment and wholly off-canvas runs are dropped cleanly.
+        var cornerMiss = new DrawMarkLayer(MarkKind.Pen, [new(6, 7), new(9, 4)], null, ColorChoices.Red, Thickness.Thin, null);
+        Assert.IsTrue(LayerFit.ForOriginal(new LayerList([cornerMiss]), width: 8, height: 6, frameCount: 1).IsEmpty, "exclusive corner tangent is dropped");
+        var whollyOff = new DrawMarkLayer(MarkKind.Pen, [], null, ColorChoices.Red, Thickness.Thin, null)
+        {
+            Runs = [[new(20, 20), new(30, 25)]],
+        };
+        Assert.IsTrue(LayerFit.ForOriginal(new LayerList([whollyOff]), width: 8, height: 6, frameCount: 1).IsEmpty);
+    }
+
+    [TestMethod]
+    public void CropHidingEveryRunOfAMultiRunMarkPreventsHittingItEvenWhenCombinedBoundsOverlapCrop()
+    {
+        var straddling = new DrawMarkLayer(MarkKind.Pen, [], null, ColorChoices.Red, Thickness.Thin, null)
+        {
+            Runs = [[new(0, 10), new(7, 10)], [new(56, 10), new(63, 10)]],
+        };
+        var crop = new CropLayer(new PixelRect(10, 8, 44, 7));
+        var layers = List(straddling, crop);
+
+        Assert.IsFalse(LayerGeometry.Hits(layers, 0, new PointF(10.5f, 10.5f), tolerance: 4f, StillInTheEditor.Size), "neither run reaches the crop");
+        Assert.IsNull(LayerGeometry.TopmostAt(layers, new PointF(10.5f, 10.5f), tolerance: 4f, StillInTheEditor.Size));
+    }
+
+    [TestMethod]
     public void ATurnedTextLayerIsHitWhereItIsDrawnAndItsHandlesTurnWithIt()
     {
         var still = new PixelSize(64, 48);

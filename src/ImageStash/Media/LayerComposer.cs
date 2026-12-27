@@ -161,9 +161,12 @@ public static class LayerComposer
                 return Math.Min(Math.Max(0, ToSegment(point, from, bottom) - width / 2), ToTriangle(point, to, bottom + across, bottom - across));
             default:
                 var nearest = float.MaxValue;
-                for (var i = 0; i < mark.Points.Count; i++)
+                foreach (var run in mark.Runs)
                 {
-                    nearest = Math.Min(nearest, ToSegment(point, Centre(mark.Points[i]), Centre(mark.Points[Math.Min(i + 1, mark.Points.Count - 1)])));
+                    for (var i = 0; i < run.Count; i++)
+                    {
+                        nearest = Math.Min(nearest, ToSegment(point, Centre(run[i]), Centre(run[Math.Min(i + 1, run.Count - 1)])));
+                    }
                 }
 
                 return Math.Max(0, nearest - width / 2);
@@ -219,8 +222,10 @@ public static class LayerComposer
                 whole.Erase(SKColors.White, SKRectI.Create(0, 0, picture.Width, top));
             }
 
-            // Each black box on this frame blacks out what it covers before any layer is drawn, so a blur listed below it
-            // has nothing of those pixels to spread (G23); it is filled again at its place, over the marks below it.
+            // Black out original pixels covered by any active black box before drawing begins so a blur below it never
+            // spreads covered original pixels outside (G23); lower marks and text are also clipped out of higher active
+            // black boxes so they cannot leak through an intervening blur either, while preserving list-order blur energy
+            // originating outside those boxes.
             foreach (var hide in layers.Layers.OfType<HideLayer>().Where(hide => hide.Kind == HideKind.Black && Admits(hide.Range, frameIndex)))
             {
                 Black(area, picture, hide.Rect);
@@ -236,14 +241,15 @@ public static class LayerComposer
             var bandBottom = top;
             var scale = PictureScale(original.Width, original.Height);
             var replaced = new List<string>();
-            foreach (var layer in layers.Layers)
+            for (var index = 0; index < layers.Layers.Count; index++)
             {
+                var layer = layers.Layers[index];
                 var drawn = layer switch
                 {
-                    HideLayer { Kind: HideKind.Black } hide when Admits(hide.Range, frameIndex) => Black(area, picture, hide.Rect),
-                    HideLayer hide when Admits(hide.Range, frameIndex) => Blur(area, picture, hide.Rect, scale),
-                    DrawMarkLayer mark when Admits(mark.Range, frameIndex) => Mark(drawing, mark, scale),
-                    TextLayer text when Admits(text.Range, frameIndex) => TextLettering.DrawText(drawing, text, replaced),
+                    HideLayer { Kind: HideKind.Black } hide when Admits(hide.Range, frameIndex) => BlackFlushed(drawing, area, picture, hide.Rect),
+                    HideLayer hide when Admits(hide.Range, frameIndex) => BlurFlushed(drawing, area, picture, hide.Rect, scale),
+                    DrawMarkLayer mark when Admits(mark.Range, frameIndex) => DrawExcludingHigherBlackBoxes(drawing, picture, layers.Layers, index, frameIndex, () => Mark(drawing, mark, scale)),
+                    TextLayer text when Admits(text.Range, frameIndex) => DrawExcludingHigherBlackBoxes(drawing, picture, layers.Layers, index, frameIndex, () => TextLettering.DrawText(drawing, text, replaced)),
                     CaptionBarLayer bar => captions is not null && TextLettering.DrawCaption(captions, bar, picture.Width, ref bandBottom, replaced),
                     _ => true,
                 };
@@ -345,6 +351,54 @@ public static class LayerComposer
         return true;
     }
 
+    private static bool BlackFlushed(SKCanvas drawing, SKPixmap area, PixelRect picture, PixelRect rect)
+    {
+        drawing.Flush();
+        return Black(area, picture, rect);
+    }
+
+    private static bool BlurFlushed(SKCanvas drawing, SKPixmap area, PixelRect picture, PixelRect rect, float scale)
+    {
+        drawing.Flush();
+        return Blur(area, picture, rect, scale);
+    }
+
+    /// <summary>
+    /// Draws a lower mark or text layer with every higher active black box excluded from its clip on exact integer pixels
+    /// so no covered ink can leak outside through a subsequent blur while preserving list-order blur energy from outside (G23).
+    /// </summary>
+    private static bool DrawExcludingHigherBlackBoxes(
+        SKCanvas drawing, PixelRect picture, IReadOnlyList<Layer> allLayers, int layerIndex, int frameIndex, Func<bool> draw)
+    {
+        var clipped = false;
+        for (var higher = layerIndex + 1; higher < allLayers.Count; higher++)
+        {
+            if (allLayers[higher] is HideLayer { Kind: HideKind.Black } covering
+                && Admits(covering.Range, frameIndex)
+                && OnPicture(covering.Rect, picture) is { } covered)
+            {
+                if (!clipped)
+                {
+                    drawing.Save();
+                    drawing.ResetMatrix();
+                    clipped = true;
+                }
+
+                drawing.ClipRect(SKRect.Create(covered.Left, covered.Top, covered.Width, covered.Height), SKClipOperation.Difference, antialias: false);
+            }
+        }
+
+        if (!clipped)
+        {
+            return draw();
+        }
+
+        drawing.Translate(-picture.X, -picture.Y);
+        var drawn = draw();
+        drawing.Restore();
+        return drawn;
+    }
+
     /// <summary>
     /// What is drawn so far inside the rectangle, the original and every lower layer, blurred and put back in its place;
     /// sampled only inside it, so a blur over a black box stays black, and clamped at its edges, so an opaque picture
@@ -432,13 +486,17 @@ public static class LayerComposer
                     paint.Color = color.WithAlpha((byte)Math.Round(mark.Color.A * MarkerOpacity));
                 }
 
-                // One path, so a stroke that crosses itself is not darker where it does.
+                // One path with separate MoveTo subpaths per run, so disconnected runs never bridge across the picture
+                // and a translucent marker stroke crossing itself is not darker where it overlaps.
                 using (var path = new SKPath())
                 {
-                    path.MoveTo(Centre(mark.Points[0]));
-                    foreach (var point in mark.Points.Skip(1))
+                    foreach (var run in mark.Runs)
                     {
-                        path.LineTo(Centre(point));
+                        path.MoveTo(Centre(run[0]));
+                        foreach (var point in run.Skip(1))
+                        {
+                            path.LineTo(Centre(point));
+                        }
                     }
 
                     canvas.DrawPath(path, paint);

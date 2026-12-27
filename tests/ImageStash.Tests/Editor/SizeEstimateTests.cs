@@ -365,4 +365,62 @@ public sealed class SizeEstimateTests
             return renamed.Value!;
         }
     }
+
+    [TestMethod]
+    public async Task OpenUndoToEmptyAndRevertEstimateTheOriginalFileLengthWhileLayersUseTheEncoder()
+    {
+        using var stash = new TestStash();
+        await stash.OpenCleanly();
+        byte[] webpBytes;
+        using (var bitmap = new SkiaSharp.SKBitmap(new SkiaSharp.SKImageInfo(512, 384, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Unpremul)))
+        {
+            for (var y = 0; y < 384; y++)
+            {
+                for (var x = 0; x < 512; x++)
+                {
+                    bitmap.SetPixel(x, y, new SkiaSharp.SKColor((byte)(x / 2), (byte)(y / 2), (byte)((x + y) % 256)));
+                }
+            }
+
+            using var data = bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Webp, 65);
+            webpBytes = data.ToArray();
+        }
+
+        var item = await stash.ImportPicture("gradient", "gradient.webp", webpBytes);
+        using (var session = await Open(stash, item))
+        {
+            // Open unedited: footer predicts the untouched WebP byte length, not a PNG re-encode.
+            await Until(() => session.EstimatedBytes == webpBytes.LongLength, "open estimate did not match original WebP byte length");
+
+            // Adding Shrink switches to the encoder estimate (larger PNG).
+            session.Shrink = Shrink.Half;
+            var shrunkExpected = FinishedPicture.Estimate(session.Edit.OriginalPath, session.Edit.OriginalSha256, "gradient", session.Layers, session.Edit.FinishedFormat, TestStash.ShortRetry).Value;
+            await Until(() => session.EstimatedBytes == shrunkExpected, "edited Shrink estimate did not use the encoder");
+            Assert.IsGreaterThan(webpBytes.LongLength * 2, session.EstimatedBytes!.Value);
+
+            // Undo back to zero layers returns to the original byte length.
+            session.Undo();
+            Assert.IsTrue(session.Layers.IsEmpty);
+            await Until(() => session.EstimatedBytes == webpBytes.LongLength, "Undo to empty layers did not restore original byte length estimate");
+
+            // Save an edited version so the original moves into originals\.
+            session.Tool = session.Hide();
+            session.DragThrough((10, 10), (40, 40));
+            var saved = await session.Save();
+            Assert.AreEqual(EditEnding.Saved, saved.Ending, saved.Failure?.Sentence);
+            item = saved.Item!;
+        }
+
+        using (var edited = await Open(stash, item))
+        {
+            var editedExpected = FinishedPicture.Estimate(edited.Edit.OriginalPath, edited.Edit.OriginalSha256, "gradient", edited.Layers, edited.Edit.FinishedFormat, TestStash.ShortRetry).Value;
+            await Until(() => edited.EstimatedBytes == editedExpected, "edited item estimate did not match encoder");
+            Assert.IsGreaterThan(webpBytes.LongLength * 2, edited.EstimatedBytes!.Value);
+
+            // Revert to original inside the editor drops all layers and predicts the untouched original byte length again.
+            edited.RevertToOriginal();
+            Assert.IsTrue(edited.Layers.IsEmpty);
+            await Until(() => edited.EstimatedBytes == webpBytes.LongLength, "Revert to empty layers did not restore original byte length estimate");
+        }
+    }
 }

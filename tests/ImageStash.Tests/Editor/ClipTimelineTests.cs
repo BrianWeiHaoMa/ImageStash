@@ -143,4 +143,176 @@ public sealed class ClipTimelineTests
         clock.Advance(TimeSpan.FromMilliseconds(100));
         await Until(() => session.FrameIndex == 0, "the play goes round over the frames read");
     }
+
+    [TestMethod]
+    public async Task A512FrameAlternatingClipSurfacesDistinctVisibleFramesWhileBoundingRetainedBuffersAcrossResizes()
+    {
+        using var clip = await AnimationInTheEditor.Open(SyntheticClips.Alternating(512, 16, 12));
+        var session = clip.Session;
+
+        // Wide strip has room for all 512 distinct snapped cells.
+        var wideSpans = FilmstripCells.VisibleSpans(512, width: 900, scaling: 1);
+        Assert.HasCount(512, wideSpans);
+        var wideRequested = FilmstripCells.SelectRequestedFrames(wideSpans, ClipTimeline.MaxVisibleThumbnails);
+        session.RequestVisibleThumbnails(wideRequested);
+
+        await Until(() => session.TimelineComplete && session.VisibleThumbnailsComplete, "visible thumbnails never finished");
+
+        for (var frame = 0; frame < 512; frame++)
+        {
+            var thumb = session.ThumbnailFor(frame);
+            Assert.IsNotNull(thumb, $"frame {frame} has a thumbnail");
+            var expected = frame % 2 == 0 ? "000000FF" : "FFFFFFFF";
+            Assert.AreEqual(expected, Convert.ToHexString(thumb.Pixels[..4]), $"frame {frame} shows its distinct alternating color");
+        }
+
+        Assert.AreEqual(512, session.RetainedThumbnailsHeld, "256 baseline + 256 odd visible frames");
+        Assert.IsLessThanOrEqualTo(ClipTimeline.MaxRetainedThumbnails, session.PeakRetainedThumbnailsHeld);
+
+        // Narrowing the strip immediately evicts unneeded visible frames.
+        var narrowSpans = FilmstripCells.VisibleSpans(512, width: 120, scaling: 1);
+        var narrowRequested = FilmstripCells.SelectRequestedFrames(narrowSpans, ClipTimeline.MaxVisibleThumbnails);
+        session.RequestVisibleThumbnails(narrowRequested);
+        await Until(() => session.VisibleThumbnailsComplete, "narrow visible pass never settled");
+        Assert.IsLessThan(512, session.RetainedThumbnailsHeld, "evicted visible frames drop retained count on narrow resize");
+        Assert.IsLessThanOrEqualTo(ClipTimeline.MaxRetainedThumbnails, session.PeakRetainedThumbnailsHeld);
+
+        // Even on a 1,500-frame clip at ultra-wide 4K width, retained thumbnails remain capped at MaxRetainedThumbnails.
+        using var veryLong = await AnimationInTheEditor.Open(SyntheticClips.Alternating(1500, 16, 12));
+        var ultraSpans = FilmstripCells.VisibleSpans(1500, width: 3000, scaling: 1);
+        Assert.HasCount(1500, ultraSpans);
+        var capped = FilmstripCells.SelectRequestedFrames(ultraSpans, ClipTimeline.MaxVisibleThumbnails);
+        Assert.HasCount(ClipTimeline.MaxVisibleThumbnails, capped);
+        veryLong.Session.RequestVisibleThumbnails(capped);
+        await Until(() => veryLong.Session.TimelineComplete && veryLong.Session.VisibleThumbnailsComplete, "1,500-frame visible pass never settled");
+        Assert.IsLessThanOrEqualTo(ClipTimeline.MaxRetainedThumbnails, veryLong.Session.RetainedThumbnailsHeld);
+        Assert.IsLessThanOrEqualTo(ClipTimeline.MaxRetainedThumbnails, veryLong.Session.PeakRetainedThumbnailsHeld);
+        var distinctColors = capped.Select(frame => Convert.ToHexString(veryLong.Session.ThumbnailFor(frame)!.Pixels[..4])).Distinct().ToArray();
+        Assert.HasCount(2, distinctColors, "even past the 1,024-cell cap, alternating clips surface both colors");
+    }
+
+    [TestMethod]
+    public void FilmstripCacheDisposesEvictedReplacedAndDetachedBitmapsWithinPeakBound()
+    {
+        var created = 0;
+        var disposed = 0;
+        var failAfter = int.MaxValue;
+        var frames = Enumerable.Range(0, 1500)
+            .Select(i => new MediaFrame(4, 4, 20, new byte[4 * 4 * 4]))
+            .ToArray();
+
+        var livePeak = 0;
+        var cache = new FilmstripCache<object>(
+            maxEntries: 64,
+            build: _ =>
+            {
+                if (created >= failAfter)
+                {
+                    return new Failure("Draw thumbnail", "clip", "out of memory");
+                }
+
+                created++;
+                var live = created - disposed;
+                if (live > livePeak)
+                {
+                    livePeak = live;
+                }
+
+                Assert.IsLessThanOrEqualTo(64, live, "evicted bitmaps must be disposed before allocating new ones");
+                return Outcome<object>.Of(new object());
+            },
+            dispose: _ => disposed++);
+
+        // Requesting > capacity caps live bitmaps to capacity and maps every span to a cached representative.
+        var spans = FilmstripCells.VisibleSpans(1500, width: 1500, scaling: 1);
+        var requested = FilmstripCells.SelectRequestedFrames(spans, 64);
+        Assert.HasCount(64, requested);
+        Assert.IsTrue(cache.Sync(requested.Select(i => frames[i]).ToArray()).Succeeded);
+        Assert.AreEqual(64, cache.Count);
+        Assert.AreEqual(64, cache.PeakCount);
+        Assert.AreEqual(64, created - disposed);
+        for (var i = 0; i < spans.Count; i++)
+        {
+            var rep = FilmstripCells.FrameForSpan(i, spans.Count, requested);
+            Assert.IsNotNull(cache.Get(frames[rep]), $"span {i} maps to a cached bitmap");
+        }
+
+        // Resizing to a disjoint set evicts and disposes obsolete bitmaps BEFORE allocating new ones, never exceeding peak.
+        var shifted = Enumerable.Range(10, 40).Select(i => frames[i]).ToArray();
+        Assert.IsTrue(cache.Sync(shifted).Succeeded);
+        Assert.AreEqual(40, cache.Count);
+        Assert.AreEqual(64, cache.PeakCount);
+        Assert.AreEqual(40, created - disposed, "obsolete bitmaps were disposed");
+
+        // Allocation failure stops allocating without leaking previously evicted bitmaps.
+        failAfter = created + 2;
+        var failedSync = cache.Sync(Enumerable.Range(200, 10).Select(i => frames[i]).ToArray());
+        Assert.IsFalse(failedSync.Succeeded);
+        Assert.AreEqual(2, cache.Count);
+        Assert.AreEqual(2, created - disposed);
+
+        // Clear (session replacement / detach) disposes every remaining bitmap.
+        cache.Clear();
+        Assert.AreEqual(0, cache.Count);
+        Assert.AreEqual(created, disposed, "every created bitmap was disposed");
+        Assert.IsLessThanOrEqualTo(64, livePeak, "transient live count never exceeded capacity");
+    }
+
+    [TestMethod]
+    public async Task SaveAsNewItemRetargetsTimelineVisibleReadsAndLeavesNoHandleOpenOnSource()
+    {
+        using var clip = await AnimationInTheEditor.Open(SyntheticClips.Alternating(1500, 16, 12));
+        var session = clip.Session;
+        var sourceOriginal = session.Edit.OriginalPath;
+        await Until(() => session.TimelineComplete, "baseline pass never completed");
+
+        // Start an in-flight visible pass on the source right before SaveAsNewItem so Retarget must cancel and drain it.
+        var initialRequested = Enumerable.Range(0, 1024).ToArray();
+        session.RequestVisibleThumbnails(initialRequested);
+        var saved = await session.SaveAsNewItem();
+        Assert.AreEqual(EditEnding.Continued, saved.Ending, saved.Failure?.Sentence);
+        Assert.AreNotEqual(sourceOriginal, session.Edit.OriginalPath);
+
+        // Keep an exclusive lock open on the source original throughout the new item's visible pass: proves both zero
+        // handles remain on the source immediately after SaveAsNewItem AND subsequent visible reads open the new copy.
+        using (new FileStream(sourceOriginal, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var nextRequested = Enumerable.Range(476, 1024).ToArray();
+            session.RequestVisibleThumbnails(nextRequested);
+            await Until(() => session.VisibleThumbnailsComplete, "retargeted visible pass never completed");
+            Assert.AreEqual("FFFFFFFF", Convert.ToHexString(session.ThumbnailFor(477)!.Pixels[..4]));
+            Assert.AreEqual("000000FF", Convert.ToHexString(session.ThumbnailFor(1498)!.Pixels[..4]));
+            Assert.AreEqual("FFFFFFFF", Convert.ToHexString(session.ThumbnailFor(1499)!.Pixels[..4]));
+            Assert.IsNull(session.FramesFailure);
+        }
+    }
+
+    [TestMethod]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task AHeldFileDuringVisiblePassNamesTheFailureWithoutTruncatingFramesAlreadyRead()
+    {
+        using var clip = await AnimationInTheEditor.Open(SyntheticClips.Alternating(512, 16, 12));
+        var session = clip.Session;
+        session.Pause();
+        await Until(() => session.TimelineComplete, "baseline pass never completed");
+        Assert.AreEqual(512, session.FrameCount);
+
+        using (var held = new FileStream(session.Edit.OriginalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            held.Lock(0, long.MaxValue);
+            try
+            {
+                session.RequestVisibleThumbnails(Enumerable.Range(0, 512).ToArray());
+                await Until(() => session.VisibleThumbnailsComplete && session.FramesFailure is not null, "visible pass read failure was never named");
+            }
+            finally
+            {
+                held.Unlock(0, long.MaxValue);
+            }
+        }
+
+        Assert.AreEqual(512, session.FrameCount, "a visible-pass read failure does not truncate frames already read");
+        Assert.IsNotNull(session.FramesFailure);
+        Assert.AreEqual(ImageStash.Files.HeldFileRetry.HeldReason, session.FramesFailure.Reason);
+    }
 }

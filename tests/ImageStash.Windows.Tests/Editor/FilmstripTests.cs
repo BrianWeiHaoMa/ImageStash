@@ -120,8 +120,10 @@ public sealed class FilmstripTests
             Assert.IsNotNull(clip.Stop(20_000).Value);
             var items = await shown.OpenStash(path);
             await EditorOverlayTests.Open(shown, items[0]);
-            await ShownWindow.Eventually(() => TrayDesktop.Get(() => editor.Session!.TimelineComplete && editor.Filmstrip.Cells.Count == ClipTimeline.MaxThumbnails));
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() => editor.Session!.TimelineComplete && editor.Session.VisibleThumbnailsComplete && editor.Filmstrip.Cells.Count > 0));
             Assert.AreEqual(1000, TrayDesktop.Get(() => editor.Filmstrip.CellCount));
+            Assert.IsLessThanOrEqualTo(ClipTimeline.MaxVisibleThumbnails, TrayDesktop.Get(() => editor.Filmstrip.Cells.Count));
+            Assert.IsLessThanOrEqualTo(ClipTimeline.MaxVisibleThumbnails, TrayDesktop.Get(() => editor.Filmstrip.PeakCachedCells));
             TrayDesktop.Run(() => editor.Session!.Seek(0));
             await ShownWindow.Eventually(() => TrayDesktop.Get(() => editor.Session!.FrameIndex == 0 && !editor.Session.Playing));
 
@@ -180,5 +182,66 @@ public sealed class FilmstripTests
             var toolsTop = editor.Button("Text").TranslatePoint(default, editor.Overlay)!.Value.Y;
             Assert.AreEqual(8, toolsTop - canvasBottom, 0.5, "the tool row's own margin, and no room for a strip");
         });
+    }
+
+    [TestMethod]
+    public async Task A512FrameAlternatingClipShowsDistinctVisibleCellsAndBoundsCachedBitmapsAcrossResizeAndSessionSwitch()
+    {
+        const uint Black = 0xFF000000, White = 0xFFFFFFFF;
+        using var shown = ShownWindow.Open();
+        using var editor = new ShownEditor(shown);
+        var folder = Path.Combine(Path.GetTempPath(), $"imagestash-strip-512-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var path = Path.Combine(folder, "alternating.gif");
+            var clip = GifEncoder.Open(path, 16, 12, "alternating", HeldFileRetry.Duration).Value!;
+            for (var frame = 0; frame < 512; frame++)
+            {
+                var colour = frame % 2 == 0 ? new byte[] { 0, 0, 0, 255 } : [255, 255, 255, 255];
+                Assert.IsTrue(clip.Append(new MediaFrame(16, 12, 0, Enumerable.Repeat(colour, 16 * 12).SelectMany(pixel => pixel).ToArray()), 20L * frame).Succeeded);
+            }
+
+            Assert.IsNotNull(clip.Stop(10_240).Value);
+            var items = await shown.OpenStash(path, shown.Picture("still.png", 64, 48, EditorCanvasTests.Checker));
+            TrayDesktop.Run(() => shown.Window.Width = 960);
+            await EditorOverlayTests.Open(shown, items.Single(i => i.Name == "alternating"));
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() => editor.Session!.TimelineComplete && editor.Session.VisibleThumbnailsComplete && editor.Filmstrip.Cells.Count == 512));
+            TrayDesktop.Run(() => editor.Session!.Seek(0));
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() => editor.Session!.FrameIndex == 0 && !editor.Session.Playing));
+
+            var rendered = await RenderedWindow.Of(shown);
+            var strip = TrayDesktop.Get(editor.FilmstripInRendering);
+            var middle = (int)(strip.Y + (Filmstrip.LaneHeight + Filmstrip.CellsHeight / 2) * rendered.Scaling);
+            var colors = Enumerable.Range((int)Math.Ceiling(strip.X) + 8, Math.Max(0, (int)Math.Floor(strip.Width) - 16))
+                .Select(x => rendered.At(x, middle))
+                .Distinct()
+                .ToList();
+            Assert.Contains(Black, colors, "even black frames render across the strip");
+            Assert.Contains(White, colors, "odd white frames also render distinctly instead of collapsing onto even slots");
+
+            // Resizing narrower and back wider keeps cached bitmaps bounded and evicts excess cells when fewer spans fit.
+            TrayDesktop.Run(() =>
+            {
+                shown.Window.Width = 460;
+                shown.Window.UpdateLayout();
+            });
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() =>
+                editor.Session!.VisibleThumbnailsComplete
+                && editor.Filmstrip.Cells.Count == FilmstripCells.VisibleSpans(512, editor.Filmstrip.Bounds.Width, shown.Window.RenderScaling).Count));
+            TrayDesktop.Run(() => shown.Window.Width = 960);
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() => editor.Session!.VisibleThumbnailsComplete && editor.Filmstrip.Cells.Count == 512));
+            TrayDesktop.Run(() => Assert.IsLessThanOrEqualTo(ClipTimeline.MaxVisibleThumbnails, editor.Filmstrip.PeakCachedCells));
+
+            // Replacing with a still session clears cached bitmaps, and Show(null) keeps the cache empty.
+            await EditorOverlayTests.Open(shown, items.Single(i => i.Name == "still"));
+            Assert.AreEqual(0, TrayDesktop.Get(() => editor.Filmstrip.Cells.Count));
+            TrayDesktop.Run(() => editor.Filmstrip.Show(null));
+            Assert.AreEqual(0, TrayDesktop.Get(() => editor.Filmstrip.Cells.Count));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 }

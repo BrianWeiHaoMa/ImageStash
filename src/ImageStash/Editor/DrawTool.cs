@@ -80,7 +80,7 @@ public sealed class DrawTool : EditorTool
 
     public override bool Owns(Layer layer) => layer is DrawMarkLayer;
 
-    private protected override Layer? Drawn(PointF from, PointF to, IReadOnlyList<PixelPoint> visited)
+    private protected override Layer? Drawn(PointF from, PointF to, IReadOnlyList<IReadOnlyList<PixelPoint>> visitedRuns)
     {
         var (picture, mark, color, thickness) = (LayerGeometry.Picture(Session.Layers, Session.OriginalSize), MarkShown, ColorShown, ThicknessShown);
         return mark switch
@@ -88,11 +88,35 @@ public sealed class DrawTool : EditorTool
             MarkKind.Box => DragClipping.Intersects(from, to, picture)
                 ? new DrawMarkLayer(mark, [], LayerGeometry.Covering(from, to, picture), color, thickness, null)
                 : null,
-            MarkKind.Arrow => DragClipping.ClipSegment(from, to, picture) is not null
+            MarkKind.Arrow => DragClipping.ClipSegment(from, to, picture) is var (a, b) && (a != b || DragClipping.Inside(from, picture))
                 ? new DrawMarkLayer(mark, [LayerGeometry.PixelUnder(from, picture), LayerGeometry.PixelUnder(to, picture)], null, color, thickness, null)
                 : null,
-            // A stroke needs two points; one that stayed on one pixel is a dot there.
-            _ => visited.Count == 0 ? null : new DrawMarkLayer(mark, visited.Count > 1 ? visited : [visited[0], visited[0]], null, color, thickness, null),
+            _ => DrawnStroke(mark, visitedRuns, color, thickness),
         };
     }
+
+    private static DrawMarkLayer? DrawnStroke(MarkKind mark, IReadOnlyList<IReadOnlyList<PixelPoint>> visitedRuns, Rgba color, Thickness thickness)
+    {
+        if (visitedRuns.Count == 0)
+        {
+            return null;
+        }
+
+        if (visitedRuns.Count == 1)
+        {
+            return new DrawMarkLayer(mark, NormalizeRun(visitedRuns[0]), null, color, thickness, null);
+        }
+
+        var normalized = new IReadOnlyList<PixelPoint>[visitedRuns.Count];
+        for (var i = 0; i < visitedRuns.Count; i++)
+        {
+            normalized[i] = NormalizeRun(visitedRuns[i]);
+        }
+
+        return new DrawMarkLayer(mark, [], null, color, thickness, null) { Runs = normalized };
+    }
+
+    // Each run needs two points; a run that stayed on one pixel is a dot there.
+    private static IReadOnlyList<PixelPoint> NormalizeRun(IReadOnlyList<PixelPoint> run) =>
+        run.Count > 1 ? run : [run[0], run[0]];
 }

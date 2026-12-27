@@ -36,11 +36,10 @@ public abstract class EditorTool
     public abstract bool Owns(Layer layer);
 
     /// <summary>
-    /// The layer a drag from <paramref name="from"/> to <paramref name="to"/> draws, having passed over the pixels
-    /// <paramref name="visited"/> in order, the press's first and the latest's last; null for a tool that draws nothing
-    /// by dragging.
+    /// The layer a drag from <paramref name="from"/> to <paramref name="to"/> draws, having passed over the in-bounds
+    /// polyline runs <paramref name="visitedRuns"/> in order; null for a tool that draws nothing by dragging.
     /// </summary>
-    private protected virtual Layer? Drawn(PointF from, PointF to, IReadOnlyList<PixelPoint> visited) => null;
+    private protected virtual Layer? Drawn(PointF from, PointF to, IReadOnlyList<IReadOnlyList<PixelPoint>> visitedRuns) => null;
 
     /// <summary>A click at <paramref name="point"/> that is on no layer and started off the selected one: nothing, but for a tool that adds a layer there.</summary>
     private protected virtual void Clicked(PointF point)
@@ -135,7 +134,8 @@ public abstract class EditorTool
         var picture = LayerGeometry.Picture(Session.Layers, Session.OriginalSize);
         if (DragClipping.Inside(point, picture))
         {
-            draw.Visited.Add(LayerGeometry.PixelUnder(point, picture));
+            draw.VisitedRuns.Add([LayerGeometry.PixelUnder(point, picture)]);
+            draw.ActiveRun = true;
         }
 
         return draw;
@@ -177,11 +177,13 @@ public abstract class EditorTool
                 Session.Show(drag.Own!(dx, dy, point), before.Selected);
                 break;
             default:
-                // Clip each move segment to the drawable picture so outside moves never stamp border lines.
-                DragClipping.AppendClipped(drag.Visited, drag.LastPoint, point, LayerGeometry.Picture(before.Layers, original));
+                // Clip each move segment to the drawable picture so outside moves never stamp border lines or connect re-entries.
+                var activeRun = drag.ActiveRun;
+                DragClipping.AppendClipped(drag.VisitedRuns, ref activeRun, drag.LastPoint, point, LayerGeometry.Picture(before.Layers, original));
+                drag.ActiveRun = activeRun;
                 drag.LastPoint = point;
 
-                if (Drawn(drag.Start, point, drag.Visited) is { } drawn)
+                if (Drawn(drag.Start, point, drag.VisitedRuns) is { } drawn)
                 {
                     Session.Show(new LayerList([.. before.Layers.Layers, drawn]), before.Layers.Layers.Count);
                 }
@@ -484,7 +486,9 @@ public abstract class EditorTool
 
         public Handle? Handle { get; } = handle;
 
-        public List<PixelPoint> Visited { get; } = [];
+        public List<List<PixelPoint>> VisitedRuns { get; } = [];
+
+        public bool ActiveRun { get; set; }
 
         public Func<int, int, PointF, LayerList>? Own { get; init; }
 

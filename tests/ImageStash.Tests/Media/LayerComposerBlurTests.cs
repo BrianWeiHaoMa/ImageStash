@@ -130,6 +130,97 @@ public sealed class LayerComposerBlurTests
         Assert.AreEqual((byte)255, MediaFixtures.Alpha(composed, 0, 0));
     }
 
+    [TestMethod]
+    public void ABlackBoxPreventsCoveredLowerTextAndDrawMarksFromLeakingThroughSingleAndSuccessiveBlurs()
+    {
+        using var files = new ScratchFolder();
+        var original = Frame(320, 180, (_, _) => Gray(128));
+        var sourcePath = files.File("grey.png");
+        WritePng(sourcePath, original);
+
+        var white = new Rgba(255, 255, 255, 255);
+        var red = new Rgba(220, 30, 30, 255);
+        var blue = new Rgba(30, 80, 240, 255);
+        var blur1 = Blur(new(80, 80, 120, 24));
+        var blur2 = Blur(new(72, 76, 136, 32));
+        var black = new HideLayer(new(85, 65, 90, 60), HideKind.Black, null);
+
+        // Wholly covered lower labels under single and successive overlapping blurs.
+        var labelA = new TextLayer(TextPreset.Label, "AAA", "Segoe UI", 24, white, Outline.None, new(100, 75, 60, 30), 0, null);
+        var labelB = labelA with { Text = "III" };
+        foreach (var blurs in new[] { new Layer[] { blur1 }, new Layer[] { blur1, blur2 } })
+        {
+            Layer[] layersA = [labelA, .. blurs, black];
+            Layer[] layersB = [labelB, .. blurs, black];
+            CollectionAssert.AreEqual(
+                Composed(original, layersA).Pixels,
+                Composed(original, layersB).Pixels,
+                "composed pixels stay byte-identical everywhere when varying wholly covered lower text");
+            CollectionAssert.AreEqual(
+                Saved(files, sourcePath, $"text-a-{blurs.Length}.png", layersA).Pixels,
+                Saved(files, sourcePath, $"text-b-{blurs.Length}.png", layersB).Pixels,
+                "saved PNG pixels stay byte-identical everywhere when varying wholly covered lower text");
+        }
+
+        // Partly covered lower draw marks: varying only the covered portion changes no pixel while uncovered ink still blurs.
+        var markA = new DrawMarkLayer(MarkKind.Pen, [new(95, 90), new(165, 90)], null, red, Thickness.Thick, null);
+        var markB = new DrawMarkLayer(MarkKind.Pen, [new(95, 90), new(165, 90)], null, blue, Thickness.Thick, null);
+        var uncoveredMark = new DrawMarkLayer(MarkKind.Marker, [new(182, 84), new(196, 98)], null, red, Thickness.Medium, null);
+        var withMarkA = Composed(original, markA, uncoveredMark, blur1, blur2, black);
+        var withMarkB = Composed(original, markB, uncoveredMark, blur1, blur2, black);
+        CollectionAssert.AreEqual(withMarkA.Pixels, withMarkB.Pixels, "varying covered draw mark leaves every pixel identical");
+        Assert.AreNotEqual(Pixel(original, 188, 90), Pixel(withMarkA, 188, 90), "uncovered mark inside the blur still renders");
+        Assert.AreEqual(Color(0, 0, 0), Pixel(withMarkA, 120, 90), "the black box remains opaque black");
+
+        // A text layer listed ABOVE a black box is not covered by it and still blurs under a higher blur.
+        var aboveA = Composed(original, black, labelA, blur1);
+        var aboveB = Composed(original, black, labelB, blur1);
+        Assert.IsFalse(aboveA.Pixels.SequenceEqual(aboveB.Pixels), "text above a black box is not masked by the lower black box");
+    }
+
+    [TestMethod]
+    public void ARangedBlackBoxMasksLowerLayersOnlyOnFramesItsRangeAdmits()
+    {
+        var original = Frame(240, 140, (_, _) => Gray(128));
+        var white = new Rgba(255, 255, 255, 255);
+        var labelA = new TextLayer(TextPreset.Label, "AAA", "Segoe UI", 24, white, Outline.None, new(80, 55, 60, 30), 0, null);
+        var labelB = labelA with { Text = "III" };
+        var blur = Blur(new(60, 50, 120, 40));
+        var rangedBlack = new HideLayer(new(70, 45, 80, 50), HideKind.Black, new FrameRange(1, 1));
+        var listA = new LayerList([labelA, blur, rangedBlack]);
+        var listB = new LayerList([labelB, blur, rangedBlack]);
+
+        var frame0A = Compositions.Compose(original, listA, frameIndex: 0).Frame;
+        var frame0B = Compositions.Compose(original, listB, frameIndex: 0).Frame;
+        var frame1A = Compositions.Compose(original, listA, frameIndex: 1).Frame;
+        var frame1B = Compositions.Compose(original, listB, frameIndex: 1).Frame;
+
+        Assert.IsFalse(frame0A.Pixels.SequenceEqual(frame0B.Pixels), "on frame 0 the black box is inactive so lower text renders and blurs");
+        Assert.AreNotEqual(Color(0, 0, 0), Pixel(frame0A, 100, 70), "frame 0 is not blacked out");
+        CollectionAssert.AreEqual(frame1A.Pixels, frame1B.Pixels, "on frame 1 the active black box prevents lower text from leaking through blur");
+        Assert.AreEqual(Color(0, 0, 0), Pixel(frame1A, 100, 70), "frame 1 is black inside the box");
+    }
+
+    [TestMethod]
+    public void SuccessiveBlursPreserveOutsideBlurEnergyWhileKeepingCoveredLowerInkSilent()
+    {
+        var original = Frame(240, 140, (_, _) => Gray(60));
+        var white = new Rgba(255, 255, 255, 255);
+        var outsideMark = new DrawMarkLayer(MarkKind.Marker, [new(62, 70), new(72, 70)], null, white, Thickness.Thick, null);
+        var coveredMark = new DrawMarkLayer(MarkKind.Pen, [new(110, 70), new(140, 70)], null, white, Thickness.Thick, null);
+        var blur1 = Blur(new(50, 50, 130, 40));
+        var blur2 = Blur(new(50, 50, 130, 40));
+        var black = new HideLayer(new(90, 45, 70, 50), HideKind.Black, null);
+
+        var withoutCovered = Composed(original, outsideMark, blur1, blur2, black);
+        var withCovered = Composed(original, outsideMark, coveredMark, blur1, blur2, black);
+        var noOutside = Composed(original, blur1, blur2, black);
+
+        CollectionAssert.AreEqual(withoutCovered.Pixels, withCovered.Pixels, "covered ink adds zero leakage across successive blurs");
+        Assert.IsFalse(withoutCovered.Pixels.SequenceEqual(noOutside.Pixels), "outside mark's blur energy survives across successive blurs");
+        Assert.AreEqual(Color(0, 0, 0), Pixel(withCovered, 120, 70), "black box stays opaque black");
+    }
+
     private static MediaFrame VerticalSplit(int width) => Frame(width, 96, (x, _) => Gray(x < 64 ? (byte)20 : (byte)240));
 
     private static (byte B, byte G, byte R) Gray(byte luminance) => (luminance, luminance, luminance);

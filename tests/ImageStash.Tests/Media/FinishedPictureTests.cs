@@ -583,6 +583,66 @@ public sealed class FinishedPictureTests
         Assert.IsTrue(Pixels(frames[1]).Any(pixel => Near(pixel, Lime, 40)), "in the second");
     }
 
+    [TestMethod]
+    [SupportedOSPlatform("windows")]
+    public void ZeroLayerEstimateReportsTheHashVerifiedOriginalFileLengthAcrossAllFormatsWhileLayersUseTheEncoder()
+    {
+        using var scratch = new ScratchFolder();
+        var webpGradient = scratch.File("gradient.webp");
+        using (var bitmap = new SKBitmap(new SKImageInfo(512, 384, SKColorType.Bgra8888, SKAlphaType.Unpremul)))
+        {
+            for (var y = 0; y < 384; y++)
+            {
+                for (var x = 0; x < 512; x++)
+                {
+                    bitmap.SetPixel(x, y, new SKColor((byte)(x / 2), (byte)(y / 2), (byte)((x + y) % 256)));
+                }
+            }
+
+            using var data = bitmap.Encode(SKEncodedImageFormat.Webp, 65);
+            File.WriteAllBytes(webpGradient, data.ToArray());
+        }
+
+        foreach (var (path, format) in new[]
+        {
+            (MediaFixtures.Path("still.png"), ImageFormat.Png),
+            (MediaFixtures.Path("progressive.jpg"), ImageFormat.Jpeg),
+            (MediaFixtures.Path("still.gif"), ImageFormat.Gif),
+            (MediaFixtures.Path("animated.gif"), ImageFormat.Gif),
+            (webpGradient, ImageFormat.Png),
+            (MediaFixtures.Path("animated.webp"), ImageFormat.Gif),
+        })
+        {
+            var expectedLength = new FileInfo(path).Length;
+            var empty = Estimate(path, LayerList.Empty, format);
+            Assert.IsTrue(empty.Succeeded, $"{Path.GetFileName(path)}: {empty.Failure?.Sentence}");
+            Assert.AreEqual(expectedLength, empty.Value, $"{Path.GetFileName(path)} zero-layer estimate must equal original file byte length");
+        }
+
+        // Adding a layer switches back to the shared encoder path (larger PNG for the compact WebP gradient).
+        var halfShrunk = Estimate(webpGradient, List(new ShrinkLayer(Shrink.Half)), ImageFormat.Png);
+        Assert.IsTrue(halfShrunk.Succeeded, halfShrunk.Failure?.Sentence);
+        Assert.IsGreaterThan(new FileInfo(webpGradient).Length * 2, halfShrunk.Value, "edited WebP estimate uses the PNG encoder");
+
+        // Hash mismatch on empty layers is still refused by name (never reading another file's FileInfo.Length).
+        var wrongHash = SHA256.HashData(MediaFixtures.Bytes("photo.jpg"));
+        var swapped = FinishedPicture.Estimate(webpGradient, wrongHash, Item, LayerList.Empty, ImageFormat.Png, TestStash.ShortRetry);
+        Assert.AreEqual(new Failure("Read the picture", Item, MediaDecoder.ChangedReason), swapped.Failure);
+
+        // Held file and cancellation are honored on empty layers too.
+        var heldPath = scratch.File("held.webp");
+        File.Copy(webpGradient, heldPath);
+        var heldHash = SHA256.HashData(File.ReadAllBytes(heldPath));
+        var held = HeldFiles.WhileLocked(heldPath, () =>
+            FinishedPicture.Estimate(heldPath, heldHash, Item, LayerList.Empty, ImageFormat.Png, TestStash.ShortRetry));
+        Assert.AreEqual(new Failure("Read the picture", Item, HeldFileRetry.HeldReason), held.Failure);
+
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        var aborted = FinishedPicture.Estimate(webpGradient, heldHash, Item, LayerList.Empty, ImageFormat.Png, TestStash.ShortRetry, cancelled.Token);
+        Assert.AreEqual(new Failure(Action, Item, "the estimate was cancelled"), aborted.Failure);
+    }
+
     private static Outcome<MediaFacts> Render(string original, LayerList layers, ImageFormat format, string work)
     {
         var rendered = FinishedPicture.Render(original, Item, layers, format, work, TestStash.ShortRetry);

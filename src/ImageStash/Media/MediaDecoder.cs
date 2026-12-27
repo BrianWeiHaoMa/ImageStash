@@ -74,6 +74,9 @@ public sealed partial class MediaDecoder : IDisposable
     /// <summary>One for a still: a PNG, a JPEG, or a GIF or WebP with a single frame.</summary>
     public int FrameCount { get; }
 
+    /// <summary>The opened file's measured byte length, taken on the same read-only handle that <see cref="Sha256"/> hashed when opened hashing (G24).</summary>
+    public long ByteLength => source.ByteLength;
+
     /// <summary>
     /// Opened hashing, the SHA-256 of the file every frame is decoded from, taken over the handle the codec reads, so a
     /// rename that puts another file at the path changes nothing it answers (G12); null when opened without hashing.
@@ -534,13 +537,15 @@ public sealed partial class MediaDecoder : IDisposable
     }
 
     /// <summary>An open file, checked whole, with its codec reading it through the guard.</summary>
-    internal sealed class Source(SKCodec codec, CodecStream stream, ImageFormat format, SourceIdentity? identity = null) : IDisposable
+    internal sealed class Source(SKCodec codec, CodecStream stream, ImageFormat format, long byteLength, SourceIdentity? identity = null) : IDisposable
     {
         public SKCodec Codec { get; } = codec;
 
         public CodecStream Stream { get; } = stream;
 
         public ImageFormat Format { get; } = format;
+
+        public long ByteLength { get; } = byteLength;
 
         public SourceIdentity? Identity { get; } = identity;
 
@@ -572,6 +577,7 @@ public sealed partial class MediaDecoder : IDisposable
                 fileIdentity = identify?.Invoke(file);
                 var identity = SourceIdentity.Of(file);
                 sha256 = hash ? Sha256Of(file) : null;
+                var byteLength = hash ? file.Position : file.Length;
                 var format = TruncationCheck.WholeFormat(file, out var gifImageBlocks);
                 if (format is null)
                 {
@@ -615,7 +621,7 @@ public sealed partial class MediaDecoder : IDisposable
                     return null;
                 }
 
-                return new Source(codec, guarded, format.Value, identity);
+                return new Source(codec, guarded, format.Value, byteLength, identity);
             }
             catch
             {

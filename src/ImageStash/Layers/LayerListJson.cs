@@ -111,16 +111,18 @@ internal static class LayerListJson
                 }
                 else
                 {
-                    json.WriteStartArray("points");
-                    foreach (var point in mark.Points)
+                    WritePoints(json, "points", mark.Points);
+                    // G31: single-run strokes keep writing "points" alone; multi-run Pen/Marker marks also write "runs".
+                    if (mark.Kind is MarkKind.Pen or MarkKind.Marker && mark.Runs.Count > 1)
                     {
-                        json.WriteStartArray();
-                        json.WriteNumberValue(point.X);
-                        json.WriteNumberValue(point.Y);
+                        json.WriteStartArray("runs");
+                        foreach (var run in mark.Runs)
+                        {
+                            WritePointArray(json, run);
+                        }
+
                         json.WriteEndArray();
                     }
-
-                    json.WriteEndArray();
                 }
 
                 json.WriteString("color", Hex(mark.Color));
@@ -157,6 +159,26 @@ internal static class LayerListJson
         {
             WriteNumbers(json, "range", r.First, r.Last);
         }
+    }
+
+    private static void WritePoints(Utf8JsonWriter json, string name, IReadOnlyList<PixelPoint> points)
+    {
+        json.WritePropertyName(name);
+        WritePointArray(json, points);
+    }
+
+    private static void WritePointArray(Utf8JsonWriter json, IReadOnlyList<PixelPoint> points)
+    {
+        json.WriteStartArray();
+        foreach (var point in points)
+        {
+            json.WriteStartArray();
+            json.WriteNumberValue(point.X);
+            json.WriteNumberValue(point.Y);
+            json.WriteEndArray();
+        }
+
+        json.WriteEndArray();
     }
 
     private static void WriteNumbers(Utf8JsonWriter json, string name, params int[] numbers)
@@ -196,9 +218,33 @@ internal static class LayerListJson
                 return new HideLayer(fields.Rect("rect"), fields.Named("style", HideStyles), fields.Range("range", optional: true));
             case "mark":
                 var mark = fields.Named("mark", Marks);
-                return mark == MarkKind.Box
-                    ? new DrawMarkLayer(mark, [], fields.Rect("rect"), fields.Color("color"), fields.Named("thickness", Thicknesses), fields.Range("range", optional: true))
-                    : new DrawMarkLayer(mark, fields.Points("points"), null, fields.Color("color"), fields.Named("thickness", Thicknesses), fields.Range("range", optional: true));
+                if (mark is MarkKind.Box or MarkKind.Arrow)
+                {
+                    fields.Forbid("runs");
+                }
+
+                if (mark == MarkKind.Box)
+                {
+                    return new DrawMarkLayer(mark, [], fields.Rect("rect"), fields.Color("color"), fields.Named("thickness", Thicknesses), fields.Range("range", optional: true));
+                }
+
+                if (mark is MarkKind.Pen or MarkKind.Marker && fields.Has("runs"))
+                {
+                    var runs = fields.Runs("runs");
+                    if (fields.Has("points"))
+                    {
+                        var points = fields.Points("points");
+                        var flattened = runs.SelectMany(run => run).ToList();
+                        if (points.Count < 2 || !points.SequenceEqual(flattened))
+                        {
+                            throw new Malformed($"layer {number} ({kind.GetString()}) has \"points\" that do not match \"runs\"");
+                        }
+                    }
+
+                    return new DrawMarkLayer(mark, [], null, fields.Color("color"), fields.Named("thickness", Thicknesses), fields.Range("range", optional: true)) { Runs = runs };
+                }
+
+                return new DrawMarkLayer(mark, fields.Points("points"), null, fields.Color("color"), fields.Named("thickness", Thicknesses), fields.Range("range", optional: true));
             case "crop":
                 return new CropLayer(fields.Rect("rect"));
             case "trim":
@@ -262,6 +308,16 @@ internal static class LayerListJson
             return new FrameRange(n[0], n[1]);
         }
 
+        public bool Has(string name) => layer.TryGetProperty(name, out _);
+
+        public void Forbid(string name)
+        {
+            if (layer.TryGetProperty(name, out _))
+            {
+                throw new Malformed($"{label} cannot have \"{name}\"");
+            }
+        }
+
         public IReadOnlyList<PixelPoint> Points(string name)
         {
             var points = new List<PixelPoint>();
@@ -272,6 +328,29 @@ internal static class LayerListJson
             }
 
             return points;
+        }
+
+        public IReadOnlyList<IReadOnlyList<PixelPoint>> Runs(string name)
+        {
+            var runs = new List<IReadOnlyList<PixelPoint>>();
+            foreach (var runElement in Get(name, JsonValueKind.Array, "a list of runs").EnumerateArray())
+            {
+                if (runElement.ValueKind != JsonValueKind.Array)
+                {
+                    throw Wrong(name, "a list of runs");
+                }
+
+                var run = new List<PixelPoint>();
+                foreach (var point in runElement.EnumerateArray())
+                {
+                    var n = Ints(point, 2) ?? throw Wrong(name, "a list of runs");
+                    run.Add(new PixelPoint(n[0], n[1]));
+                }
+
+                runs.Add(run);
+            }
+
+            return runs;
         }
 
         private JsonElement Get(string name, JsonValueKind kind, string expected) =>

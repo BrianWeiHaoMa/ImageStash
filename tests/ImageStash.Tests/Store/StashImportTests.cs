@@ -804,6 +804,49 @@ public sealed partial class StashImportTests
         Assert.IsEmpty(target.RecycleBin.Asked);
     }
 
+    [TestMethod]
+    public async Task MultiRunAndLegacyPointsOnlyMarksRoundTripThroughExportAndImportAtSchemaVersion7()
+    {
+        Assert.AreEqual(7, StoreSchema.CurrentVersion, "multi-run marks travel in schema version 7 (G31)");
+        using var source = new TestStash();
+        var sourceStore = await source.OpenCleanly();
+        var multiItem = await source.ImportFixture("multi", "still.png");
+        var legacyItem = await source.ImportFixture("legacy", "photo.jpg");
+
+        var multiLayers = new ImageStash.Layers.LayerList(
+        [
+            new ImageStash.Layers.DrawMarkLayer(ImageStash.Layers.MarkKind.Pen, [], null, new(200, 30, 30, 255), ImageStash.Layers.Thickness.Thin, null)
+            {
+                Runs = [[new(4, 10), new(4, 0)], [new(60, 40), new(50, 40)]],
+            },
+        ]);
+        var legacyLayers = new ImageStash.Layers.LayerList(
+        [
+            new ImageStash.Layers.DrawMarkLayer(ImageStash.Layers.MarkKind.Marker, [new(6, 6), new(24, 6)], null, new(255, 235, 59, 255), ImageStash.Layers.Thickness.Medium, null),
+        ]);
+        var multiEdit = (await sourceStore.ForEdit(multiItem.Id)).Value!;
+        var legacyEdit = (await sourceStore.ForEdit(legacyItem.Id)).Value!;
+        Assert.IsTrue((await ImageStash.Editor.SavedEdit.Save(sourceStore, multiItem, multiEdit, multiLayers, FinishedPicture.Render, TestStash.ShortRetry)).Succeeded);
+        Assert.IsTrue((await ImageStash.Editor.SavedEdit.Save(sourceStore, legacyItem, legacyEdit, legacyLayers, FinishedPicture.Render, TestStash.ShortRetry)).Succeeded);
+        Assert.DoesNotContain("\"runs\"", legacyLayers.ToJson(), "single-run marks stay points-only");
+        Assert.Contains("\"runs\"", multiLayers.ToJson(), "multi-run marks carry runs alongside points");
+
+        var archive = await Export(source, Keeper(source));
+        using var target = new TestStash();
+        var targetStore = await Target(target);
+        var imported = await targetStore.Import(Keeper(target), archive);
+        Assert.IsTrue(imported.Succeeded, imported.Failure?.ToString());
+
+        target.Close();
+        var reopened = (await target.Open()).Store!;
+        var importedMulti = (await reopened.ForEdit(multiItem.Id)).Value!;
+        var importedLegacy = (await reopened.ForEdit(legacyItem.Id)).Value!;
+        Assert.AreEqual(multiLayers, importedMulti.Layers);
+        Assert.HasCount(2, ((ImageStash.Layers.DrawMarkLayer)importedMulti.Layers.Layers.Single()).Runs);
+        Assert.AreEqual(legacyLayers, importedLegacy.Layers);
+        Assert.HasCount(1, ((ImageStash.Layers.DrawMarkLayer)importedLegacy.Layers.Layers.Single()).Runs);
+    }
+
     // Opens the stash with three items of its own, as the stash an import replaces.
     private static async Task<StashStore> Target(TestStash stash)
     {

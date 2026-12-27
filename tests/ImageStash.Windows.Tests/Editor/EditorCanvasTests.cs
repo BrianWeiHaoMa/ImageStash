@@ -182,6 +182,52 @@ public sealed class EditorCanvasTests
     }
 
     [TestMethod]
+    public async Task AMultiRunPenDragTravellingOutsideLeavesInteriorUntouchedAndSelectsAndMovesAsOneMark()
+    {
+        using var shown = ShownWindow.Open();
+        using var editor = new ShownEditor(shown);
+        var items = await shown.OpenStash(shown.Picture("grey.png", 64, 48, (_, _) => TextFieldTests.Grey));
+        await EditorOverlayTests.Open(shown, items[0]);
+        var grey = Argb(TextFieldTests.Grey);
+
+        TrayDesktop.Run(() =>
+        {
+            editor.Choose("Draw");
+            editor.Choose("Pen");
+            editor.Choose("#2F6BFF");
+            editor.Choose("Thin");
+            editor.Press(editor.OnCanvas(4.5, 10.5));
+            editor.Move(editor.OnCanvas(4.5, -6));
+            editor.Move(editor.OnCanvas(70, -6));
+            editor.Move(editor.OnCanvas(70, 40.5));
+            editor.Move(editor.OnCanvas(50.5, 40.5));
+            editor.Release(editor.OnCanvas(50.5, 40.5));
+            var mark = (DrawMarkLayer)editor.Session!.Layers.Layers.Single();
+            Assert.HasCount(2, mark.Runs, "leaving and re-entering across edges keeps two disconnected runs in one mark");
+            ShownWindow.Tap(editor.Canvas, Key.Escape);
+        });
+
+        var rendered = await RenderedWindow.Of(shown);
+        var picture = TrayDesktop.Get(editor.PictureInRendering);
+        var scale = picture.Width / 64;
+        Assert.AreEqual(grey, rendered.At((int)(picture.X + 34 * scale), (int)(picture.Y + 20 * scale)), "the interior between disconnected runs stays untouched");
+
+        TrayDesktop.Run(() =>
+        {
+            editor.Click(34 / 64d, 20 / 48d);
+            Assert.IsNull(editor.Session!.Selected, "clicking empty interior between runs selects nothing");
+            editor.Click(56 / 64d, 40 / 48d);
+            Assert.AreEqual(0, editor.Session.Selected, "clicking either run selects the one mark");
+            var before = ((DrawMarkLayer)editor.Session.Layers.Layers[0]).Runs.Select(r => r[0]).ToArray();
+            var by = (int)Math.Ceiling(editor.OnOriginal(6));
+            editor.Drag(editor.OnCanvas(56, 40), editor.OnCanvas(56 - by, 40 - by));
+            var after = ((DrawMarkLayer)editor.Session.Layers.Layers[0]).Runs.Select(r => r[0]).ToArray();
+            Assert.AreNotEqual(before[0], after[0], "first run moves with the mark");
+            Assert.AreNotEqual(before[1], after[1], "second run moves with the mark");
+        });
+    }
+
+    [TestMethod]
     public async Task CompareHeldByItsButtonOrCShowsTheOriginalAloneAndLetGoTheLayersAgain()
     {
         using var shown = ShownWindow.Open();

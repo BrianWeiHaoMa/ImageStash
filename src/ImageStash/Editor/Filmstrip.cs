@@ -63,9 +63,12 @@ public sealed class Filmstrip : Control
 
     private IBrush? BarBackground => DrawnLook.Wash(HandleBrush, 0.22);
     private readonly Action<Failure> failed;
-    private readonly List<Bitmap> cells = [];
+    private readonly FilmstripCache<Bitmap> cache;
     private EditorSession? session;
     private bool failureNamed;
+    private double lastSyncedWidth = double.NaN;
+    private double lastSyncedScaling = double.NaN;
+    private int lastSyncedCount = -1;
 
     /// <summary>The frame a press on the cells, or the drag it began, asked for last; null while no press is on them.</summary>
     private int? sought;
@@ -78,6 +81,7 @@ public sealed class Filmstrip : Control
 
     private bool heldWhileHidden;
     private bool cellAllocationFailed;
+    private bool detached;
     private TopLevel? window;
 
     /// <param name="failed">Told, once a session, of a frame the editor could not read (G35).</param>
@@ -85,6 +89,10 @@ public sealed class Filmstrip : Control
     {
         look = new DrawnLook(this);
         this.failed = failed;
+        cache = new FilmstripCache<Bitmap>(
+            ClipTimeline.MaxVisibleThumbnails,
+            frame => FrameBitmap.TryOf(frame, Subject()),
+            bitmap => bitmap.Dispose());
         Height = LaneHeight + CellsHeight;
         ClipToBounds = true;
         IsVisible = false;
@@ -95,8 +103,11 @@ public sealed class Filmstrip : Control
         AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
     }
 
-    /// <summary>The thumbnails drawn so far, in frame order, as the screen draws them.</summary>
-    public IReadOnlyList<Bitmap> Cells => cells;
+    /// <summary>The visible cell bitmaps currently cached for the strip, bounded by <see cref="ClipTimeline.MaxVisibleThumbnails"/> (R7).</summary>
+    public IReadOnlyList<Bitmap> Cells => cache.ActiveBitmaps;
+
+    /// <summary>Peak count of cached cell bitmaps held across this control's lifetime (R7).</summary>
+    internal int PeakCachedCells => cache.PeakCount;
 
     /// <summary>The number of cells: the frames the editor can show.</summary>
     public int CellCount => session?.FrameCount ?? 0;
@@ -120,12 +131,9 @@ public sealed class Filmstrip : Control
         holding = null;
         heldWhileHidden = false;
         cellAllocationFailed = false;
-        foreach (var bitmap in cells)
-        {
-            bitmap.Dispose();
-        }
-
-        cells.Clear();
+        detached = false;
+        cache.Clear();
+        ResetSyncedGeometry();
         IsVisible = next is { Animated: true };
         if (next is { Animated: true })
         {
@@ -138,10 +146,10 @@ public sealed class Filmstrip : Control
     }
 
     /// <summary>Where frame <paramref name="index"/>'s cell begins, in the strip's units.</summary>
-    public double CellLeft(int index) => CellCount < 1 ? 0 : Bounds.Width * index / CellCount;
+    public double CellLeft(int index) => FilmstripCells.CellLeft(index, CellCount, Bounds.Width);
 
     /// <summary>Where frame <paramref name="index"/>'s cell ends, in the strip's units.</summary>
-    public double CellRight(int index) => CellCount < 1 ? 0 : Bounds.Width * (index + 1) / CellCount;
+    public double CellRight(int index) => FilmstripCells.CellRight(index, CellCount, Bounds.Width);
 
     /// <summary>The frame whose cell is under <paramref name="x"/>, the first or the last beyond the strip's ends.</summary>
     public int FrameAt(double x) =>
@@ -170,23 +178,22 @@ public sealed class Filmstrip : Control
         // Each cell's edges on whole device pixels, so neighbours meet without a seam; a clip with more frames than the
         // strip has device pixels gives cells under one, which are taken together until they span a pixel, the first of
         // them filling it, so no pixel of the strip is left without a frame.
-        for (var index = 0; index < count;)
+        var spans = FilmstripCells.VisibleSpans(count, Bounds.Width, scaling);
+        var requested = FilmstripCells.SelectRequestedFrames(spans, ClipTimeline.MaxVisibleThumbnails);
+        if (Bounds.Width != lastSyncedWidth || scaling != lastSyncedScaling || count != lastSyncedCount
+            || (!cellAllocationFailed && NeedsCacheSync(shown, requested)))
         {
-            var left = Snapped(CellLeft(index), scaling);
-            var last = index;
-            while (last + 1 < count && Snapped(CellRight(last), scaling) <= left)
-            {
-                last++;
-            }
+            SyncVisible(shown, count, Bounds.Width, scaling, spans, requested);
+        }
 
-            var right = Snapped(CellRight(last), scaling);
-            var slot = shown.ThumbnailSlot(index);
-            if (slot < cells.Count && right > left)
+        for (var i = 0; i < spans.Count; i++)
+        {
+            var span = spans[i];
+            var frameIndex = FilmstripCells.FrameForSpan(i, spans.Count, requested);
+            if (shown.ThumbnailFor(frameIndex) is { } frame && cache.Get(frame) is { } bitmap)
             {
-                DrawFilling(context, cells[slot], new Rect(left, strip.Top, right - left, strip.Height));
+                DrawFilling(context, bitmap, new Rect(span.Left, strip.Top, span.Right - span.Left, strip.Height));
             }
-
-            index = last + 1;
         }
 
         DrawRanges(context, shown, strip, dark, scaling);
@@ -289,13 +296,29 @@ public sealed class Filmstrip : Control
         Hold(null, release: true);
     }
 
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == BoundsProperty && session is { Animated: true })
+        {
+            Follow();
+        }
+    }
+
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        detached = false;
         window = TopLevel.GetTopLevel(this);
         if (window is not null)
         {
             window.PropertyChanged += OnWindowChanged;
+            window.ScalingChanged += OnScalingChanged;
+        }
+
+        if (session is { Animated: true })
+        {
+            Follow();
         }
     }
 
@@ -304,13 +327,17 @@ public sealed class Filmstrip : Control
         if (window is not null)
         {
             window.PropertyChanged -= OnWindowChanged;
+            window.ScalingChanged -= OnScalingChanged;
         }
 
         window = null;
+        detached = true;
+        cache.Clear();
+        ResetSyncedGeometry();
         base.OnDetachedFromVisualTree(e);
     }
 
-    private static double Snapped(double units, double scaling) => Math.Round(units * scaling) / scaling;
+    private static double Snapped(double units, double scaling) => FilmstripCells.Snapped(units, scaling);
 
     /// <summary>What the bar over the filmstrip names its layer by: a text's first line, a hide's style, a mark's kind.</summary>
     private static string BarWords(Layer layer) => layer switch
@@ -458,36 +485,19 @@ public sealed class Filmstrip : Control
         }
     }
 
-    /// <summary>The thumbnails that have arrived turned into bitmaps, a failure named once, and the strip drawn again.</summary>
+    /// <summary>The visible thumbnails turned into bounded bitmaps, a failure named once, and the strip drawn again.</summary>
     private void Follow()
     {
-        if (session is not { } shown)
+        if (detached || session is not { } shown)
         {
             return;
         }
 
-        if (!cellAllocationFailed)
-        {
-            var thumbnails = shown.Thumbnails;
-            var subject = shown.Item.Name.Length > 0 ? shown.Item.Name : shown.Item.FileName;
-            for (var index = cells.Count; index < thumbnails.Count; index++)
-            {
-                var built = FrameBitmap.TryOf(thumbnails[index], subject);
-                if (!built.Succeeded)
-                {
-                    cellAllocationFailed = true;
-                    if (!failureNamed)
-                    {
-                        failureNamed = true;
-                        failed(built.Failure);
-                    }
-
-                    break;
-                }
-
-                cells.Add(built.Value!);
-            }
-        }
+        var count = CellCount;
+        var scaling = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
+        var spans = FilmstripCells.VisibleSpans(count, Bounds.Width, scaling);
+        var requested = FilmstripCells.SelectRequestedFrames(spans, ClipTimeline.MaxVisibleThumbnails);
+        SyncVisible(shown, count, Bounds.Width, scaling, spans, requested);
 
         if (shown.FramesFailure is { } failure && !failureNamed)
         {
@@ -496,6 +506,77 @@ public sealed class Filmstrip : Control
         }
 
         InvalidateVisual();
+    }
+
+    private void SyncVisible(
+        EditorSession shown,
+        int count,
+        double width,
+        double scaling,
+        IReadOnlyList<FilmstripSpan> spans,
+        int[] requested)
+    {
+        lastSyncedWidth = width;
+        lastSyncedScaling = scaling;
+        lastSyncedCount = count;
+        if (spans.Count == 0)
+        {
+            cache.Clear();
+            return;
+        }
+
+        shown.RequestVisibleThumbnails(requested);
+        var needed = new List<MediaFrame>(requested.Length);
+        for (var i = 0; i < requested.Length; i++)
+        {
+            if (shown.ThumbnailFor(requested[i]) is { } frame)
+            {
+                needed.Add(frame);
+            }
+        }
+
+        var synced = cache.Sync(needed, allocate: !cellAllocationFailed);
+        if (!synced.Succeeded)
+        {
+            cellAllocationFailed = true;
+            if (!failureNamed)
+            {
+                failureNamed = true;
+                failed(synced.Failure);
+            }
+        }
+    }
+
+    private bool NeedsCacheSync(EditorSession shown, int[] requested)
+    {
+        for (var i = 0; i < requested.Length; i++)
+        {
+            if (shown.ThumbnailFor(requested[i]) is { } frame && cache.Get(frame) is null)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private string Subject() => session is { } shown
+        ? (shown.Item.Name.Length > 0 ? shown.Item.Name : shown.Item.FileName)
+        : "";
+
+    private void ResetSyncedGeometry()
+    {
+        lastSyncedWidth = double.NaN;
+        lastSyncedScaling = double.NaN;
+        lastSyncedCount = -1;
+    }
+
+    private void OnScalingChanged(object? sender, EventArgs e)
+    {
+        if (session is { Animated: true })
+        {
+            Follow();
+        }
     }
 
     /// <summary>Hidden or minimised, the window holds a play going on, as a pause does; shown again, it lets it go on (G6).</summary>

@@ -45,11 +45,26 @@ public sealed partial class EditorSession
     /// <summary>Whether <see cref="FrameTimes"/> holds every frame the editor can show: the read has ended, or there is none to make.</summary>
     public bool TimelineComplete => timeline?.Complete ?? true;
 
-    /// <summary>The filmstrip's retained thumbnails read so far, in frame order, capped to <see cref="ClipTimeline.MaxThumbnails"/> slots (R7).</summary>
+    /// <summary>The filmstrip's retained baseline thumbnails read so far, in frame order, capped to <see cref="ClipTimeline.MaxThumbnails"/> slots (R7).</summary>
     public IReadOnlyList<MediaFrame> Thumbnails => timeline?.Thumbnails ?? [];
 
     /// <summary>The index in <see cref="Thumbnails"/> representing frame <paramref name="frameIndex"/> on the filmstrip (G22, R7).</summary>
     public int ThumbnailSlot(int frameIndex) => ClipTimeline.SlotFor(frameIndex, ClipFrames);
+
+    /// <summary>The best available thumbnail for <paramref name="frameIndex"/> (exact visible or baseline frame, else nearest loaded fallback; G22, R7).</summary>
+    public MediaFrame? ThumbnailFor(int frameIndex) => timeline?.ThumbnailFor(frameIndex);
+
+    /// <summary>Whether both the baseline timeline pass and any requested visible-cell thumbnail pass have settled.</summary>
+    public bool VisibleThumbnailsComplete => timeline?.VisibleComplete ?? true;
+
+    /// <summary>Declares the distinct frame indices the filmstrip currently shows so long alternating clips surface distinct visible cells within R7 bounds.</summary>
+    public void RequestVisibleThumbnails(IReadOnlyList<int> frames) => timeline?.RequestVisible(frames);
+
+    /// <summary>Total thumbnail frame buffers currently held by the clip timeline (baseline + visible, R7).</summary>
+    internal int RetainedThumbnailsHeld => timeline?.RetainedCount ?? 0;
+
+    /// <summary>Peak thumbnail frame buffer count held by the clip timeline over this session (R7).</summary>
+    internal int PeakRetainedThumbnailsHeld => timeline?.PeakRetainedCount ?? 0;
 
     /// <summary>The filmstrip's busy state in words naming the item while its frames are being read, else null (G35).</summary>
     public string? FramesBusy => timeline is { Complete: false } && !closed ? $"Reading the frames of “{Subject}”…" : null;
@@ -133,7 +148,10 @@ public sealed partial class EditorSession
         var currentShown = oldPlayer.Shown;
         var hadFailure = FramesFailure is not null;
         var currentCount = hadFailure ? ClipFrames : oldPlayer.Count;
-        var oldTimeline = timeline is { Complete: false } || hadFailure ? timeline : null;
+        var currentTimeline = timeline;
+        var restartTimeline = currentTimeline is { Complete: false } || hadFailure;
+        var oldTimeline = restartTimeline ? currentTimeline : null;
+        var previousRequested = currentTimeline?.RequestedVisible;
 
         Interlocked.Increment(ref playerGeneration);
         oldPlayer.Dispose();
@@ -163,6 +181,17 @@ public sealed partial class EditorSession
         }
 
         var nextSubject = ItemQueries.Named(next.Item.Name, next.Item.FileName);
+        if (!restartTimeline && currentTimeline is not null)
+        {
+            // Drain any in-flight visible pass on the old item's original and switch future visible reads to the new copy.
+            await currentTimeline.Retarget(next.OriginalPath, next.OriginalSha256, nextSubject);
+        }
+
+        if (closed)
+        {
+            return Outcome.Done;
+        }
+
         var opened = await Task.Run(() => MediaDecoder.OpenOriginal(next.OriginalPath, nextSubject, heldFileRetry, next.OriginalSha256));
         if (!opened.Succeeded)
         {
@@ -185,7 +214,13 @@ public sealed partial class EditorSession
         PlayKept();
         if (oldTimeline is not null)
         {
-            timeline = StartTimeline(next, nextSubject, nextPlayer);
+            var nextTimeline = StartTimeline(next, nextSubject, nextPlayer);
+            if (previousRequested is { Length: > 0 })
+            {
+                nextTimeline.RequestVisible(previousRequested);
+            }
+
+            timeline = nextTimeline;
         }
 
         if (wasPlaying)
@@ -256,6 +291,50 @@ public sealed partial class EditorSession
 
                     FramesFailed(failure);
                     FrameChanged?.Invoke();
+                });
+            },
+            failure =>
+            {
+                if (generation != Volatile.Read(ref timelineGeneration) || closed)
+                {
+                    return;
+                }
+
+                // If a rename moved the original while the visible pass opened it, Reread updates the path and retries;
+                // otherwise name the failure once (G35) without truncating frames already read.
+                if (failure.Reason == MediaDecoder.ChangedReason)
+                {
+                    var previousPath = Edit.OriginalPath;
+                    _ = Task.Run(async () =>
+                    {
+                        var reread = await Reread();
+                        if (generation != Volatile.Read(ref timelineGeneration) || closed)
+                        {
+                            return;
+                        }
+
+                        if (reread.Value is { } now && !string.Equals(now.OriginalPath, previousPath, StringComparison.Ordinal))
+                        {
+                            return;
+                        }
+
+                        onUiThread(() =>
+                        {
+                            if (generation == Volatile.Read(ref timelineGeneration) && !closed)
+                            {
+                                FramesFailed(failure);
+                            }
+                        });
+                    });
+                    return;
+                }
+
+                onUiThread(() =>
+                {
+                    if (generation == Volatile.Read(ref timelineGeneration) && !closed)
+                    {
+                        FramesFailed(failure);
+                    }
                 });
             });
     }

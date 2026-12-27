@@ -22,7 +22,7 @@ public sealed class LayerListTests
         CollectionAssert.AreEqual(new[] { "Box", "Fill", "Font", "FontSize", "Outline", "Preset", "Range", "Rotation", "Text" }, Fields(typeof(TextLayer)));
         CollectionAssert.AreEqual(new[] { "Fill", "Font", "FontSize", "Outline", "Text" }, Fields(typeof(CaptionBarLayer)), "no position, rotation or range");
         CollectionAssert.AreEqual(new[] { "Kind", "Range", "Rect" }, Fields(typeof(HideLayer)));
-        CollectionAssert.AreEqual(new[] { "Color", "Kind", "Points", "Range", "Rect", "Thickness" }, Fields(typeof(DrawMarkLayer)));
+        CollectionAssert.AreEqual(new[] { "Color", "Kind", "Points", "Range", "Rect", "Runs", "Thickness" }, Fields(typeof(DrawMarkLayer)));
         CollectionAssert.AreEqual(new[] { "Rect" }, Fields(typeof(CropLayer)));
         CollectionAssert.AreEqual(new[] { "Range" }, Fields(typeof(TrimLayer)));
         CollectionAssert.AreEqual(new[] { "Scale" }, Fields(typeof(ShrinkLayer)));
@@ -86,8 +86,11 @@ public sealed class LayerListTests
         ["a range ending before it starts", new Layer[] { new HideLayer(new(0, 0, 2, 2), HideKind.Blur, new(3, 2)) }, "layer 1 (hide) has a range that ends before it starts"],
         ["a range before the first frame", new Layer[] { new TrimLayer(new(-1, 2)) }, "layer 1 (trim) has a range starting before the first frame"],
         ["an arrow of three points", new Layer[] { new DrawMarkLayer(MarkKind.Arrow, [new(0, 0), new(1, 1), new(2, 2)], null, Red, Thickness.Thin, null) }, "layer 1 (arrow) does not have exactly two points"],
+        ["an arrow with two runs", new Layer[] { new DrawMarkLayer(MarkKind.Arrow, [], null, Red, Thickness.Thin, null) { Runs = [[new(0, 0)], [new(1, 1)]] } }, "layer 1 (arrow) does not have exactly two points"],
         ["a pen of one point", new Layer[] { new DrawMarkLayer(MarkKind.Pen, [new(0, 0)], null, Red, Thickness.Thin, null) }, "layer 1 (pen) has fewer than two points"],
+        ["a pen with a short second run", new Layer[] { new DrawMarkLayer(MarkKind.Pen, [], null, Red, Thickness.Thin, null) { Runs = [[new(0, 0), new(1, 1)], [new(2, 2)]] } }, "layer 1 (pen) has a run with fewer than two points"],
         ["a box with points", new Layer[] { new DrawMarkLayer(MarkKind.Box, [new(0, 0), new(1, 1)], new(0, 0, 2, 2), Red, Thickness.Thin, null) }, "layer 1 (box) has points"],
+        ["a box with runs", new Layer[] { new DrawMarkLayer(MarkKind.Box, [], new(0, 0, 2, 2), Red, Thickness.Thin, null) { Runs = [[new(0, 0), new(1, 1)]] } }, "layer 1 (box) has points"],
         ["a pen with a rectangle", new Layer[] { new DrawMarkLayer(MarkKind.Pen, [new(0, 0), new(1, 1)], new(0, 0, 2, 2), Red, Thickness.Thin, null) }, "layer 1 (pen) has a rectangle"],
         ["a thickness outside its steps", new Layer[] { new DrawMarkLayer(MarkKind.Pen, [new(0, 0), new(1, 1)], null, Red, (Thickness)3, null) }, "layer 1 (mark) has a thickness that is not one of its values"],
         ["an empty font family", new Layer[] { Text() with { Font = " " } }, "layer 1 (text) has an empty font family"],
@@ -121,6 +124,41 @@ public sealed class LayerListTests
         CollectionAssert.AreEqual(new PixelPoint[] { new(2, 2), new(20, 20) }, ((DrawMarkLayer)list.Layers[0]).Points.ToArray(), "a validated list cannot change behind it");
         Assert.AreEqual(list, LayerList.FromJson(list.ToJson(), "the audacity").Value);
         Assert.HasCount(2, changed.Points, "nor a copy made with new points");
+
+        var runA = new List<PixelPoint> { new(0, 0), new(2, 2) };
+        var runB = new List<PixelPoint> { new(8, 8), new(10, 10) };
+        var runsList = new List<IReadOnlyList<PixelPoint>> { runA, runB };
+        var multi = new DrawMarkLayer(MarkKind.Pen, [], null, Red, Thickness.Thin, null) { Runs = runsList };
+        runA.Clear();
+        runsList.Clear();
+        Assert.HasCount(2, multi.Runs);
+        Assert.HasCount(2, multi.Runs[0]);
+        var flatSamePoints = new DrawMarkLayer(MarkKind.Pen, [new(0, 0), new(2, 2), new(8, 8), new(10, 10)], null, Red, Thickness.Thin, null);
+        Assert.AreNotEqual(flatSamePoints, multi, "two runs differ from one contiguous polyline over the same points");
+
+        // Primary constructor snapshots caller points in one pass so Points and Runs always match even for a changing list.
+        var shifting = new ShiftingPointList();
+        var snapshotted = new DrawMarkLayer(MarkKind.Pen, shifting, null, Red, Thickness.Thin, null);
+        Assert.AreEqual(1, shifting.Enumerations, "constructor snapshots Points once");
+        CollectionAssert.AreEqual(snapshotted.Points.ToArray(), snapshotted.Runs.Single().ToArray());
+    }
+
+    private sealed class ShiftingPointList : IReadOnlyList<PixelPoint>
+    {
+        public int Enumerations { get; private set; }
+
+        public int Count => 2;
+
+        public PixelPoint this[int index] => index == 0 ? new(1, 1) : new(2, 1);
+
+        public IEnumerator<PixelPoint> GetEnumerator()
+        {
+            var offset = ++Enumerations == 1 ? 0 : 10;
+            yield return new PixelPoint(1 + offset, 1);
+            yield return new PixelPoint(2 + offset, 1);
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     [TestMethod]

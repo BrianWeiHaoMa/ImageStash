@@ -190,6 +190,7 @@ public sealed partial class EditorSession
         if (read.Value is { } edit)
         {
             Edit = edit;
+            timeline?.UpdatePath(edit.OriginalPath);
         }
 
         return read;

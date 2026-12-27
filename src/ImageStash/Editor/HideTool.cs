@@ -33,7 +33,7 @@ public sealed class HideTool : EditorTool
 
     public override bool Owns(Layer layer) => layer is HideLayer;
 
-    private protected override Layer? Drawn(PointF from, PointF to, IReadOnlyList<PixelPoint> visited)
+    private protected override Layer? Drawn(PointF from, PointF to, IReadOnlyList<IReadOnlyList<PixelPoint>> visitedRuns)
     {
         var picture = LayerGeometry.Picture(Session.Layers, Session.OriginalSize);
         return DragClipping.Intersects(from, to, picture) ? new HideLayer(LayerGeometry.Covering(from, to, picture), KindShown, null) : null;

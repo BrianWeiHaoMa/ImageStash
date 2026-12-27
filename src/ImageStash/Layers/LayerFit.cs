@@ -43,7 +43,7 @@ public static class LayerFit
         DrawMarkLayer { Kind: MarkKind.Box } box => Intersect(box.Rect!.Value, width, height) is { } rect
             ? box with { Rect = rect, Range = FitRange(box.Range, maxFrame) }
             : null,
-        DrawMarkLayer mark => mark with { Range = FitRange(mark.Range, maxFrame) },
+        DrawMarkLayer mark => FitMark(mark, width, height, maxFrame),
         TextLayer text => text with { Box = FitTextBox(text.Box, width, height), Range = FitRange(text.Range, maxFrame) },
         CaptionBarLayer or ShrinkLayer => layer,
         _ => layer,
@@ -106,5 +106,151 @@ public static class LayerFit
         var x = Math.Clamp(box.X, 0, width - boxWidth);
         var y = Math.Clamp(box.Y, 0, height - boxHeight);
         return new PixelRect(x, y, boxWidth, boxHeight);
+    }
+
+    private static DrawMarkLayer? FitMark(DrawMarkLayer mark, int width, int height, int maxFrame)
+    {
+        var picture = new PixelRect(0, 0, width, height);
+        var range = FitRange(mark.Range, maxFrame);
+        if (mark.Kind == MarkKind.Arrow)
+        {
+            if (ClipSegment(mark.Points[0].X + 0.5, mark.Points[0].Y + 0.5, mark.Points[1].X + 0.5, mark.Points[1].Y + 0.5, picture) is not var (ax, ay, bx, by))
+            {
+                return null;
+            }
+
+            return mark with
+            {
+                Points = [FloorPixel(ax, ay, width, height), FloorPixel(bx, by, width, height)],
+                Range = range,
+            };
+        }
+
+        var keptRuns = new List<IReadOnlyList<PixelPoint>>(mark.Runs.Count);
+        foreach (var run in mark.Runs)
+        {
+            List<PixelPoint>? current = null;
+            for (var i = 0; i < run.Count - 1; i++)
+            {
+                var (fromX, fromY) = (run[i].X + 0.5, run[i].Y + 0.5);
+                var (toX, toY) = (run[i + 1].X + 0.5, run[i + 1].Y + 0.5);
+                if (ClipSegment(fromX, fromY, toX, toY, picture) is not var (ax, ay, bx, by))
+                {
+                    FinishRun(keptRuns, ref current);
+                    continue;
+                }
+
+                current ??= [];
+                var first = FloorPixel(ax, ay, width, height);
+                if (current.Count == 0 || current[^1] != first)
+                {
+                    current.Add(first);
+                }
+
+                var second = FloorPixel(bx, by, width, height);
+                if (current[^1] != second)
+                {
+                    current.Add(second);
+                }
+
+                if (!InsideBounds(toX, toY, picture))
+                {
+                    FinishRun(keptRuns, ref current);
+                }
+            }
+
+            FinishRun(keptRuns, ref current);
+        }
+
+        if (keptRuns.Count == 0)
+        {
+            return null;
+        }
+
+        return keptRuns.Count == 1
+            ? mark with { Points = keptRuns[0], Range = range }
+            : mark with { Runs = keptRuns, Range = range };
+    }
+
+    private static void FinishRun(List<IReadOnlyList<PixelPoint>> keptRuns, ref List<PixelPoint>? current)
+    {
+        if (current is { Count: > 0 })
+        {
+            keptRuns.Add(current.Count > 1 ? current : [current[0], current[0]]);
+        }
+
+        current = null;
+    }
+
+    private static PixelPoint FloorPixel(double x, double y, int width, int height) =>
+        new(Math.Clamp((int)Math.Floor(x), 0, width - 1), Math.Clamp((int)Math.Floor(y), 0, height - 1));
+
+    /// <summary>Whether (<paramref name="x"/>, <paramref name="y"/>) lies inside the half-open bounds of <paramref name="picture"/>.</summary>
+    internal static bool InsideBounds(double x, double y, PixelRect picture) =>
+        x >= picture.X && x < (long)picture.X + picture.Width && y >= picture.Y && y < (long)picture.Y + picture.Height;
+
+    /// <summary>
+    /// Clips the segment (<paramref name="fromX"/>, <paramref name="fromY"/>) → (<paramref name="toX"/>, <paramref name="toY"/>)
+    /// against <paramref name="picture"/> using Liang-Barsky half-open bounds, rejecting exclusive-edge tangents.
+    /// </summary>
+    internal static (double Ax, double Ay, double Bx, double By)? ClipSegment(double fromX, double fromY, double toX, double toY, PixelRect picture)
+    {
+        double left = picture.X, top = picture.Y;
+        double right = (long)picture.X + picture.Width, bottom = (long)picture.Y + picture.Height;
+        double dx = toX - fromX, dy = toY - fromY;
+        double t0 = 0, t1 = 1;
+        if (!Clip(-dx, fromX - left, ref t0, ref t1)
+            || !Clip(dx, right - fromX, ref t0, ref t1)
+            || !Clip(-dy, fromY - top, ref t0, ref t1)
+            || !Clip(dy, bottom - fromY, ref t0, ref t1))
+        {
+            return null;
+        }
+
+        var (ax, ay) = (fromX + t0 * dx, fromY + t0 * dy);
+        var (bx, by) = (fromX + t1 * dx, fromY + t1 * dy);
+        if (t1 == t0)
+        {
+            return InsideBounds(ax, ay, picture) ? (ax, ay, bx, by) : null;
+        }
+
+        var (midX, midY) = ((ax + bx) / 2, (ay + by) / 2);
+        return midX >= left && midX < right && midY >= top && midY < bottom ? (ax, ay, bx, by) : null;
+    }
+
+    private static bool Clip(double p, double q, ref double t0, ref double t1)
+    {
+        if (p == 0)
+        {
+            return q >= 0;
+        }
+
+        var r = q / p;
+        if (p < 0)
+        {
+            if (r > t1)
+            {
+                return false;
+            }
+
+            if (r > t0)
+            {
+                t0 = r;
+            }
+        }
+        else
+        {
+            if (r < t0)
+            {
+                return false;
+            }
+
+            if (r < t1)
+            {
+                t1 = r;
+            }
+        }
+
+        return true;
     }
 }

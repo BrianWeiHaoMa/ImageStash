@@ -156,15 +156,42 @@ public sealed class LayerList : IEquatable<LayerList>
     {
         var name = mark.Kind.ToString().ToLowerInvariant();
         var points = mark.Points?.Count ?? 0;
-        return mark.Kind switch
+        var runs = mark.Runs;
+        var runCount = runs?.Count ?? 0;
+        switch (mark.Kind)
         {
-            MarkKind.Box when mark.Rect is null => "(box) has no rectangle",
-            MarkKind.Box when points > 0 => "(box) has points; a box is a rectangle",
-            MarkKind.Box => Area(mark.Rect!.Value, "box", "rectangle"),
-            _ when mark.Rect is not null => $"({name}) has a rectangle; a {name} is points",
-            MarkKind.Arrow when points != 2 => "(arrow) does not have exactly two points",
-            _ when points < 2 => $"({name}) has fewer than two points",
-            _ => null,
-        };
+            case MarkKind.Box when mark.Rect is null:
+                return "(box) has no rectangle";
+            case MarkKind.Box when points > 0 || runCount > 0:
+                return "(box) has points; a box is a rectangle";
+            case MarkKind.Box:
+                return Area(mark.Rect!.Value, "box", "rectangle");
+            case var _ when mark.Rect is not null:
+                return $"({name}) has a rectangle; a {name} is points";
+            case MarkKind.Arrow when runCount != 1 || points != 2:
+                return "(arrow) does not have exactly two points";
+            case MarkKind.Arrow:
+                return null;
+            default:
+                if (runs is null || runs.Count == 0)
+                {
+                    return $"({name}) has fewer than two points";
+                }
+
+                if (runs.Count == 1)
+                {
+                    return runs[0] is null || runs[0].Count < 2 ? $"({name}) has fewer than two points" : null;
+                }
+
+                foreach (var run in runs)
+                {
+                    if (run is null || run.Count < 2)
+                    {
+                        return $"({name}) has a run with fewer than two points";
+                    }
+                }
+
+                return null;
+        }
     }
 }

@@ -23,6 +23,10 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 - When `Revert to original` from a menu fails after restoring the original picture, the failure notice now also offers Undo so your layers can still be restored once the problem clears.
 - Summoning the stash window right after an interrupted `Open with…` adoption or Undo recovers now shows the repaired item on the first open without repeating the adoption notification.
 - Saving a second edit no longer waits behind or gets dropped by a previous edit's clipboard refresh while another app holds the clipboard.
+- A `Black box` now also prevents lower text and draw marks covered by it from leaking outside through overlapping single or stacked `Blur` layers, while respecting layer frame ranges.
+- The editor size estimate with no layers (on open, after Undo to empty, or after Revert) now reports the original file's measured byte length from its verified file handle instead of re-encoding it.
+- Freehand `Pen` and `Marker` drags that leave the picture and re-enter on another edge now stay disconnected strokes inside one selectable, movable, and undoable mark without drawing an unwanted line across the interior, while staying compatible with existing stashes and exports.
+- The `Trim` filmstrip now shows distinct thumbnails for individually visible cells on long alternating clips while keeping retained frame buffers and cached strip bitmaps strictly bounded across resizes and session changes.
 
 ## [0.5.0] - 2026-12-15
 

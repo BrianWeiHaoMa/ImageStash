@@ -100,6 +100,18 @@ public sealed class LayerListJsonTests
     [DataRow("""[{"kind":"mark","mark":"arrow","points":[[0,0],[1,1],[2,2]],"color":"#c81e1eff","thickness":"thin"}]""", "layer 1 (arrow) does not have exactly two points")]
     [DataRow("""[{"kind":"mark","mark":"pen","points":[[0,0]],"color":"#c81e1eff","thickness":"thin"}]""", "layer 1 (pen) has fewer than two points")]
     [DataRow("""[{"kind":"mark","mark":"pen","points":[[0,0],[1]],"color":"#c81e1eff","thickness":"thin"}]""", "layer 1 (mark) has a \"points\" that is not a list of points [x, y]")]
+    [DataRow("""[{"kind":"mark","mark":"pen","runs":[],"color":"#c81e1eff","thickness":"thin"}]""", "layer 1 (pen) has fewer than two points")]
+    [DataRow("""[{"kind":"mark","mark":"pen","runs":null,"color":"#c81e1eff","thickness":"thin"}]""", "layer 1 (mark) has a \"runs\" that is not a list of runs")]
+    [DataRow("""[{"kind":"mark","mark":"pen","runs":"bad","color":"#c81e1eff","thickness":"thin"}]""", "layer 1 (mark) has a \"runs\" that is not a list of runs")]
+    [DataRow("""[{"kind":"mark","mark":"pen","runs":[[0,0],[1,1]],"color":"#c81e1eff","thickness":"thin"}]""", "layer 1 (mark) has a \"runs\" that is not a list of runs")]
+    [DataRow("""[{"kind":"mark","mark":"pen","runs":[[[0,0],[1]]],"color":"#c81e1eff","thickness":"thin"}]""", "layer 1 (mark) has a \"runs\" that is not a list of runs")]
+    [DataRow("""[{"kind":"mark","mark":"pen","runs":[[[0,0],[1.5,1]]],"color":"#c81e1eff","thickness":"thin"}]""", "layer 1 (mark) has a \"runs\" that is not a list of runs")]
+    [DataRow("""[{"kind":"mark","mark":"pen","runs":[[[0,0],[1,1]],[[2,2]]],"color":"#c81e1eff","thickness":"thin"}]""", "layer 1 (pen) has a run with fewer than two points")]
+    [DataRow("""[{"kind":"mark","mark":"marker","points":"bad","runs":[[[0,0],[1,1]],[[2,2],[3,3]]],"color":"#c81e1eff","thickness":"thin"}]""", "layer 1 (mark) has a \"points\" that is not a list of points [x, y]")]
+    [DataRow("""[{"kind":"mark","mark":"marker","points":[[0,0]],"runs":[[[0,0],[1,1]],[[2,2],[3,3]]],"color":"#c81e1eff","thickness":"thin"}]""", "layer 1 (mark) has \"points\" that do not match \"runs\"")]
+    [DataRow("""[{"kind":"mark","mark":"marker","points":[[0,0],[9,9]],"runs":[[[0,0],[1,1]],[[2,2],[3,3]]],"color":"#c81e1eff","thickness":"thin"}]""", "layer 1 (mark) has \"points\" that do not match \"runs\"")]
+    [DataRow("""[{"kind":"mark","mark":"arrow","points":[[0,0],[1,1]],"runs":[[[0,0],[1,1]],[[2,2],[3,3]]],"color":"#c81e1eff","thickness":"thin"}]""", "layer 1 (mark) cannot have \"runs\"")]
+    [DataRow("""[{"kind":"mark","mark":"box","rect":[0,0,4,4],"runs":[[[0,0],[1,1]]],"color":"#c81e1eff","thickness":"thin"}]""", "layer 1 (mark) cannot have \"runs\"")]
     [DataRow("""[{"kind":"mark","mark":"pen","points":[[0,0],[1,1]],"color":"red","thickness":"thin"}]""", "layer 1 (mark) has a \"color\" that is not a color #rrggbbaa")]
     [DataRow("""[{"kind":"mark","mark":"pen","points":[[0,0],[1,1]],"color":"#c81e1eff","thickness":"huge"}]""", "layer 1 (mark) has a \"thickness\" that is not one of thin, medium, thick")]
     [DataRow("""[{"kind":"text","preset":"meme","text":"x","font":"","fontSize":9,"fill":"#ffffffff","outline":"auto","box":[0,0,5,5],"rotation":0}]""", "layer 1 (text) has an empty font family")]
@@ -123,6 +135,44 @@ public sealed class LayerListJsonTests
         var read = LayerList.FromJson(null!, Item);
 
         Assert.AreEqual(new Failure("Read the item's layers", Item, "its layers are missing"), read.Failure);
+    }
+
+    [TestMethod]
+    public void MultiRunPenAndMarkerSerializePointsAndRunsWhileSingleRunWritesPointsAloneAndLegacyJsonReadsUnchanged()
+    {
+        const string multiRunJson =
+            """[{"kind":"mark","mark":"pen","points":[[1,1],[5,9],[20,3],[25,8]],"runs":[[[1,1],[5,9]],[[20,3],[25,8]]],"color":"#c81e1eff","thickness":"thin"},"""
+            + """{"kind":"mark","mark":"marker","points":[[0,0],[4,0],[10,2],[14,2]],"runs":[[[0,0],[4,0]],[[10,2],[14,2]]],"color":"#ffeb3bff","thickness":"thick","range":[1,2]}]""";
+        var multi = new LayerList(
+        [
+            new DrawMarkLayer(MarkKind.Pen, [], null, new(200, 30, 30, 255), Thickness.Thin, null) { Runs = [[new(1, 1), new(5, 9)], [new(20, 3), new(25, 8)]] },
+            new DrawMarkLayer(MarkKind.Marker, [], null, new(255, 235, 59, 255), Thickness.Thick, new(1, 2)) { Runs = [[new(0, 0), new(4, 0)], [new(10, 2), new(14, 2)]] },
+        ]);
+
+        var json = multi.ToJson();
+        Assert.AreEqual(multiRunJson, json);
+
+        var roundTripped = LayerList.FromJson(json, Item);
+        Assert.IsTrue(roundTripped.Succeeded, roundTripped.Failure?.Sentence);
+        Assert.AreEqual(multi, roundTripped.Value);
+        var pen = (DrawMarkLayer)roundTripped.Value!.Layers[0];
+        Assert.HasCount(2, pen.Runs);
+        CollectionAssert.AreEqual(new PixelPoint[] { new(1, 1), new(5, 9) }, pen.Runs[0].ToArray());
+        CollectionAssert.AreEqual(new PixelPoint[] { new(20, 3), new(25, 8) }, pen.Runs[1].ToArray());
+        CollectionAssert.AreEqual(new PixelPoint[] { new(1, 1), new(5, 9), new(20, 3), new(25, 8) }, pen.Points.ToArray());
+
+        // A single-run mark constructed via Runs still serializes with "points" alone (no "runs") for upward compatibility.
+        var singleViaRuns = new LayerList([new DrawMarkLayer(MarkKind.Pen, [], null, new(200, 30, 30, 255), Thickness.Thin, null) { Runs = [[new(1, 1), new(5, 9), new(12, 3)]] }]);
+        Assert.AreEqual("""[{"kind":"mark","mark":"pen","points":[[1,1],[5,9],[12,3]],"color":"#c81e1eff","thickness":"thin"}]""", singleViaRuns.ToJson());
+
+        // Legacy points-only JSON and runs-only JSON both decode into valid marks.
+        var legacy = LayerList.FromJson("""[{"kind":"mark","mark":"pen","points":[[1,1],[5,9]],"color":"#c81e1eff","thickness":"thin"}]""", Item);
+        Assert.IsTrue(legacy.Succeeded, legacy.Failure?.Sentence);
+        Assert.HasCount(1, ((DrawMarkLayer)legacy.Value!.Layers[0]).Runs);
+
+        var runsOnly = LayerList.FromJson("""[{"kind":"mark","mark":"pen","runs":[[[1,1],[5,9]],[[20,3],[25,8]]],"color":"#c81e1eff","thickness":"thin"}]""", Item);
+        Assert.IsTrue(runsOnly.Succeeded, runsOnly.Failure?.Sentence);
+        Assert.AreEqual(pen, runsOnly.Value!.Layers[0]);
     }
 
     private static LayerList EveryKind => new(

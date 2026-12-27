@@ -72,6 +72,7 @@ public static class LayerGeometry
         HideLayer or DrawMarkLayer or TextLayer when Shown(layers, original) is not { } shown || !Within(Of(shown), point) => false,
         // A hide, mark or text the crop cut away whole draws nothing, so a press near it, within the tolerance, is not on it.
         HideLayer or DrawMarkLayer or TextLayer when !Overlap(Of(Shown(layers, original)!.Value), Reach(layers, index, original)) => false,
+        DrawMarkLayer { Kind: MarkKind.Pen or MarkKind.Marker } multi when multi.Runs.Count > 1 && !AnyRunOverlaps(multi, Shown(layers, original)!.Value, original) => false,
         HideLayer hide => Over(hide.Rect, point, tolerance),
         DrawMarkLayer mark => LayerComposer.InkDistance(mark, original.Width, original.Height, point.X, point.Y) <= tolerance,
         TextLayer text => Within(Grown(Of(text.Box), tolerance), TurnedAbout(point, Centre(text.Box), -text.Rotation)),
@@ -171,7 +172,8 @@ public static class LayerGeometry
     {
         HideLayer hide => hide with { Rect = Shifted(hide.Rect, dx, dy, original) },
         DrawMarkLayer { Kind: MarkKind.Box } box => box with { Rect = Shifted(box.Rect!.Value, dx, dy, original) },
-        DrawMarkLayer stroke => stroke with { Points = Shifted(stroke.Points, dx, dy, original) },
+        DrawMarkLayer { Kind: MarkKind.Pen or MarkKind.Marker } stroke => stroke with { Runs = ShiftedRuns(stroke.Runs, stroke.Points, dx, dy, original) },
+        DrawMarkLayer arrow => arrow with { Points = Shifted(arrow.Points, dx, dy, original) },
         TextLayer text => text with { Box = TextPlacement.Shifted(text.Box, text.Rotation, dx, dy, original) },
         _ => layer,
     };
@@ -247,15 +249,24 @@ public static class LayerGeometry
             {
                 Kind = kind,
                 Points = [],
-                Rect = new PixelRect(
-                    mark.Points.Min(p => p.X),
-                    mark.Points.Min(p => p.Y),
-                    mark.Points.Max(p => p.X) - mark.Points.Min(p => p.X) + 1,
-                    mark.Points.Max(p => p.Y) - mark.Points.Min(p => p.Y) + 1),
+                Rect = BoundingBox(mark.Points),
             },
             MarkKind.Arrow => mark with { Kind = kind, Points = [mark.Points[0], mark.Points[^1]] },
             _ => mark with { Kind = kind },
         };
+    }
+
+    private static PixelRect BoundingBox(IReadOnlyList<PixelPoint> points)
+    {
+        long minX = points.Min(p => p.X), maxX = points.Max(p => p.X);
+        long minY = points.Min(p => p.Y), maxY = points.Max(p => p.Y);
+        var left = Math.Max(0L, minX);
+        var top = Math.Max(0L, minY);
+        var right = Math.Max(left, maxX);
+        var bottom = Math.Max(top, maxY);
+        var width = (int)Math.Min(int.MaxValue, right - left + 1);
+        var height = (int)Math.Min(int.MaxValue, bottom - top + 1);
+        return new PixelRect((int)left, (int)top, width, height);
     }
 
     /// <summary>
@@ -415,6 +426,13 @@ public static class LayerGeometry
 
     private static float Distance(PointF a, PointF b) => MathF.Sqrt(Square(a.X - b.X) + Square(a.Y - b.Y));
 
+    private static bool AnyRunOverlaps(DrawMarkLayer mark, PixelRect shown, PixelSize original)
+    {
+        var reach = LayerComposer.InkReach(mark, original.Width, original.Height);
+        var crop = Of(shown);
+        return mark.Runs.Any(run => Overlap(crop, Grown(Centres(run), reach)));
+    }
+
     /// <summary>The centre of the layer's box, turned with a text, when <paramref name="point"/> lies inside it; else null.</summary>
     private static PointF? Middle(LayerList layers, int index, PixelSize original, PointF point) => layers.Layers[index] switch
     {
@@ -501,12 +519,21 @@ public static class LayerGeometry
     /// </summary>
     private static PixelPoint[] Shifted(IReadOnlyList<PixelPoint> points, int dx, int dy, PixelSize original)
     {
-        dx = Within(dx, -points.Min(p => p.X), original.Width - 1 - points.Max(p => p.X));
-        dy = Within(dy, -points.Min(p => p.Y), original.Height - 1 - points.Max(p => p.Y));
+        (dx, dy) = ClampedShift(points, dx, dy, original);
         return [.. points.Select(p => new PixelPoint(p.X + dx, p.Y + dy))];
     }
 
-    private static int Within(int value, int lowest, int highest) => lowest > highest ? 0 : Math.Clamp(value, lowest, highest);
+    private static IReadOnlyList<IReadOnlyList<PixelPoint>> ShiftedRuns(IReadOnlyList<IReadOnlyList<PixelPoint>> runs, IReadOnlyList<PixelPoint> allPoints, int dx, int dy, PixelSize original)
+    {
+        (dx, dy) = ClampedShift(allPoints, dx, dy, original);
+        return [.. runs.Select(run => (IReadOnlyList<PixelPoint>)[.. run.Select(p => new PixelPoint(p.X + dx, p.Y + dy))])];
+    }
+
+    private static (int Dx, int Dy) ClampedShift(IReadOnlyList<PixelPoint> points, int dx, int dy, PixelSize original) =>
+        (Within(dx, -(long)points.Min(p => p.X), (long)original.Width - 1 - points.Max(p => p.X)),
+            Within(dy, -(long)points.Min(p => p.Y), (long)original.Height - 1 - points.Max(p => p.Y)));
+
+    private static int Within(int value, long lowest, long highest) => lowest > highest ? 0 : (int)Math.Clamp(value, lowest, highest);
 
     /// <summary>
     /// <paramref name="rect"/> with the corner <paramref name="corner"/> names dragged by whole pixels, the opposite one
