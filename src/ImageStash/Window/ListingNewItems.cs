@@ -162,5 +162,8 @@ public sealed partial class Listing
         {
             ReplaceSelection(ids, focus: null, byImport: true, byPerson: false);
         }
+
+        // Showing newly imported or saved items on All starts a fresh selection and clears any prior failed card read (G12, G35).
+        ClearFailedSelectionIntentLocked();
     }
 }

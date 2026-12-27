@@ -85,22 +85,14 @@ public sealed partial class Listing
         }
     }
 
-    internal long ActiveSelectionIntentToken
+    private long FailedSelectionIntentToken
     {
         get
         {
             lock (gate)
             {
-                return activeSelectionIntent?.Token ?? 0;
+                return failedSelectionIntent?.Token ?? 0;
             }
-        }
-    }
-
-    internal FailedSelectionIntent? FailedIntentFor(long token)
-    {
-        lock (gate)
-        {
-            return failedSelectionIntent is { } failed && failed.Token == token ? failed : null;
         }
     }
 
@@ -245,7 +237,21 @@ public sealed partial class Listing
 
     internal void ReportFailure(Failure failure) => failed(failure);
 
-    private void ClearFailedSelectionIntentLocked() => failedSelectionIntent = null;
+    private void ClearFailedSelectionIntentLocked(long? supersededBy = null)
+    {
+        if (failedSelectionIntent is { } failedIntent && (supersededBy is null || supersededBy.Value > failedIntent.Input))
+        {
+            failedSelectionIntent = null;
+        }
+    }
+
+    private void ClearFailedSelectionIntentForTokenLocked(long token)
+    {
+        if (token > 0 && failedSelectionIntent is { } failedIntent && failedIntent.Token == token)
+        {
+            failedSelectionIntent = null;
+        }
+    }
 
     private void CancelSelectionIntentLocked(long? supersededBy = null)
     {
@@ -255,10 +261,7 @@ public sealed partial class Listing
             active.Done.TrySetResult();
         }
 
-        if (failedSelectionIntent is { } failedIntent && (supersededBy is null || supersededBy.Value > failedIntent.Input))
-        {
-            failedSelectionIntent = null;
-        }
+        ClearFailedSelectionIntentLocked(supersededBy);
     }
 
     /// <summary>

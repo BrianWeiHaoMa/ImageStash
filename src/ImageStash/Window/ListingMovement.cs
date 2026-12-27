@@ -27,6 +27,11 @@ public sealed partial class Listing
         lock (gate)
         {
             KeyMoves++;
+            if (Items.Count > 0)
+            {
+                ClearFailedSelectionIntentLocked(input);
+            }
+
             if (MovementDestination(direction, rows, viewportHeight) is not { } target ||
                 (extendSelection && target == Focused))
             {

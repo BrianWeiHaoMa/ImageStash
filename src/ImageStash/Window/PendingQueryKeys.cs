@@ -151,8 +151,16 @@ public sealed class PendingQueryKeys(Listing listing, Func<(IReadOnlyList<GridRo
         }
 
         var pendingIntent = NeedsSelection(waitFor) ? listing.ActiveSelectionIntent : null;
+        // Snapshot an already-failed capture-card read on queued selection acts unless a newer selection key already
+        // stands ahead of it, so a later summon clearing the failure cannot release this earlier press onto another item.
+        var failedIntent = pendingIntent is null
+            && waitFor is WaitFor.Selection or WaitFor.ExplicitTileOrSelection
+            && listing.CurrentFailedIntentRead is { } currentFailed
+            && lastSelectionKey <= currentFailed.Input
+            ? currentFailed
+            : null;
         var next = new Pressed(act, waitFor, input, lastSelectionKey, listing.Store, listing.Replacements, decided,
-            viewUnavailable, intentFailed, allowExplicitTile, explicitAt, fromFailedView, pendingIntent);
+            viewUnavailable, intentFailed, allowExplicitTile, explicitAt, fromFailedView, pendingIntent, failedIntent);
         if (!draining && Ready(next))
         {
             Run(next);
@@ -298,11 +306,19 @@ public sealed class PendingQueryKeys(Listing listing, Func<(IReadOnlyList<GridRo
         (!fromFailedView || !listing.ShowsRequestedView)
         && (explicitAt is null || listing.LastAppliedSelectionReset < explicitAt.Value);
 
+    private FailedSelectionIntent? SnapshotFailedIntent(Pressed next) =>
+        next.FailedIntent is { } snapshot
+        && listing.LastAppliedSelectionReset <= snapshot.Input
+        && listing.LastPersonChange <= snapshot.Input
+        && listing.LastSelectionInput <= snapshot.Input
+            ? snapshot
+            : null;
+
     private FailedSelectionIntent? FailedIntentFor(Pressed next) =>
         next.PendingIntent is not null
             ? next.PendingIntent.TerminalFailure
             : next.WaitFor is WaitFor.Selection or WaitFor.ExplicitTileOrSelection
-                && listing.CurrentFailedIntentRead is { } failedRead
+                && (SnapshotFailedIntent(next) ?? listing.CurrentFailedIntentRead) is { } failedRead
                 && !(next.AllowExplicitTile && listing.HasExplicitSelectionAfter(next.SelectionKey))
                 ? failedRead
                 : null;
@@ -316,7 +332,7 @@ public sealed class PendingQueryKeys(Listing listing, Func<(IReadOnlyList<GridRo
 
     private sealed record Pressed(Action<long> Act, WaitFor WaitFor, long Input, long SelectionKey, StashStore? Store, int Replacements,
         TaskCompletionSource? Decided, Action? ViewUnavailable, Action<FailedSelectionIntent>? IntentFailed, bool AllowExplicitTile,
-        long? ExplicitAt, bool FromFailedView, ListingSelectionIntent? PendingIntent);
+        long? ExplicitAt, bool FromFailedView, ListingSelectionIntent? PendingIntent, FailedSelectionIntent? FailedIntent);
 
     private enum WaitFor { EarlierKeys, ShownSelection, Selection, ExplicitTileOrSelection, CurrentView, Layout, ArrowLayout, ScopeChoice, AfterScopeChoice }
 }

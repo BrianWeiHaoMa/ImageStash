@@ -383,6 +383,11 @@ public sealed partial class Listing
         CountChange(byPerson, input);
         lock (gate)
         {
+            if (activeSelectionIntent is null)
+            {
+                ClearFailedSelectionIntentLocked(input);
+            }
+
             SetScope(scope, byPerson);
         }
 
@@ -455,15 +460,19 @@ public sealed partial class Listing
     /// <paramref name="flyout"/> keeps, of several items an import selected, the first alone (G1, G12), whether the import
     /// ended before the hide or while the flyout was hidden; the pinned window brought forward keeps them all.
     /// </summary>
-    public Task Summoned(bool flyout) => TagChoicePending ? SummonAfterTagChoices(flyout) : SummonNow(flyout);
-
-    private async Task SummonAfterTagChoices(bool flyout)
+    public Task Summoned(bool flyout)
     {
-        await SettleReadAndTagChoices();
-        await SummonNow(flyout);
+        var clearFailedToken = FailedSelectionIntentToken;
+        return TagChoicePending ? SummonAfterTagChoices(flyout, clearFailedToken) : SummonNow(flyout, clearFailedToken);
     }
 
-    private Task SummonNow(bool flyout)
+    private async Task SummonAfterTagChoices(bool flyout, long clearFailedToken)
+    {
+        await SettleReadAndTagChoices();
+        await SummonNow(flyout, clearFailedToken);
+    }
+
+    private Task SummonNow(bool flyout, long clearFailedToken)
     {
         using var acting = UserAct.Begin(SummonAct);
         bool collapsed;
@@ -473,6 +482,9 @@ public sealed partial class Listing
         lock (gate)
         {
             shownSinceStart = true;
+            // A fresh summon after an earlier capture-card read failure resumes the window's kept view without stranding
+            // later keyboard actions on the stale card error, even when All/Favorites needs no store read (G1, G7, G8, G35).
+            ClearFailedSelectionIntentForTokenLocked(clearFailedToken);
             // The first show after start: the stash may have changed since its last load, as a capture's commit does
             // before its refresh, so it is judged once more; a stash not yet listed is judged at its first load (G1).
             judge = resetPending && listedOnce && activeSelectionIntent is null;
@@ -638,6 +650,11 @@ public sealed partial class Listing
         {
             var all = Items.Select(item => item.Id).ToHashSet();
             CountChange(!all.SetEquals(selection), input);
+            if (all.Count > 0)
+            {
+                ClearFailedSelectionIntentLocked(input);
+            }
+
             selection = all;
             selectionByImport = false;
             keyboardRangeAnchor = null;
