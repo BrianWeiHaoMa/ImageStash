@@ -82,11 +82,30 @@ internal sealed record PendingStep(string Step, string From, string To, string? 
     /// </summary>
     public const string RecycleSetAside = "recycle set aside";
 
+    /// <summary>
+    /// Send a superseded earlier adoption's held previous original <see cref="From"/> in <c>.work\</c> to the Recycle
+    /// Bin (G27, G29) once a later adoption commits; <see cref="To"/> repeats the name.
+    /// </summary>
+    public const string RecycleSupersededInWork = "recycle superseded in work";
+
+    /// <summary>
+    /// Send a superseded earlier adoption's previous original <see cref="From"/> in <c>originals\</c> to the Recycle
+    /// Bin (G27, G29) once a later adoption commits; <see cref="To"/> repeats the name.
+    /// </summary>
+    public const string RecycleSupersededInOriginals = "recycle superseded in originals";
+
+    /// <summary>
+    /// Marks a deleted row belonging to a committed import-batch Undo (G12, G28) so startup recovery finishes forward
+    /// rather than restoring an individual member while a file stays held; <see cref="From"/> and <see cref="To"/> hold
+    /// the row's finished picture name.
+    /// </summary>
+    public const string BatchUndoRemoval = "batch undo removal";
+
     /// <summary>Every kind above, the steps a build writes: a new kind joins here, or an import refuses a store that records it.</summary>
     public static readonly IReadOnlySet<string> Kinds = new HashSet<string>
     {
         PlaceInRoot, RenameInRoot, RenameInOriginals, MoveToOriginals, PlaceRender, MoveToRoot, DeleteInRoot, PlaceInOriginals, HoldInWork, RemoveRender,
-        PlaceAdopted, SetAsideAdopted, RestoreHeld, RecycleSetAside,
+        PlaceAdopted, SetAsideAdopted, RestoreHeld, RecycleSetAside, RecycleSupersededInWork, RecycleSupersededInOriginals, BatchUndoRemoval,
     };
 
     // A member left out when null keeps an import's step as earlier builds wrote it.
@@ -123,7 +142,7 @@ internal sealed record PendingStep(string Step, string From, string To, string? 
     /// write is kept, as its row is.
     /// </summary>
     [JsonIgnore]
-    public bool NamesWorkFile => Step is not (RenameInRoot or RenameInOriginals or MoveToOriginals or MoveToRoot or DeleteInRoot or HoldInWork or RemoveRender or SetAsideAdopted);
+    public bool NamesWorkFile => Step is not (RenameInRoot or RenameInOriginals or MoveToOriginals or MoveToRoot or DeleteInRoot or HoldInWork or RemoveRender or SetAsideAdopted or RecycleSupersededInOriginals or BatchUndoRemoval);
 
     /// <summary>
     /// Whether the step is done on disk though not yet cleared, judged in the folder it writes into: an import's file
@@ -153,18 +172,23 @@ internal sealed record PendingStep(string Step, string From, string To, string? 
         PlaceAdopted => !File.Exists(folder.InWork(From)),
         RestoreHeld => !File.Exists(folder.InWork(From)),
         SetAsideAdopted => File.Exists(folder.InWork(To)),
+        RecycleSupersededInWork => !File.Exists(folder.InWork(From)),
+        RecycleSupersededInOriginals => !File.Exists(folder.InOriginals(From)),
+        BatchUndoRemoval => !File.Exists(folder.InRoot(From)),
         _ => false,
     };
 
     /// <summary>
     /// <see cref="IsDone(StashFolder)"/>, judged with the steps of the row it is one of (<paramref name="row"/>), which an
-    /// adoption's Undo needs: its set aside is done once its file is in <c>.work\</c>, or once the previous picture has
-    /// landed in the root, since the recycle then takes that file away; its recycle once the previous picture has landed
-    /// and the set-aside file has left <c>.work\</c>, recycled or, where the shell deleted it for good, gone. Every
-    /// other kind as alone.
+    /// adoption and its Undo need: an adoption's hold is also done once its adopted file has left <c>.work\</c>, so a
+    /// landed file under the same name is never moved aside; an Undo's set aside is done once its file is in <c>.work\</c>,
+    /// or once the previous picture has landed in the root, since the recycle then takes that file away; its recycle once
+    /// the previous picture has landed and the set-aside file has left <c>.work\</c>, recycled or, where the shell deleted
+    /// it for good, gone. Every other kind as alone.
     /// </summary>
     public bool IsDone(StashFolder folder, IReadOnlyList<PendingStep> row) => Step switch
     {
+        HoldInWork => IsDone(folder) || row.Any(step => step.Step == PlaceAdopted && step.IsDone(folder)),
         SetAsideAdopted => IsDone(folder) || Restoring(row)?.IsDone(folder) == true,
         RecycleSetAside => !File.Exists(folder.InWork(From)) && Restoring(row)?.IsDone(folder) == true,
         _ => IsDone(folder),
@@ -205,15 +229,15 @@ internal sealed record PendingStep(string Step, string From, string To, string? 
 
     private string FromFolder(StashFolder folder) => Step switch
     {
-        PlaceInRoot or PlaceRender or PlaceInOriginals or PlaceAdopted or RestoreHeld or RecycleSetAside => folder.Work,
-        RenameInOriginals or MoveToRoot => folder.Originals,
+        PlaceInRoot or PlaceRender or PlaceInOriginals or PlaceAdopted or RestoreHeld or RecycleSetAside or RecycleSupersededInWork => folder.Work,
+        RenameInOriginals or MoveToRoot or RecycleSupersededInOriginals => folder.Originals,
         _ => folder.Root,
     };
 
     private string ToFolder(StashFolder folder) => Step switch
     {
-        RenameInOriginals or MoveToOriginals or PlaceInOriginals => folder.Originals,
-        HoldInWork or RemoveRender or SetAsideAdopted or RecycleSetAside => folder.Work,
+        RenameInOriginals or MoveToOriginals or PlaceInOriginals or RecycleSupersededInOriginals => folder.Originals,
+        HoldInWork or RemoveRender or SetAsideAdopted or RecycleSetAside or RecycleSupersededInWork => folder.Work,
         _ => folder.Root,
     };
 

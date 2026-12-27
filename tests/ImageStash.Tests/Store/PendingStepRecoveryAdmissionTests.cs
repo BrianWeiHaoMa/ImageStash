@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using ImageStash.Files;
 using ImageStash.Layers;
 using ImageStash.Media;
@@ -17,6 +18,7 @@ public sealed class PendingStepRecoveryAdmissionTests
 {
     private static readonly MediaFacts StillPng = new(ImageFormat.Png, 8, 6, false, 1, 0);
     private static readonly string ValidSha = new('A', 64);
+    private static readonly string SampleSha = Convert.ToHexString(SHA256.HashData([1, 2, 3]));
 
     [TestMethod]
     [DataRow("BeginOpenWith")]
@@ -257,13 +259,55 @@ public sealed class PendingStepRecoveryAdmissionTests
         var badLayersUndo = new AdoptionUndo(1, "{not-layers", "orig.png", true, null, StillPng, ValidSha, "a.png").Encode();
         Assert.IsFalse(PendingStepRecovery.IsRecoverableWithoutWork(folder, "a.png", "a.png", false, false, [], badLayersUndo));
 
-        // Adoption pending without .work\: recoverable only when PlaceAdopted's target exists in root (since PlaceAdopted.IsDone reads true without .work\).
-        var unrecoverableAdoption = new PendingStep[] { new(PendingStep.HoldInWork, "a.png", "h.png"), new(PendingStep.PlaceAdopted, "w.png", "missing-new.png", Facts: StillPng, Sha256: ValidSha) };
+        // Adoption pending without .work\: recoverable only when PlaceAdopted's target exists in root and matches place.Sha256
+        // (since PlaceAdopted.IsDone reads true without .work\, G36).
+        var unrecoverableAdoption = new PendingStep[] { new(PendingStep.HoldInWork, "a.png", "h.png"), new(PendingStep.PlaceAdopted, "w.png", "missing-new.png", Facts: StillPng, Sha256: SampleSha) };
         Assert.IsFalse(PendingStepRecovery.IsRecoverableWithoutWork(folder, "a.png", "a.png", false, false, unrecoverableAdoption, null));
-        var recoverableAdoption = new PendingStep[] { new(PendingStep.HoldInWork, "old.png", "h.png"), new(PendingStep.PlaceAdopted, "w.png", "a.png", Facts: StillPng, Sha256: ValidSha) };
+        var mismatchedHashAdoption = new PendingStep[] { new(PendingStep.HoldInWork, "a.png", "h.png"), new(PendingStep.PlaceAdopted, "w.png", "a.png", Facts: StillPng, Sha256: ValidSha) };
+        Assert.IsFalse(PendingStepRecovery.IsRecoverableWithoutWork(folder, "a.png", "a.png", false, false, mismatchedHashAdoption, null), "old picture bytes with mismatched SHA-256 must be rejected");
+        var recoverableAdoption = new PendingStep[] { new(PendingStep.HoldInWork, "old.png", "h.png"), new(PendingStep.PlaceAdopted, "w.png", "a.png", Facts: StillPng, Sha256: SampleSha) };
         Assert.IsTrue(PendingStepRecovery.IsRecoverableWithoutWork(folder, "old.png", "old.png", false, false, recoverableAdoption, null));
 
         // Pure read-only: .work\ was never created
         Assert.IsFalse(Directory.Exists(folder.Work));
+
+        // 3-step adoption with RecycleSuperseded* and BatchUndoRemoval classification and recoverability
+        var threeStepOrig = new PendingStep[]
+        {
+            new(PendingStep.RemoveRender, "a.png", "w.png"),
+            new(PendingStep.PlaceAdopted, "w.png", "a.png", Facts: StillPng, Sha256: SampleSha),
+            new(PendingStep.RecycleSupersededInOriginals, "old.png", "old.png"),
+        };
+        var threeStepWork = new PendingStep[]
+        {
+            new(PendingStep.HoldInWork, "a.png", "h.png"),
+            new(PendingStep.PlaceAdopted, "w.png", "a.png", Facts: StillPng, Sha256: SampleSha),
+            new(PendingStep.RecycleSupersededInWork, "old.png", "old.png"),
+        };
+        var batchStep = new PendingStep[] { new(PendingStep.BatchUndoRemoval, "a.png", "a.png") };
+
+        Assert.AreEqual(PendingStepKind.Adoption, PendingStepRecovery.ClassifySteps(threeStepOrig));
+        Assert.AreEqual(PendingStepKind.Adoption, PendingStepRecovery.ClassifySteps(threeStepWork));
+        Assert.AreEqual(PendingStepKind.BatchUndoRemoval, PendingStepRecovery.ClassifySteps(batchStep));
+        Assert.AreEqual(PendingStepKind.Invalid, PendingStepRecovery.ClassifySteps([new(PendingStep.RecycleSupersededInOriginals, "a.png", "b.png")]));
+        Assert.AreEqual(PendingStepKind.Invalid, PendingStepRecovery.ClassifySteps([new(PendingStep.BatchUndoRemoval, "a.png", "b.png")]));
+        Assert.IsTrue(PendingStepRecovery.IsRecoverableWithoutWork(folder, "a.png", "a.png", false, false, threeStepOrig, null));
+        Assert.IsTrue(PendingStepRecovery.IsRecoverableWithoutWork(folder, "a.png", "a.png", false, false, threeStepWork, null));
+        Assert.IsFalse(PendingStepRecovery.IsRecoverableWithoutWork(folder, "a.png", "a.png", false, false, batchStep, null), "batch undo step illegal on undeleted row");
+        Assert.IsTrue(PendingStepRecovery.IsRecoverableWithoutWork(folder, "a.png", "a.png", false, true, batchStep, null));
+        Assert.IsFalse(PendingStepRecovery.IsRecoverableWithoutWork(folder, "other.png", "other.png", false, true, batchStep, null));
+        Assert.IsTrue(PendingStepRecovery.HasConflictingDestructiveSteps(folder, [
+            ("b.png", "orig.png", true, false, [], null),
+            ("a.png", "a.png", false, false, [threeStepOrig[0], threeStepOrig[1], new(PendingStep.RecycleSupersededInOriginals, "orig.png", "orig.png")], null),
+        ]));
+        var collidingUndo = new AdoptionUndo(1, "[]", "orig.png", true, null, StillPng, ValidSha, "a.png");
+        Assert.IsTrue(PendingStepRecovery.HasConflictingDestructiveSteps(folder, [
+            ("b.png", "orig.png", true, false, [], null),
+            ("a.png", "a.png", false, true, batchStep, collidingUndo),
+        ]), "deleted batch row whose adoption_undo targets another live row's original must be refused");
+        Assert.IsFalse(PendingStepRecovery.HasConflictingDestructiveSteps(folder, [
+            ("b.png", "orig.png", true, false, [], null),
+            ("a.png", "a.png", false, false, threeStepOrig, null),
+        ]));
     }
 }

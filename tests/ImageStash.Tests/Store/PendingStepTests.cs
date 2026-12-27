@@ -168,4 +168,45 @@ public sealed class PendingStepTests
         Assert.AreEqual(PendingStep.Place("a.png", "b.png"), step);
         Assert.IsNull(step.PreviousName);
     }
+
+    [TestMethod]
+    public void SupersededRecycleAndBatchUndoStepsEncodeDecodeAndReportFoldersAndDoneState()
+    {
+        using var scratch = new ScratchFolder();
+        var folder = new StashFolder(scratch.Path);
+        Assert.IsTrue(folder.Create().Succeeded);
+
+        var inWork = new PendingStep(PendingStep.RecycleSupersededInWork, "heldA.png", "heldA.png");
+        var inOrig = new PendingStep(PendingStep.RecycleSupersededInOriginals, "origA.png", "origA.png");
+        var batch = new PendingStep(PendingStep.BatchUndoRemoval, "cat.png", "cat.png");
+
+        File.WriteAllBytes(folder.InWork("heldA.png"), [1]);
+        File.WriteAllBytes(folder.InOriginals("origA.png"), [2]);
+        File.WriteAllBytes(folder.InRoot("cat.png"), [3]);
+
+        Assert.AreEqual((false, false, false), (inWork.IsDone(folder), inOrig.IsDone(folder), batch.IsDone(folder)));
+        Assert.AreEqual((true, false, false), (inWork.NamesWorkFile, inOrig.NamesWorkFile, batch.NamesWorkFile));
+        Assert.AreEqual((folder.InWork("heldA.png"), folder.InOriginals("origA.png"), folder.InRoot("cat.png")), (inWork.FromPath(folder), inOrig.FromPath(folder), batch.FromPath(folder)));
+        CollectionAssert.AreEqual(new[] { "origA.png", "origA.png" }, inOrig.NamesIn(folder, folder.Originals).ToList());
+        Assert.IsEmpty(inOrig.NamesIn(folder, folder.Root));
+        Assert.IsEmpty(inWork.NamesIn(folder, folder.Root));
+        Assert.IsEmpty(inWork.NamesIn(folder, folder.Originals));
+        CollectionAssert.AreEqual(new[] { "cat.png", "cat.png" }, batch.NamesIn(folder, folder.Root).ToList());
+        Assert.IsEmpty(batch.NamesIn(folder, folder.Originals));
+
+        File.Delete(folder.InWork("heldA.png"));
+        File.Delete(folder.InOriginals("origA.png"));
+        File.Delete(folder.InRoot("cat.png"));
+        Assert.AreEqual((true, true, true), (inWork.IsDone(folder), inOrig.IsDone(folder), batch.IsDone(folder)));
+
+        // HoldInWork judged with its row is done once PlaceAdopted has left .work\.
+        var hold = new PendingStep(PendingStep.HoldInWork, "cat.png", "h.png");
+        var place = new PendingStep(PendingStep.PlaceAdopted, "missing-work.png", "cat.png");
+        Assert.IsFalse(hold.IsDone(folder));
+        Assert.IsTrue(hold.IsDone(folder, [hold, place]));
+
+        var encoded = PendingStep.Encode([inWork, inOrig, batch]);
+        CollectionAssert.AreEqual(new[] { inWork, inOrig, batch }, PendingStep.Decode(encoded).ToList());
+        Assert.AreEqual(7, StoreSchema.CurrentVersion, "G31: no SQLite schema version bump");
+    }
 }

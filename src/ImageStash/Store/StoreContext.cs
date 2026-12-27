@@ -207,13 +207,26 @@ internal sealed record StoreContext(
     public IReadOnlyList<Outcome<RecycledFile>> Recycle(IReadOnlyList<string> paths, CancellationToken cancel = default)
     {
         var recycled = EachWhileHeld(paths, asked => RecycleBin.Recycle(asked, TimeSpan.Zero), cancel);
-        // A file removed for good is gone from the root as a recycled one is, so it counts alike, identity or none (G8).
+        NoteRecycled(paths, recycled);
+        return recycled;
+    }
+
+    /// <summary>One recycle attempt for a caller that spaces its own held-file retries off the store's thread.</summary>
+    public Outcome<RecycledFile> RecycleOnce(string path)
+    {
+        RefuseInsideTransaction();
+        var recycled = RecycleBin.Recycle([path], TimeSpan.Zero);
+        NoteRecycled([path], recycled);
+        return recycled[0];
+    }
+
+    // A file removed for good is gone from the root as a recycled one is, so it counts alike, identity or none (G8).
+    private void NoteRecycled(IReadOnlyList<string> paths, IReadOnlyList<Outcome<RecycledFile>> recycled)
+    {
         if (Thread.IsCurrent && paths.Where((path, i) => recycled[i].Succeeded).Any(Folder.IsRootOrOriginalsFile))
         {
             FileSteps++;
         }
-
-        return recycled;
     }
 
     /// <summary>Removes the recycled entries <paramref name="identities"/> names for good, as <see cref="Recycle"/> recycles.</summary>

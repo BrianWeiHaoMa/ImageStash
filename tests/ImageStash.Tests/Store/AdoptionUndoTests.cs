@@ -13,7 +13,7 @@ namespace ImageStash.Tests.Store;
 /// held file (G1).
 /// </summary>
 [TestClass]
-public sealed class AdoptionUndoTests
+public sealed partial class AdoptionUndoTests
 {
     private static readonly byte[] Still = MediaFixtures.Bytes("still.png");
 

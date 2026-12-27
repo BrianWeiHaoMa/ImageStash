@@ -198,7 +198,10 @@ internal static class ImportCommit
                 $"SELECT {StashItem.Columns}, {StoredFiles.Columns}, i.original_sha256 = $sha256 FROM items i WHERE {StashItem.NotDeleted} AND (i.original_sha256 = $sha256 OR i.pending_steps IS NOT NULL) ORDER BY i.id",
                 r => (Item: StashItem.ListedFromRow(r, store, tags.GetValueOrDefault(r.GetInt64(0)) ?? []), Files: StoredFiles.FromRow(r, StashItem.ColumnCount), SameHash: r.GetBoolean(StashItem.ColumnCount + StoredFiles.ColumnCount)),
                 ("$sha256", candidate.Sha256))
-                .Where(row => row.Item is not null && (row.SameHash || AdoptionSteps.MakeOriginal(store.Folder, row.Files.Steps, candidate.Sha256)))
+                .Where(row => row.Item is not null && (
+                    AdoptionSteps.OriginalOnDisk(store.Folder, row.Files.Steps) is { } onDisk
+                        ? string.Equals(onDisk.Sha256, Convert.ToHexString(candidate.Sha256), StringComparison.OrdinalIgnoreCase)
+                        : row.SameHash))
                 .ToList();
         });
         if (!candidates.Succeeded)

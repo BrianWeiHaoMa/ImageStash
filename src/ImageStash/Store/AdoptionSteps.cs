@@ -16,6 +16,10 @@ internal static class AdoptionSteps
     /// <summary>A row carrying the steps of an adoption's Undo, from its commit to its last transaction: its recovery is the Undo's.</summary>
     public static bool IsUndo(IReadOnlyList<PendingStep> steps) => steps.Any(step => step.Step == PendingStep.SetAsideAdopted);
 
+    /// <summary>Whether an adoption's step list carries a superseded earlier adoption's previous original for post-commit recycling (G27, G28).</summary>
+    public static bool HasSuperseded(IReadOnlyList<PendingStep> steps) =>
+        steps.Any(step => step.Step is PendingStep.RecycleSupersededInWork or PendingStep.RecycleSupersededInOriginals);
+
     /// <summary>
     /// Whether a row waiting on an adoption's steps, or its Undo's, is in the stash: while the picture it replaces is
     /// still in the root, and once its own has landed; not between, when the item's picture is in <c>.work\</c>, where
@@ -25,7 +29,7 @@ internal static class AdoptionSteps
     {
         if (steps.FirstOrDefault(step => step.Step == PendingStep.PlaceAdopted) is { } place)
         {
-            return place.IsDone(folder) || steps.Any(step => step.Step is PendingStep.HoldInWork or PendingStep.RemoveRender && !step.IsDone(folder));
+            return place.IsDone(folder) || steps.Any(step => step.Step is PendingStep.HoldInWork or PendingStep.RemoveRender && !step.IsDone(folder, steps));
         }
 
         return steps.FirstOrDefault(step => step.Step == PendingStep.SetAsideAdopted) is { } aside
@@ -62,15 +66,4 @@ internal static class AdoptionSteps
 
     /// <summary>The SHA-256 a step carries, as the row's column holds a hash.</summary>
     public static byte[] Sha256Of(PendingStep step) => Convert.FromHexString(step.Sha256!);
-
-    /// <summary>
-    /// Whether these steps make bytes of <paramref name="sha256"/> the original before the row's column says so: a
-    /// pending adoption adopting them, or an Undo whose previous picture has landed restoring them. A candidate for the
-    /// duplicate check (G12).
-    /// </summary>
-    public static bool MakeOriginal(StashFolder folder, IReadOnlyList<PendingStep> steps, byte[] sha256)
-    {
-        var hex = Convert.ToHexString(sha256);
-        return steps.Any(step => step.Step == PendingStep.PlaceAdopted && step.Sha256 == hex) || Restored(folder, steps)?.Sha256 == hex;
-    }
 }

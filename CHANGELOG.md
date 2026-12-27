@@ -6,6 +6,8 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 
 ### Fixed
 
+- Adopting a second `Open with…` rewrite now supersedes the previous adoption's Undo only once the new adoption commits, keeping the earlier Undo and its original picture and layers usable if the later adoption fails and resuming post-commit cleanup across restarts without losing the latest Undo.
+- Undoing an import batch now keeps any member whose file is held open hidden and pending across restarts alongside sibling removals and duplicate-item tag reversals, settling the whole batch consistently once the file is released.
 - `Save a copy…` now refuses destinations inside a folder a Move… is still copying to or finishing removing (directly or through folder links), and Move… and startup cleanups verify ownership from `stash.db` before removing files so unexpected files and linked folders survive intact while keeping cleanup retryable.
 - Legacy portrait JPEG and WebP photos (and unrecorded edited renders) whose headers were held open during an upgrade—including stores already brought up to version 6—now retry and recover upright dimensions on the next clean open or `Import stash…`, without rescanning settled photos on later opens.
 - `Open with…` session cleanups on repeat opens, deletion, restart, and `Import stash…` now remove only ImageStash's own temporary copy and empty folders, keeping sibling project files or backup archives saved beside a copy intact.

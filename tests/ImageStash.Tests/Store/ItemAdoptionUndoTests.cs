@@ -256,18 +256,16 @@ public sealed class ItemAdoptionUndoTests
     public async Task UndoOverAnExpiryThatRecycledThePreviousOriginalButCouldNotClearItsRecordIsRefusedWithNothingChanged()
     {
         using var stash = new TestStash();
-        var (cat, copy) = await OpenedWith.AwaitingCat(stash, Rewrite);
+        var (cat, _) = await OpenedWith.AwaitingCat(stash, Rewrite);
         var adopted = await OpenedWith.Adopt(stash, cat.Id);
-        OpenedWith.Rewrite(copy, MediaFixtures.DistinctPng(6, 9, 7));
-        Assert.AreEqual(OpenWithCopy.AwaitingAdoption, await OpenedWith.Classify(stash, cat.Id));
-        // A second adoption expires the first's record: its previous original reaches the Recycle Bin, then the store is
-        // held so the transaction clearing the record is refused (E3), and the second adoption with it.
+        // An expiry recycles the previous original, then the store is held so the transaction clearing the record is
+        // refused (E3), leaving the record standing without its previous file.
         IDisposable? held = null;
         stash.RecycleBin.BeforeEach = _ => held = stash.HoldStore();
-        var second = await stash.Store!.AdoptRewrite(cat.Id);
+        var expired = await stash.Store!.ExpireAdoption(cat.Id, adopted.RenderedRevision);
         held!.Dispose();
         stash.RecycleBin.BeforeEach = null;
-        Assert.IsNotNull(second.Failure, "the second adoption refused with its expiry");
+        Assert.IsNotNull(expired.Failure, "the expiry refused on clearing the record");
         CollectionAssert.AreEqual(new[] { EditedItems.Hash(Still) }, OpenedWith.Recycled(stash), "the previous original recycled");
         var row = OpenedWith.WholeRow(stash, cat.Id);
         var files = EditedItems.FilesWithHashes(stash);

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using ImageStash.Layers;
 
 namespace ImageStash.Store;
@@ -30,6 +31,8 @@ internal static class PendingStepRecovery
         {
             named.AddRange(row switch
             {
+                // Committed import-batch Undo members always finish forward at start even if Delete also held copies (G12, G28).
+                { Deleted: true } when BatchRemoval.IsBatchUndo(row.Files) => Named(BatchRemoval.FinishAtStart(store, row.Files)),
                 { Deleted: true, HeldCopies: not null } => ItemDeletion.FinishAtStart(store, row.Files, row.HeldCopies),
                 { Deleted: true } => Named(BatchRemoval.FinishAtStart(store, row.Files)),
                 // Before every other test: an adoption places its file as an import does, and is never finished as one;
@@ -158,11 +161,16 @@ internal static class PendingStepRecovery
             [{ Step: PendingStep.MoveToRoot }] or [{ Step: PendingStep.MoveToRoot }, { Step: PendingStep.DeleteInRoot }] => PendingStepKind.Revert,
             [{ Step: PendingStep.HoldInWork or PendingStep.RemoveRender }, { Step: PendingStep.PlaceAdopted, Facts: not null } place]
                 when IsValidSha256Hex(place.Sha256) => PendingStepKind.Adoption,
+            [{ Step: PendingStep.HoldInWork or PendingStep.RemoveRender }, { Step: PendingStep.PlaceAdopted, Facts: not null } place,
+                { Step: PendingStep.RecycleSupersededInWork or PendingStep.RecycleSupersededInOriginals } superseded]
+                when IsValidSha256Hex(place.Sha256) && string.Equals(superseded.From, superseded.To, StringComparison.Ordinal) => PendingStepKind.Adoption,
             [{ Step: PendingStep.SetAsideAdopted }, { Step: PendingStep.RestoreHeld, Facts: not null } restore, { Step: PendingStep.RecycleSetAside }]
                 when IsValidSha256Hex(restore.Sha256) => PendingStepKind.AdoptionUndo,
             [{ Step: PendingStep.SetAsideAdopted }, { Step: PendingStep.RenameInOriginals, Facts: not null } original,
                 { Step: PendingStep.PlaceRender, Facts: not null } place, { Step: PendingStep.RecycleSetAside }]
                 when IsValidSha256Hex(original.Sha256) && IsValidSha256Hex(place.Sha256) => PendingStepKind.AdoptionUndo,
+            [{ Step: PendingStep.BatchUndoRemoval } batch]
+                when string.Equals(batch.From, batch.To, StringComparison.Ordinal) => PendingStepKind.BatchUndoRemoval,
             _ => PendingStepKind.Invalid,
         };
     }
@@ -193,6 +201,11 @@ internal static class PendingStepRecovery
             return false;
         }
 
+        if (kind == PendingStepKind.BatchUndoRemoval)
+        {
+            return deleted && BatchRemoval.IsBatchUndo(steps, finishedFile);
+        }
+
         if (deleted)
         {
             return true;
@@ -209,15 +222,131 @@ internal static class PendingStepRecovery
                 : File.Exists(folder.InOriginals(originalFile)),
             PendingStepKind.Revert => File.Exists(folder.InOriginals(steps[0].From)) || File.Exists(folder.InRoot(steps[0].To)),
             // Without .work\, PlaceAdopted/RestoreHeld/PlaceRender read as IsDone (their .work\ source is absent), so
-            // startup will complete the row on the target file: the target must exist in root (and original in originals\
-            // for an edited Undo) to recover cleanly without .work\.
-            PendingStepKind.Adoption => File.Exists(folder.InRoot(steps[1].To)),
+            // startup will complete the row on the target file: the target must exist and match the recorded SHA-256
+            // (so a pre-landing archive holding the outgoing picture cannot be admitted as the newer adoption, G36).
+            PendingStepKind.Adoption => MatchesFileSha256(folder.InRoot(steps[1].To), steps[1].Sha256!),
             PendingStepKind.AdoptionUndo => steps[1].Step == PendingStep.RestoreHeld
-                ? File.Exists(folder.InRoot(steps[1].To))
-                : (File.Exists(folder.InOriginals(steps[1].From)) || File.Exists(folder.InOriginals(steps[1].To)))
+                ? MatchesFileSha256(folder.InRoot(steps[1].To), steps[1].Sha256!)
+                : (MatchesFileSha256(folder.InOriginals(steps[1].To), steps[1].Sha256!) || MatchesFileSha256(folder.InOriginals(steps[1].From), steps[1].Sha256!))
                     && File.Exists(folder.InRoot(steps[2].To)),
             _ => false,
         };
+    }
+
+    /// <summary>
+    /// Cross-row safety check for staged archive validation (G29, G36): ensures no pending superseded-original recycle,
+    /// expiring <c>adoption_undo</c> original, or committed batch-Undo removal in a crafted archive targets a root or
+    /// <c>originals\</c> file belonging to a live row. Pure read-only.
+    /// </summary>
+    public static bool HasConflictingDestructiveSteps(
+        StashFolder folder,
+        IReadOnlyList<(string FinishedFile, string OriginalFile, bool InOriginals, bool Deleted, IReadOnlyList<PendingStep> Steps, AdoptionUndo? Undo)> rows)
+    {
+        var liveRoot = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var liveOriginalsWithUndo = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var activeOriginalOwners = new Dictionary<string, (int FirstRow, bool Multiple)>(StringComparer.OrdinalIgnoreCase);
+
+        void RecordActiveOriginal(string name, int rowIndex)
+        {
+            liveOriginalsWithUndo.Add(name);
+            if (!activeOriginalOwners.TryGetValue(name, out var existing))
+            {
+                activeOriginalOwners[name] = (rowIndex, false);
+            }
+            else if (existing.FirstRow != rowIndex)
+            {
+                activeOriginalOwners[name] = (existing.FirstRow, true);
+            }
+        }
+
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (row.Deleted)
+            {
+                continue;
+            }
+
+            liveRoot.Add(row.FinishedFile);
+            if (row.InOriginals)
+            {
+                RecordActiveOriginal(row.OriginalFile, i);
+            }
+            else
+            {
+                liveRoot.Add(row.OriginalFile);
+            }
+
+            if (row.Undo is { InOriginals: true } undo)
+            {
+                liveOriginalsWithUndo.Add(undo.OriginalFile);
+            }
+
+            foreach (var step in row.Steps)
+            {
+                if (step.Step is PendingStep.RecycleSupersededInWork or PendingStep.RecycleSupersededInOriginals or PendingStep.BatchUndoRemoval)
+                {
+                    continue;
+                }
+
+                liveRoot.UnionWith(step.NamesIn(folder, folder.Root));
+                foreach (var orig in step.NamesIn(folder, folder.Originals))
+                {
+                    RecordActiveOriginal(orig, i);
+                }
+            }
+        }
+
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            foreach (var step in row.Steps)
+            {
+                if (step.Step == PendingStep.RecycleSupersededInOriginals && liveOriginalsWithUndo.Contains(step.From))
+                {
+                    return true;
+                }
+            }
+
+            // Any row's adoption_undo in originals\ will be recycled on startup (ExpireAtStart or EndMarkedRows);
+            // refuse if it targets an active original owned by another live row (or any live row for a deleted row).
+            if (row.Undo is { InOriginals: true } undo
+                && activeOriginalOwners.TryGetValue(undo.OriginalFile, out var owner)
+                && (row.Deleted || owner.Multiple || owner.FirstRow != i))
+            {
+                return true;
+            }
+
+            if (row.Deleted && BatchRemoval.IsBatchUndo(row.Steps, row.FinishedFile))
+            {
+                if (liveRoot.Contains(row.FinishedFile)
+                    || (row.InOriginals ? liveOriginalsWithUndo.Contains(row.OriginalFile) : liveRoot.Contains(row.OriginalFile)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesFileSha256(string path, string expectedHex)
+    {
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var stream = File.OpenRead(path);
+            var actual = Convert.ToHexString(SHA256.HashData(stream));
+            return string.Equals(actual, expectedHex, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static bool RenameFilesPresent(StashFolder folder, string finishedFile, string originalFile, bool originalInOriginals, IReadOnlyList<PendingStep> steps)
@@ -286,5 +415,6 @@ internal enum PendingStepKind
     Revert,
     Adoption,
     AdoptionUndo,
+    BatchUndoRemoval,
     Invalid,
 }

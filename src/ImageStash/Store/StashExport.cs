@@ -200,12 +200,38 @@ public static class StashExport
             }
         }
 
+        // Committed import-batch Undo rows waiting on a previously held file are also settled before writing so no
+        // half-removed batch member enters the archive (G12, G28, G36).
+        var batchUndos = StoppedBatchUndos(store);
+        if (!batchUndos.Succeeded)
+        {
+            return batchUndos.Failure;
+        }
+
+        foreach (var (files, name) in batchUndos.Value!)
+        {
+            if (cancel.IsCancellationRequested)
+            {
+                return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+            }
+
+            if (BatchRemoval.IsBatchUndo(files) && BatchRemoval.FinishBatchUndo(store, files, name, Action, cancel) is { } kept)
+            {
+                return kept;
+            }
+        }
+
         return null;
     }
 
     private static Outcome<List<(StoredFiles Files, string Name)>> Stopped(StoreContext store) =>
         store.Read(Action, () => store.Query(
             $"SELECT {StoredFiles.Columns}, i.name FROM items i WHERE {StashItem.NotDeleted} AND i.pending_steps IS NOT NULL ORDER BY i.id",
+            r => (Files: StoredFiles.FromRow(r, 0), Name: r.GetString(StoredFiles.ColumnCount))));
+
+    private static Outcome<List<(StoredFiles Files, string Name)>> StoppedBatchUndos(StoreContext store) =>
+        store.Read(Action, () => store.Query(
+            $"SELECT {StoredFiles.Columns}, i.name FROM items i WHERE i.deleted = 1 AND i.pending_steps IS NOT NULL ORDER BY i.id",
             r => (Files: StoredFiles.FromRow(r, 0), Name: r.GetString(StoredFiles.ColumnCount))));
 
     // The chosen path as its full path, or why an archive cannot be written there, judged before anything is written: a

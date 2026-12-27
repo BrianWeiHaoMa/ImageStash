@@ -17,7 +17,7 @@ namespace ImageStash.Tests.Store;
 /// </summary>
 [TestClass]
 [SupportedOSPlatform("windows")]
-public sealed class StashExportTests
+public sealed partial class StashExportTests
 {
     private readonly List<Failure> failures = [];
 

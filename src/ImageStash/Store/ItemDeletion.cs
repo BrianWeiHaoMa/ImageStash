@@ -237,7 +237,8 @@ internal static class ItemDeletion
         {
             foreach (var (item, _) in whole)
             {
-                store.Execute("UPDATE items SET deleted = 0, held_copies = NULL WHERE id = $id", ("$id", item.Id));
+                // Also clears any BatchUndoRemoval marker placed by a concurrent import Undo (G18, G12).
+                store.Execute("UPDATE items SET deleted = 0, held_copies = NULL, pending_steps = NULL WHERE id = $id", ("$id", item.Id));
             }
         });
         foreach (var (item, named) in whole)

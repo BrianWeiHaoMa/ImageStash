@@ -21,6 +21,16 @@ internal static class BatchRemoval
 {
     public const string Action = "Remove from the stash";
 
+    /// <summary>Whether <paramref name="row"/> carries a committed import-batch Undo marker for its finished picture (G12, G28).</summary>
+    public static bool IsBatchUndo(StoredFiles row) => IsBatchUndo(row.Steps, row.FinishedFile);
+
+    /// <summary>Whether <paramref name="steps"/> marks a committed import-batch Undo row for <paramref name="finishedFile"/> (G12, G28).</summary>
+    public static bool IsBatchUndo(IReadOnlyList<PendingStep> steps, string finishedFile) =>
+        steps.Count == 1
+        && steps[0].Step == PendingStep.BatchUndoRemoval
+        && string.Equals(steps[0].From, finishedFile, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(steps[0].To, steps[0].From, StringComparison.Ordinal);
+
     /// <summary>
     /// One outcome per identity, in order; an item whose file cannot be recycled fails alone and stays marked. A row
     /// still waiting on an import's step is removed the same way, so it cannot come back when the next start finishes
@@ -31,11 +41,11 @@ internal static class BatchRemoval
     /// What else the removal takes back, run in the transaction that marks the rows, so a kill or a refusal leaves all of
     /// it or none (an import's Undo of the tags it gave items already in the stash, G12, G28).
     /// </param>
-    public static IReadOnlyList<Outcome> Remove(StoreContext store, IReadOnlyList<long> ids, Action? alsoWhenMarked = null) =>
-        [.. RemoveWithStatus(store, ids, alsoWhenMarked).Select(item => item.Outcome)];
+    public static IReadOnlyList<Outcome> Remove(StoreContext store, IReadOnlyList<long> ids, Action? alsoWhenMarked = null, bool commitBatchUndo = false) =>
+        [.. RemoveWithStatus(store, ids, alsoWhenMarked, commitBatchUndo).Select(item => item.Outcome)];
 
     /// <summary>As <see cref="Remove"/>, also reporting directly whether each item's finished picture file was removed.</summary>
-    public static IReadOnlyList<RemovedItem> RemoveWithStatus(StoreContext store, IReadOnlyList<long> ids, Action? alsoWhenMarked = null)
+    public static IReadOnlyList<RemovedItem> RemoveWithStatus(StoreContext store, IReadOnlyList<long> ids, Action? alsoWhenMarked = null, bool commitBatchUndo = false)
     {
         var unfinished = UnfinishedChanges(store, ids);
         if (!unfinished.Succeeded)
@@ -45,7 +55,7 @@ internal static class BatchRemoval
 
         // Batch-level Undo (UndoImport) is atomic with marking added items: if any added item cannot finish its
         // pending change, mark no added item and leave duplicate-item tags untouched (G12, G28).
-        if (alsoWhenMarked is not null && unfinished.Value!.Count > 0)
+        if ((alsoWhenMarked is not null || commitBatchUndo) && unfinished.Value!.Count > 0)
         {
             var first = unfinished.Value.Values.First();
             var subjects = store.Read(Action, () => ids.Distinct().ToDictionary(
@@ -59,16 +69,7 @@ internal static class BatchRemoval
         using var changing = store.InHand.BeginItemChanges(ids);
         var marked = store.Change(Action, () =>
         {
-            var rows = new List<(StoredFiles Files, bool HeldByDelete)>();
-            foreach (var id in ids.Distinct().Where(id => !unfinished.Value!.ContainsKey(id)))
-            {
-                rows.AddRange(store.Query(
-                    $"SELECT {StoredFiles.Columns}, i.held_copies IS NOT NULL FROM items i WHERE i.id = $id",
-                    r => (StoredFiles.FromRow(r, 0), r.GetBoolean(StoredFiles.ColumnCount)),
-                    ("$id", id)));
-                store.Execute("UPDATE items SET deleted = 1 WHERE id = $id", ("$id", id));
-            }
-
+            var rows = MarkRows(store, ids.Distinct().Where(id => !unfinished.Value!.ContainsKey(id)), commitBatchUndo);
             alsoWhenMarked?.Invoke();
             return rows;
         });
@@ -134,17 +135,17 @@ internal static class BatchRemoval
 
     /// <summary>
     /// At start, a marked row's files still present are recycled and the row removed. When the Recycle Bin still
-    /// refuses one while every file of the item is still in place, the removal is undone instead: the mark and every
-    /// step the row carries are cleared, so the item is back with its files and nothing later recycles it. Once one of
-    /// its files is gone, the item cannot be put back whole, so the row stays marked, returned by no query, for the next
-    /// start to finish.
+    /// refuses one while every file of the item is still in place, a non-batch removal is undone instead: the mark and
+    /// every step the row carries are cleared, so the item is back with its files and nothing later recycles it. Once
+    /// one of its files is gone, or once an import batch's Undo has committed (G12, G28), the row is not restored alone
+    /// and stays marked, returned by no query, for the next start to finish.
     /// </summary>
     public static Failure? FinishAtStart(StoreContext store, StoredFiles row)
     {
         var refused = FirstRefusals(RecycleInPlace(store, [row]));
         if (refused.TryGetValue(row.Id, out var failure))
         {
-            if (!row.Paths(store.Folder).All(File.Exists))
+            if (IsBatchUndo(row) || !row.Paths(store.Folder).All(File.Exists))
             {
                 return failure;
             }
@@ -155,6 +156,53 @@ internal static class BatchRemoval
         }
 
         return EndMarkedRows(store, [row.Id], StoreOpen.Action)[0].Failure;
+    }
+
+    /// <summary>
+    /// Before Export writes (State: Export stash…, G12, G28): finishes a committed import-batch Undo row by recycling
+    /// any remaining files and ending the row, or refuses by the item's name while any file stays held. Honors
+    /// <paramref name="cancel"/> while retrying held files so Quit exits promptly before copying starts (G3).
+    /// </summary>
+    public static Failure? FinishBatchUndo(StoreContext store, StoredFiles row, string name, string action, CancellationToken cancel = default)
+    {
+        var subject = ItemQueries.Named(name, row.FinishedFile);
+        var refused = FirstRefusals(RecycleInPlace(store, [row], cancel));
+        if (refused.TryGetValue(row.Id, out var failure))
+        {
+            return cancel.IsCancellationRequested
+                ? Failure.Refusal(action, subject, HeldFileRetry.CancelledReason)
+                : new Failure(action, subject, failure.Reason);
+        }
+
+        var ended = EndMarkedRows(store, [row.Id], action)[0];
+        return ended.Succeeded ? null : new Failure(action, subject, ended.Failure.Reason);
+    }
+
+    private static List<(StoredFiles Files, bool HeldByDelete)> MarkRows(StoreContext store, IEnumerable<long> ids, bool commitBatchUndo)
+    {
+        var rows = new List<(StoredFiles Files, bool HeldByDelete)>();
+        foreach (var id in ids)
+        {
+            var found = store.Query(
+                $"SELECT {StoredFiles.Columns}, i.held_copies IS NOT NULL FROM items i WHERE i.id = $id",
+                r => (Files: StoredFiles.FromRow(r, 0), HeldByDelete: r.GetBoolean(StoredFiles.ColumnCount)),
+                ("$id", id));
+            rows.AddRange(found);
+            foreach (var row in found)
+            {
+                if (commitBatchUndo)
+                {
+                    var batchStep = PendingStep.Encode([new PendingStep(PendingStep.BatchUndoRemoval, row.Files.FinishedFile, row.Files.FinishedFile)]);
+                    store.Execute("UPDATE items SET deleted = 1, pending_steps = $steps WHERE id = $id", ("$id", id), ("$steps", batchStep));
+                }
+                else
+                {
+                    store.Execute("UPDATE items SET deleted = 1 WHERE id = $id", ("$id", id));
+                }
+            }
+        }
+
+        return rows;
     }
 
     /// <summary>
@@ -229,7 +277,7 @@ internal static class BatchRemoval
     /// Recycles <paramref name="files"/> through the seam, a held one asked again while the others keep their answer
     /// (<see cref="StoreContext.Recycle"/>): for each row, the outcomes of its files in the order given.
     /// </summary>
-    public static Dictionary<long, List<Outcome<RecycledFile>>> RecycleFiles(StoreContext store, IReadOnlyList<(long Id, string Path)> files)
+    public static Dictionary<long, List<Outcome<RecycledFile>>> RecycleFiles(StoreContext store, IReadOnlyList<(long Id, string Path)> files, CancellationToken cancel = default)
     {
         var byRow = new Dictionary<long, List<Outcome<RecycledFile>>>();
         if (files.Count == 0)
@@ -237,7 +285,7 @@ internal static class BatchRemoval
             return byRow;
         }
 
-        var outcomes = store.Recycle(files.Select(f => f.Path).ToList());
+        var outcomes = store.Recycle(files.Select(f => f.Path).ToList(), cancel);
         foreach (var (file, outcome) in files.Zip(outcomes))
         {
             if (!byRow.TryGetValue(file.Id, out var list))
@@ -259,12 +307,12 @@ internal static class BatchRemoval
         [.. outcomes.Where(o => o.Succeeded).Select(o => o.Value!.RecycledIdentity).OfType<string>()];
 
     /// <summary>Recycles the files of <paramref name="rows"/> still on disk: for each row, the outcomes of those files.</summary>
-    private static Dictionary<long, List<Outcome<RecycledFile>>> RecycleInPlace(StoreContext store, IReadOnlyList<StoredFiles> rows) =>
-        RecycleInPlaceWithStatus(store, rows).Outcomes;
+    private static Dictionary<long, List<Outcome<RecycledFile>>> RecycleInPlace(StoreContext store, IReadOnlyList<StoredFiles> rows, CancellationToken cancel = default) =>
+        RecycleInPlaceWithStatus(store, rows, cancel).Outcomes;
 
     /// <summary>Recycles the files of <paramref name="rows"/> still on disk and reports which rows have no finished picture left on disk.</summary>
     private static (Dictionary<long, List<Outcome<RecycledFile>>> Outcomes, HashSet<long> FinishedRemoved) RecycleInPlaceWithStatus(
-        StoreContext store, IReadOnlyList<StoredFiles> rows)
+        StoreContext store, IReadOnlyList<StoredFiles> rows, CancellationToken cancel = default)
     {
         var files = new List<(long Id, string Path)>();
         var finishedPresent = new HashSet<long>();
@@ -291,7 +339,7 @@ internal static class BatchRemoval
             }
         }
 
-        var byRow = RecycleFiles(store, files);
+        var byRow = RecycleFiles(store, files, cancel);
         foreach (var id in finishedPresent)
         {
             // paths[0] is always the finished picture when present, so its recycle outcome is byRow[id][0].

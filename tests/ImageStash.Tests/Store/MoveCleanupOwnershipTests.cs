@@ -399,4 +399,46 @@ public sealed class MoveCleanupOwnershipTests
         Assert.IsTrue(File.Exists(stash.Folder.StoreFile), "stash.db stays intact");
         Assert.AreEqual(stash.Folder.Root, Saved(stash).PreviousStashFolderPendingRemoval, "pending field stays set");
     }
+
+    [TestMethod]
+    public async Task PendingSupersededOriginalInOriginalsIsOwnedDuringMoveCleanupWhileUnownedSiblingSurvives()
+    {
+        // G29, G30, G35: a superseded previous original recorded in pending_steps under originals\ is owned by the
+        // stash copy so Move cleanup removes it cleanly while still preserving any unowned sibling file beside it.
+        using var stash = new TestStash();
+        var rewriteB = MediaFixtures.DistinctPng(5, 12, 10);
+        var rewriteC = MediaFixtures.DistinctPng(6, 9, 7);
+        var (_, adoptedB, copy) = await OpenedWith.AdoptedCat(stash, rewriteB, edited: true);
+        var supersededA = stash.Folder.InOriginals("cat.png");
+        OpenedWith.Rewrite(copy, rewriteC);
+        Assert.AreEqual(OpenWithCopy.AwaitingAdoption, await OpenedWith.Classify(stash, adoptedB.Id));
+
+        var keeper = Keeper(stash);
+        var movedTo = Chosen(stash, "moved");
+        using (new FileStream(supersededA, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var adoptingC = await stash.Store!.AdoptRewrite(adoptedB.Id);
+            Assert.IsFalse(adoptingC.Succeeded, "superseded A held blocks recycle");
+            Assert.IsNotNull(adoptingC.Value, "C committed before A's recycle failed");
+            var moved = await stash.Store.Move(keeper, movedTo);
+            Assert.AreEqual(movedTo, moved.Value, "Move copies readable held file and switches settings");
+            Assert.IsFalse(moved.Succeeded, "old folder stays pending removal while superseded A is held");
+        }
+
+        stash.Close();
+        var unowned = Path.Combine(stash.Folder.Originals, "keep-me.png");
+        var unownedBytes = new byte[] { 11, 22, 33, 44 };
+        File.WriteAllBytes(unowned, unownedBytes);
+
+        var withUnowned = await StashMove.FinishAtStart(keeper, movedTo, stash.Retry);
+        Assert.IsNotEmpty(withUnowned, "unowned sibling still blocks clearing");
+        Assert.IsFalse(File.Exists(supersededA), "owned superseded original in originals\\ is removed");
+        CollectionAssert.AreEqual(unownedBytes, File.ReadAllBytes(unowned), "unowned sibling survives untouched");
+
+        File.Delete(unowned);
+        var clean = await StashMove.FinishAtStart(keeper, movedTo, stash.Retry);
+        Assert.IsEmpty(clean, string.Join("; ", clean.Select(f => f.Sentence)));
+        Assert.IsFalse(Directory.Exists(stash.Folder.Root));
+        Assert.IsNull(Saved(stash).PreviousStashFolderPendingRemoval);
+    }
 }

@@ -24,7 +24,7 @@ public sealed class AdoptionNotifications
     public const string ChangedSince = "it has changed since that picture replaced it";
 
     private readonly object gate = new();
-    private readonly Dictionary<long, (Notice Notice, long Revision)> latest = [];
+    private readonly Dictionary<long, (Notice? Notice, long Revision)> latest = [];
     // The revision each item's latest edit Save left it at: a Save with no layers moves no revision on, so one at or after
     // an adoption's is a Save since it (G27).
     private readonly Dictionary<long, long> savedAt = [];
@@ -85,6 +85,36 @@ public sealed class AdoptionNotifications
         lock (gate)
         {
             latest[id] = (notice, revision);
+        }
+    }
+
+    /// <summary>
+    /// Takes down an earlier notification of <paramref name="id"/> superseded by a committed adoption at
+    /// <paramref name="revision"/> whose post-commit step failed before a new notification could be raised (G27).
+    /// </summary>
+    public void Supersede(long id, long revision)
+    {
+        Notice? earlier = null;
+        lock (gate)
+        {
+            if (latest.TryGetValue(id, out var said))
+            {
+                // Strict greater-than: when a committed adoption fails before landing, AfterCommit returns the still-listed
+                // previous revision whose notification was nonetheless superseded at commit (G27).
+                if (said.Revision > revision)
+                {
+                    return;
+                }
+
+                earlier = said.Notice;
+            }
+
+            latest[id] = (null, revision);
+        }
+
+        if (earlier is not null)
+        {
+            notifications.Dismiss(earlier);
         }
     }
 

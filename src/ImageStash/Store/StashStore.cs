@@ -444,7 +444,7 @@ public sealed class StashStore : IDisposable
     /// </summary>
     public Task<IReadOnlyList<Outcome>> UndoImport(IReadOnlyList<long> added, IReadOnlyList<(long Item, IReadOnlyList<string> Tags)> given) =>
         thread.Run(() => added.Count > 0
-            ? BatchRemoval.Remove(store, added, () => ItemTags.TakeBackImported(store, given))
+            ? BatchRemoval.Remove(store, added, () => ItemTags.TakeBackImported(store, given), commitBatchUndo: true)
             : [store.Change(ItemTags.RemoveAction, () => ItemTags.TakeBackImported(store, given))]);
 
     /// <summary>

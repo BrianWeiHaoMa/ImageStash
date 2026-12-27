@@ -19,7 +19,7 @@ namespace ImageStash.Tests.Store;
 /// </summary>
 [TestClass]
 [SupportedOSPlatform("windows")]
-public sealed class StashImportTests
+public sealed partial class StashImportTests
 {
     private static readonly Settings SourceSettings = new()
     {

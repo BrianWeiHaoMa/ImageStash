@@ -481,15 +481,22 @@ public static class StashImport
 
             try
             {
-                return Rows.All(row => row.Names().All(name => StashArchive.IsPlainFileName(name) && !StashArchive.IsReservedRootName(name!))
+                var decoded = Rows.Select(row => (
+                    Row: row,
+                    Steps: row.PendingSteps is null ? [] : PendingStep.Decode(row.PendingSteps),
+                    Undo: row.AdoptionUndo is null ? null : Store.AdoptionUndo.Decode(row.AdoptionUndo))).ToList();
+                return decoded.All(entry => entry.Row.Names().All(name => StashArchive.IsPlainFileName(name) && !StashArchive.IsReservedRootName(name!))
                     && PendingStepRecovery.IsRecoverableWithoutWork(
                         staging,
-                        row.FinishedFile,
-                        row.OriginalFile,
-                        row.InOriginals,
-                        row.Deleted,
-                        row.PendingSteps is null ? [] : PendingStep.Decode(row.PendingSteps),
-                        row.AdoptionUndo));
+                        entry.Row.FinishedFile,
+                        entry.Row.OriginalFile,
+                        entry.Row.InOriginals,
+                        entry.Row.Deleted,
+                        entry.Steps,
+                        entry.Row.AdoptionUndo))
+                    && !PendingStepRecovery.HasConflictingDestructiveSteps(
+                        staging,
+                        [.. decoded.Select(entry => (entry.Row.FinishedFile, entry.Row.OriginalFile, entry.Row.InOriginals, entry.Row.Deleted, entry.Steps, entry.Undo))]);
             }
             catch (JsonException)
             {
@@ -537,7 +544,13 @@ public static class StashImport
                     if (PendingSteps is not null)
                     {
                         var steps = PendingStep.Decode(PendingSteps);
-                        if (steps.Count == 0 || PendingStepRecovery.ClassifySteps(steps) == PendingStepKind.Invalid)
+                        var kind = PendingStepRecovery.ClassifySteps(steps);
+                        if (steps.Count == 0 || kind == PendingStepKind.Invalid)
+                        {
+                            return false;
+                        }
+
+                        if (kind == PendingStepKind.BatchUndoRemoval && (!Deleted || !BatchRemoval.IsBatchUndo(steps, FinishedFile)))
                         {
                             return false;
                         }

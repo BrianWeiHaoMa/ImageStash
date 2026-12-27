@@ -179,7 +179,11 @@ internal static class ItemAdoption
         }
 
         Failure named = refused with { Action = action, Subject = row.Subject };
-        return AdoptionSteps.Landed(store.Folder, row.Files.Steps) is null ? [named, .. PutBack(store, row)] : [named];
+        // Once the adopted file has landed or the commit superseded an earlier adoption's undo record (G28), the
+        // previous state is no longer kept intact, so the adoption stays pending until a later start finishes it.
+        return AdoptionSteps.Landed(store.Folder, row.Files.Steps) is null && !AdoptionSteps.HasSuperseded(row.Files.Steps)
+            ? [named, .. PutBack(store, row)]
+            : [named];
     }
 
     private static Outcome AwaitingRewrite(StoreContext store, long id, string gone)
@@ -252,6 +256,16 @@ internal static class ItemAdoption
         }
 
         var row = ready.Value!;
+        AdoptionUndo? superseded = null;
+        if (row.Undo is { } previousUndo)
+        {
+            superseded = AdoptionUndo.Decode(previousUndo);
+            if (superseded is null)
+            {
+                return new Failure(Action, row.Subject, AdoptionUndo.Unreadable);
+            }
+        }
+
         var held = row.Files.OriginalInOriginals ? null : WorkFolder.Allocate(store.Folder, Path.GetExtension(row.Files.OriginalFile));
         if (held is { Succeeded: false })
         {
@@ -259,7 +273,7 @@ internal static class ItemAdoption
         }
 
         var session = baseSession with { Sha256 = sha256, Awaiting = false, SelfWrite = null };
-        var committed = store.Change(Action, () => CommitSteps(store, row, session, work, facts, sha256, held?.Value));
+        var committed = store.Change(Action, () => CommitSteps(store, row, session, work, facts, sha256, held?.Value, superseded));
         if (!committed.Succeeded)
         {
             return committed.Failure;
@@ -269,15 +283,16 @@ internal static class ItemAdoption
         OpenWithSelfWrite.DeleteAbandonedTemp(store, id, session, abandonedTemp, Action);
 
         store.InHand.RecordItemChanged(id, store.Commits);
-        var place = committed.Value![^1];
+        var steps = committed.Value!;
+        var place = steps.First(step => step.Step == PendingStep.PlaceAdopted);
         var asCommitted = row.Item! with { FileName = place.To, FilePath = store.Folder.InRoot(place.To), Facts = facts, RenderedRevision = row.LayerRevision + 1, Edited = false };
-        return Outcome<Started?>.Of(new Started(asCommitted, committed.Value, row.Subject, store.Commits));
+        return Outcome<Started?>.Of(new Started(asCommitted, steps, row.Subject, store.Commits));
     }
 
     /// <summary>
     /// The row ready for the adoption's commit: a pending change of it finished first, or the adoption refused (a change
-    /// over a pending step finishes it or is refused); then an earlier adoption's live record expired, its previous
-    /// original to the Recycle Bin, so one record stands per row.
+    /// over a pending step finishes it or is refused). Any earlier adoption's live undo record is superseded atomically
+    /// at commit rather than expired beforehand (State: Open with…, G27, G29).
     /// </summary>
     private static Outcome<Row> Ready(StoreContext store, long id, string named)
     {
@@ -287,16 +302,6 @@ internal static class ItemAdoption
             if (PendingStepRecovery.FinishBeforeChange(store, row.Value.Files, row.Value.Name, Action) is { } unfinished)
             {
                 return unfinished;
-            }
-
-            row = Listed(store, id, named);
-        }
-
-        if (row.Succeeded && row.Value!.Undo is { } undo)
-        {
-            if (AdoptionUndo.ExpireRecord(store, id, undo, row.Value.Subject, Action).Failure is { } unexpired)
-            {
-                return unexpired;
             }
 
             row = Listed(store, id, named);
@@ -329,7 +334,7 @@ internal static class ItemAdoption
     /// file enters it, so an original is never renamed over (G29). The row's facts, hash and file names wait for the
     /// last transaction: until the adopted file lands, the picture on disk is the previous one (R9).
     /// </summary>
-    private static IReadOnlyList<PendingStep> CommitSteps(StoreContext store, Row row, OpenWithRecord session, string work, MediaFacts facts, string sha256, string? held)
+    private static IReadOnlyList<PendingStep> CommitSteps(StoreContext store, Row row, OpenWithRecord session, string work, MediaFacts facts, string sha256, string? held, AdoptionUndo? superseded)
     {
         var files = row.Files;
         var extension = ImageFormatExtensions.Of(facts.Format)[0];
@@ -341,7 +346,11 @@ internal static class ItemAdoption
         var record = new AdoptionUndo(
             row.LayerRevision + 1, row.Layers, files.OriginalFile, files.OriginalInOriginals, held is null ? null : leave.To,
             row.OriginalFacts, Convert.ToHexString(row.OriginalSha256), files.FinishedFile);
-        IReadOnlyList<PendingStep> steps = [leave, place];
+        PendingStep? supersededStep = superseded is null ? null
+            : superseded.HeldCopy is { } supersededHeld
+                ? new PendingStep(PendingStep.RecycleSupersededInWork, supersededHeld, supersededHeld)
+                : new PendingStep(PendingStep.RecycleSupersededInOriginals, superseded.OriginalFile, superseded.OriginalFile);
+        IReadOnlyList<PendingStep> steps = supersededStep is null ? [leave, place] : [leave, place, supersededStep];
         store.Execute(
             """
             UPDATE items SET previous_layers = layers, layers = '[]', layer_revision = layer_revision + 1, adoption_undo = $undo,
@@ -368,8 +377,13 @@ internal static class ItemAdoption
     /// </summary>
     private static Failure? RunSteps(StoreContext store, IReadOnlyList<PendingStep> steps, string action, string subject, bool retryHeld)
     {
-        foreach (var step in steps.Where(step => !step.IsDone(store.Folder)))
+        foreach (var step in steps)
         {
+            if (step.IsDone(store.Folder, steps))
+            {
+                continue;
+            }
+
             var done = RunStep(store, step, action, subject, retryHeld);
             if (!done.Succeeded)
             {
@@ -394,7 +408,8 @@ internal static class ItemAdoption
     /// <summary>
     /// Runs one step on disk, a held file retried when <paramref name="retryHeld"/> before its failure is named (G35, E3): the
     /// hold and the place are plain renames, never over a file, since whatever is at their names is no file of this
-    /// item's (G29); the render's removal deletes it, never recycled.
+    /// item's (G29); the render's removal deletes it, never recycled; a superseded earlier adoption's previous original
+    /// goes to the Recycle Bin (G27, G29).
     /// </summary>
     private static Outcome RunStep(StoreContext store, PendingStep step, string action, string subject, bool retryHeld)
     {
@@ -404,11 +419,18 @@ internal static class ItemAdoption
         {
             PendingStep.HoldInWork or PendingStep.PlaceAdopted => Attempt(() => File.Move(from, to)),
             PendingStep.RemoveRender => Attempt(() => File.Delete(from)),
+            PendingStep.RecycleSupersededInWork or PendingStep.RecycleSupersededInOriginals => RecycleSuperseded(store, from, retryHeld),
             _ => new Failure(action, subject, $"its step \"{step.Step}\" is not one an adoption takes"),
         };
-        return done.Succeeded ? done : done.Failure with { Subject = subject };
+        return done.Succeeded ? done : done.Failure with { Action = action, Subject = subject };
 
         Outcome Attempt(Action onDisk) => retryHeld ? store.RetryHeldFile(action, from, onDisk) : store.TryHeldFileOnce(action, from, onDisk);
+    }
+
+    private static Outcome RecycleSuperseded(StoreContext store, string path, bool retryHeld)
+    {
+        var recycled = retryHeld ? store.Recycle([path])[0] : store.RecycleOnce(path);
+        return recycled.Succeeded ? Outcome.Done : recycled.Failure;
     }
 
     /// <summary>The last transaction: the adopted file the item's one file, its original's record and hash, unedited (F7).</summary>

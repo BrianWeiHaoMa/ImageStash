@@ -679,6 +679,11 @@ public sealed class OpenWith : IDisposable
             return Then.Rest;
         }
 
+        if (adopted.Value is { } committed)
+        {
+            replaced.Supersede(committed.Id, committed.RenderedRevision);
+        }
+
         if (adopted.Value is null && adopted.Failure.Reason == ItemAdoption.NoRewrite)
         {
             // Coordinated Save a copy… or another round already reconciled the copy as unchanged: nothing to name.

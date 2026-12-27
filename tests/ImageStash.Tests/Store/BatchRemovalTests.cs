@@ -6,7 +6,7 @@ namespace ImageStash.Tests.Store;
 
 /// <summary>Removing a batch (State: the Delete bullet, G29): marked, recycled through the seam, removed; a held file fails alone (G35).</summary>
 [TestClass]
-public sealed class BatchRemovalTests
+public sealed partial class BatchRemovalTests
 {
     [TestMethod]
     public async Task ABatchIsMarkedThenRecycledThenRemoved()
