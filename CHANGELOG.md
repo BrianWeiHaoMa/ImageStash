@@ -32,6 +32,7 @@ Every release of ImageStash and what it changed, newest first, in the [Keep a Ch
 - `PageUp` and `PageDown` pressed right after `Space`, while the stash is still being searched or read, now step the preview that opens instead of being ignored, so the next `Delete` or `Enter` acts on the picture stepped to.
 - Clicking a capture notification's body while the preview's name or tag field holds text you have not entered yet now saves that text on its own picture before showing the capture, and an `Enter` or `Delete` pressed right after the click acts on the capture. If the text cannot be saved, one message says so, the text is back in its field, and that `Enter` or `Delete` does nothing.
 - Searching, or switching scope, while a `Delete` of many items or its Undo is still working now answers right away instead of waiting for every file to be moved. The deleted items are listed all together or not at all, and an Undo's items come back all together.
+- Once a `Delete` ends without Undo, or an import is undone, a copy ImageStash still has on the clipboard now lets go of the pictures that are gone: pasting gives the copied pictures that are left, or nothing, instead of another picture that has since taken the same name. If another program keeps the clipboard from being changed, a message says so; something another program copied since stays as it is.
 
 ## [0.5.0] - 2026-12-15
 

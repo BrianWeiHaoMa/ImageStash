@@ -490,7 +490,7 @@ public sealed class ImportTests
         await stash.OpenCleanly();
         var notices = new Notices(stash.Clock);
         var opening = new Listing(_ => { });
-        var import = new Import(opening, notices, TestStash.ShortRetry);
+        var import = new Import(opening, notices, Handing.Over(opening, notices, stash.Clock), TestStash.ShortRetry);
         var picked = false;
         var released = new Released();
 

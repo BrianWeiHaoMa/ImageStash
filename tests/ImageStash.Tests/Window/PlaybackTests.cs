@@ -316,7 +316,7 @@ public sealed class PlaybackTests
         var notices = new Notices(stash.Clock);
         var listing = new Listing(named.Add);
         await listing.StashOpened(stash.Store!);
-        var import = new Import(listing, notices, TestStash.ShortRetry);
+        var import = new Import(listing, notices, Handing.Over(listing, notices, stash.Clock), TestStash.ShortRetry);
         var source = stash.Source("dance.gif", MediaFixtures.Bytes("animated.gif"));
         var item = (await import.Pick(_ => Task.FromResult<IReadOnlyList<string>?>([source]), _ => { })).Single().Item!;
         var playback = NewPlayback(NewThumbnails());

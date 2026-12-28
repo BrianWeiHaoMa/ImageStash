@@ -529,10 +529,10 @@ public sealed class ItemMenuTests
             Notices = new Notices(stash.Clock);
             Listing = new Listing(failure => Assert.Fail(failure.Sentence));
             Clipboard = new RecordingClipboard(stash.Clock);
-            var handoff = new Handoff(Listing, Notices, new NotificationStacks(new Notices(stash.Clock)), Clipboard, Target, stash.Clock, TestStash.ShortRetry, TestStash.ShortRetry);
-            var editing = new Editing(Listing, Notices, handoff, FinishedPicture.Render, new ColorChoices(), TestStash.ShortRetry);
+            Handoff = new Handoff(Listing, Notices, new NotificationStacks(new Notices(stash.Clock)), Clipboard, Target, stash.Clock, TestStash.ShortRetry, TestStash.ShortRetry);
+            var editing = new Editing(Listing, Notices, Handoff, FinishedPicture.Render, new ColorChoices(), TestStash.ShortRetry);
             OpenWith = new OpenWith(Listing, new Notices(stash.Clock), editing, Dialogs, new SteppedClock(), action => action());
-            ItemMenu = new ItemMenu(Listing, Notices, handoff, new Organising(Listing, Notices), new Deletion(Listing, Notices), editing, OpenWith, Dialogs, TestStash.ShortRetry);
+            ItemMenu = new ItemMenu(Listing, Notices, Handoff, new Organising(Listing, Notices), new Deletion(Listing, Notices, Handoff), editing, OpenWith, Dialogs, TestStash.ShortRetry);
         }
 
         public TestStash Stash { get; }
@@ -542,6 +542,8 @@ public sealed class ItemMenuTests
         public Listing Listing { get; }
 
         public RecordingClipboard Clipboard { get; }
+
+        public Handoff Handoff { get; }
 
         public RecordingDialogs Dialogs { get; } = new();
 
@@ -563,7 +565,7 @@ public sealed class ItemMenuTests
             var menu = new Menu(new TestStash());
             await menu.Stash.OpenCleanly();
             await menu.Listing.StashOpened(menu.Stash.Store!);
-            var import = new Import(menu.Listing, menu.Notices, TestStash.ShortRetry);
+            var import = new Import(menu.Listing, menu.Notices, menu.Handoff, TestStash.ShortRetry);
             var results = await import.Drop(new DropContents(fixtures.Select(MediaFixtures.Path).Select(path => new DroppedItem(Path.GetFileName(path), path, null, IsFolder: false)).ToList(), false, false, []));
             Assert.IsTrue(results.All(file => file.Result == ImportResultKind.Added), $"{Import.NoticeWords(results)}");
             menu.Items = results.Select(file => file.Item!).ToList();

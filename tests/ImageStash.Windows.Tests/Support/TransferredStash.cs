@@ -26,7 +26,9 @@ public static class TransferredStash
         {
             var listing = new Listing(_ => { });
             await listing.StashOpened(store);
-            var import = new Import(listing, new Notices(TimeProvider.System), global::ImageStash.Files.HeldFileRetry.Duration);
+            var notices = new Notices(TimeProvider.System);
+            var handoff = new Handoff(listing, notices, new NotificationStacks(notices), new WindowsClipboardAndDrops(), new PresetTarget(), TimeProvider.System, global::ImageStash.Files.HeldFileRetry.Duration, global::ImageStash.Seams.HeldClipboard.Retry);
+            var import = new Import(listing, notices, handoff, global::ImageStash.Files.HeldFileRetry.Duration);
             foreach (var (name, colour) in pictures)
             {
                 var source = Path.Combine(folder, name + ".png");

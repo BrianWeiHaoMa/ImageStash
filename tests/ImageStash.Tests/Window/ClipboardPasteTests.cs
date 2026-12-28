@@ -375,7 +375,7 @@ public sealed class ClipboardPasteTests
         var notices = new Notices(stash.Clock);
         var opening = new Listing(_ => { });
         var clipboard = new RecordingClipboard(stash.Clock) { Reading = Picture(MediaFixtures.Bytes("transparent.png"), null) };
-        var paste = new ClipboardPaste(opening, notices, new Import(opening, notices, TestStash.ShortRetry), clipboard, stash.Clock, TestStash.ShortRetry);
+        var paste = new ClipboardPaste(opening, notices, new Import(opening, notices, Handing.Over(opening, notices, stash.Clock, clipboard), TestStash.ShortRetry), clipboard, stash.Clock, TestStash.ShortRetry);
 
         await paste.Paste();
         Assert.AreEqual("Can't add to the stash (the clipboard): your stash is still opening.", notices.Shown.Single().Text);
@@ -397,7 +397,7 @@ public sealed class ClipboardPasteTests
         var notices = new Notices(stash.Clock);
         var opening = new Listing(_ => { });
         var clipboard = new RecordingClipboard(stash.Clock) { Reading = Words("hello") };
-        var paste = new ClipboardPaste(opening, notices, new Import(opening, notices, TestStash.ShortRetry), clipboard, stash.Clock, TestStash.ShortRetry);
+        var paste = new ClipboardPaste(opening, notices, new Import(opening, notices, Handing.Over(opening, notices, stash.Clock, clipboard), TestStash.ShortRetry), clipboard, stash.Clock, TestStash.ShortRetry);
         var box = new List<string>();
 
         await paste.Paste(box.Add);

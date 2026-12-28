@@ -176,7 +176,7 @@ public sealed class App : Application
         moving.Moved += storeLifetime.Keep;
         transferring = new Transferring(listing, notices, keeper, seams.DialogsAndExplorer, seams.RecycleBin, handoff, openWith, moving, ApplyTravelling,
             LocalClock.Instance, HeldFileRetry.Duration);
-        var import = new Import(listing, notices, HeldFileRetry.Duration);
+        var import = new Import(listing, notices, handoff, HeldFileRetry.Duration);
         window = new StashWindow(listing, notices, keeper, import, handoff, editing, openWith, moving, transferring, seams);
         window.Follow(notification, captured);
         places.Follow(window);

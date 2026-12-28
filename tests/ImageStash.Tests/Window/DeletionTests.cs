@@ -292,7 +292,7 @@ public sealed class DeletionTests
 
         var opening = new Listing(_ => { });
         var notices = new Notices(listed.Stash.Clock);
-        var refused = await new Deletion(opening, notices).Delete([item]);
+        var refused = await new Deletion(opening, notices, Handing.Over(opening, notices, listed.Stash.Clock)).Delete([item]);
         Assert.AreEqual(Failure.Refusal(Deletion.Action, "“one”", "your stash is still opening"), refused.Failure);
         Assert.AreEqual(refused.Failure!.Sentence, notices.Shown.Single().Text);
         Assert.IsEmpty(opening.SelectedItems, "while the stash opens nothing is selected, so Del has nothing to delete");

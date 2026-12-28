@@ -20,12 +20,12 @@ public sealed class Handing : IDisposable
 
             LoadFailures.Add(failure);
         });
-        Import = new Import(Listing, Notices, TestStash.ShortRetry);
         Clipboard = new RecordingClipboard(stash.Clock);
         Notifications = new Notices(stash.Clock);
         Stacks = new NotificationStacks(Notifications);
         Target = new RecordingTarget(Steps);
         Handoff = new Handoff(Listing, Notices, Stacks, Clipboard, Target, handoffClock ?? stash.Clock, TestStash.ShortRetry, TestStash.ShortRetry);
+        Import = new Import(Listing, Notices, Handoff, TestStash.ShortRetry);
     }
 
     public TestStash Stash { get; }
@@ -83,6 +83,10 @@ public sealed class Handing : IDisposable
 
         return handing;
     }
+
+    /// <summary>A handoff over a check's own <paramref name="listing"/> and <paramref name="notices"/>, for a part that needs one the check asks nothing of.</summary>
+    public static Handoff Over(Listing listing, Notices notices, TimeProvider clock, IClipboardAndDrops? clipboard = null) =>
+        new(listing, notices, new NotificationStacks(new Notices(clock)), clipboard ?? new RecordingClipboard(clock), new RecordingTarget(), clock, TestStash.ShortRetry, TestStash.ShortRetry);
 
     public static DroppedItem File(string path) => new(System.IO.Path.GetFileName(path), path, null, IsFolder: false);
 

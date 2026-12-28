@@ -43,14 +43,14 @@ public sealed class ListedStash : IDisposable
         Settings = MovingStash.Keeper(stash, Failures);
         // Where a search looks is read from the settings the checks keep, as the app reads it (G32).
         Listing = new Listing(Failures.Add, () => Settings.Current.SearchLooksIn);
-        Import = new Import(Listing, Notices, TestStash.ShortRetry);
         Clipboard = new RecordingClipboard(stash.Clock);
-        Paste = new ClipboardPaste(Listing, Notices, Import, Clipboard, stash.Clock, TestStash.ShortRetry);
-        Deletion = new Deletion(Listing, Notices);
-        Organising = new Organising(Listing, Notices);
         Notifications = new Notices(stash.Clock);
         Stacks = new NotificationStacks(Notifications);
         Handoff = new Handoff(Listing, Notices, Stacks, Clipboard, Target, stash.Clock, TestStash.ShortRetry, TestStash.ShortRetry);
+        Import = new Import(Listing, Notices, Handoff, TestStash.ShortRetry);
+        Paste = new ClipboardPaste(Listing, Notices, Import, Clipboard, stash.Clock, TestStash.ShortRetry);
+        Deletion = new Deletion(Listing, Notices, Handoff);
+        Organising = new Organising(Listing, Notices);
         FooterHints = new FooterHints(Listing, PasteTarget, Handoff, stash.Clock);
         Editing = new Editing(Listing, Notices, Handoff, (original, name, layers, format, work, retry) => Renderer(original, name, layers, format, work, retry), new ColorChoices(), editRetry ?? TestStash.ShortRetry);
         Renaming = new Renaming(Listing, Notices, Handoff, Editing.TrackItemChange);

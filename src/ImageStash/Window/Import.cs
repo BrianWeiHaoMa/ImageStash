@@ -67,7 +67,7 @@ public sealed record ImportedFile(string Name, ImportResultKind Result, StashIte
 /// that takes back everything the batch did, and, where the window kept what the person left, Show. Sources are only
 /// ever copied (G11); nothing here writes into the stash but a stream into the <c>.work\</c> path Store allocated (R2).
 /// </summary>
-public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRetry)
+public sealed class Import(Listing listing, Notices notices, Handoff handoff, TimeSpan heldFileRetry)
 {
     public const string Action = "Add to the stash";
 
@@ -561,7 +561,8 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
     /// <summary>
     /// The notice's Undo: the tags the batch gave items already in the stash come off them, and everything the batch
     /// added leaves through Store, its files to the Recycle Bin (G12, G29); the listing then shows what the store holds,
-    /// a tag no item carries any more gone from the chips (G17).
+    /// a tag no item carries any more gone from the chips (G17), and the clipboard lets go of the items removed
+    /// (G26, <c>HandoffFollowing.cs</c>).
     /// </summary>
     private async Task<Outcome> Undo(StashStore store, int replacements, IReadOnlyList<long> batch, IReadOnlyList<(long Item, IReadOnlyList<string> Tags)> given)
     {
@@ -569,6 +570,8 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
         Changed?.Invoke();
         try
         {
+            List<Failure> refused;
+            List<long> gone;
             await oneBatchAtATime.WaitAsync();
             try
             {
@@ -584,18 +587,21 @@ public sealed class Import(Listing listing, Notices notices, TimeSpan heldFileRe
                 }
 
                 await listing.Refresh();
-                var refused = removed.Where(outcome => !outcome.Succeeded).Select(outcome => outcome.Failure!).ToList();
+                gone = batch.Where((_, i) => removed[i].Succeeded).ToList();
+                refused = removed.Where(outcome => !outcome.Succeeded).Select(outcome => outcome.Failure!).ToList();
                 foreach (var failure in refused.Skip(1))
                 {
                     notices.Raise(failure);
                 }
-
-                return refused.Count == 0 ? Outcome.Done : refused[0];
             }
             finally
             {
                 oneBatchAtATime.Release();
             }
+
+            // Outside the batch's turn, so an import asked meanwhile never waits on a clipboard another program holds (E3).
+            await handoff.RefreshAfterRemoval(gone);
+            return refused.Count == 0 ? Outcome.Done : refused[0];
         }
         finally
         {

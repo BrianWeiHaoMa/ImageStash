@@ -7,11 +7,12 @@ namespace ImageStash.Window;
 /// the grid at once, without a dialog, once Store has held copies of their files, marked them and sent the files to
 /// the Recycle Bin; only then does the grid refresh and a notice say what was deleted, with an Undo that brings every
 /// item of the batch back whole while the notice shows (R9, G16). The notice leaving without Undo, by its time or its
-/// ×, finishes the delete. While Store works the busy state names the action and the window keeps answering (G35);
+/// ×, finishes the delete, and only then does the clipboard let go of what it holds of it (G26). While Store works the
+/// busy state names the action and the window keeps answering (G35);
 /// every failure is named in a notice of its own and the other items are still deleted. Nothing here touches a file:
 /// the copies, the renames and the Recycle Bin are Store's (G29, R2). No use is recorded (G10).
 /// </summary>
-public sealed class Deletion(Listing listing, Notices notices)
+public sealed class Deletion(Listing listing, Notices notices, Handoff handoff)
 {
     public const string Action = "Delete";
 
@@ -123,12 +124,14 @@ public sealed class Deletion(Listing listing, Notices notices)
     /// <summary>
     /// The notice left without Undo: the deleted items end, their held copies deleted and their rows removed, the
     /// Recycle Bin keeping their files. An item whose files are still in the stash is not among them: it stays deleted
-    /// for the next start to finish or undo.
+    /// for the next start to finish or undo. The clipboard then lets go of the items removed (G26,
+    /// <c>HandoffFollowing.cs</c>).
     /// </summary>
     private async Task Finish(StashStore store, IReadOnlyList<StashItem> items)
     {
         var outcomes = await store.FinishDelete(items.Select(item => item.Id).ToList());
         NameAll(outcomes.Where(outcome => !outcome.Succeeded).Select(outcome => outcome.Failure!).ToList());
+        await handoff.RefreshAfterRemoval(items.Where((_, i) => outcomes[i].Succeeded).Select(item => item.Id).ToList());
     }
 
     /// <summary>Each distinct failure in a notice of its own, so one cause the whole batch shares is named once (G35).</summary>
