@@ -27,7 +27,7 @@ default tools/check-published.ps1.
 
 The desktop, published and installer phases use the real desktop, %LOCALAPPDATA%\ImageStash, the Run value, the
 clipboard and the Recycle Bin, so a run that includes any of them refuses, before any phase starts, while ImageStash
-runs or while %LOCALAPPDATA%\ImageStash exists. A whole run takes about forty minutes; minimise every window on the
+runs or while %LOCALAPPDATA%\ImageStash exists. Each phase prints its seconds as it ends. Minimise every window on the
 primary display first. Start it from PowerShell, never Git Bash.
 
 .EXAMPLE
