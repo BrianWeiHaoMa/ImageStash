@@ -7,14 +7,15 @@ check's own %LOCALAPPDATA%\ImageStash. The copy is stopped first, so the earlier
 folder emptied, so the earlier build meets a first run. The earlier build is the commit -EarlierCommit names, one whose
 store is at a lower version than this build's, taken with git archive into -Work (no worktree, no change to .git) and published by its own
 tools/publish.ps1. Started, it opens pinned on an empty stash; through its own window and real input it imports three
-pictures of the phase's own with a real Ctrl+V of the files, tags two "mood" through its item menu's Add tag and Type a
-tag..., makes one a favorite with Ctrl+D, copies one with Ctrl+C (a use), steps the thumbnails up with Ctrl and +, and
+pictures of the phase's own with a real Ctrl+V of the files, tags two "mood" through its item menu's Add tag, the first by
+typing it, makes one a favorite with Ctrl+D, copies one with Ctrl+C (a use), steps the thumbnails up with Ctrl and +, and
 has its pinned window moved and resized; then Quit ImageStash from its tray menu. Its stash.db reads its own user version,
 below this build's, in its header and its settings.json version 1 with the thumbnail size, the pinned size and the pinned
 position off their defaults. The copy started again over them: the store is migrated to version 7, every column of every item, every
 tag, use and picture file and every value of settings.json as the earlier build wrote them, the three items are found by
 name, the tag's chip and its search find the two, Favorites
-the one, Recent the used one, and pinning the window puts it at the saved size and place (G31, F11, Done when 4).
+the one, Recent the used one and any it recorded as added for Recent, and the pinned window, pinned by the check unless that
+build saved the pin, is at the saved size and place (G31, F11, Done when 4).
 With -EarlierCaption, the earlier build also saves a Caption bar. After the upgrade, the caption alone finds the
 picture and a real Enter pastes its finished file into the check's own target (G5, G8, G10).
 Exits with the number of checks that failed.
@@ -291,8 +292,10 @@ try {
     # Only what a publish reads: the rest of an earlier commit may hold paths past MAX_PATH there.
     $repository = Split-Path $PSScriptRoot -Parent
     $archive = Join-Path $mine 'source.tar'
-    & git -C $repository archive --format=tar -o $archive $earlierCommit Directory.Build.props src tools
-    Need ($LASTEXITCODE -eq 0) "git archive took commit $earlierCommit's Directory.Build.props, src and tools"
+    # A build that ships the license and the notices with every copy publishes them from the root; an earlier one may lack either.
+    $published = @('Directory.Build.props', 'src', 'tools') + @(& git -C $repository ls-tree --name-only $earlierCommit LICENSE THIRD-PARTY-NOTICES.txt)
+    & git -C $repository archive --format=tar -o $archive $earlierCommit $published
+    Need ($LASTEXITCODE -eq 0) "git archive took commit $earlierCommit's $($published -join ', ')"
     # PowerShell can resolve Git's tar first, which treats the drive letter of an absolute archive path as a remote host.
     & (Join-Path $env:SystemRoot 'System32\tar.exe') -x -f $archive -C $source
     Need ($LASTEXITCODE -eq 0) 'the archive unpacked'
@@ -326,18 +329,23 @@ try {
     $null = [PasteDesk]::Press([uint16[]]@(0x11, 0x56))
     Need (WaitFor { (Count 'SELECT COUNT(*) FROM items') -eq 3 } 10000) "the earlier build's Ctrl+V of the three files added three items: $(Count 'SELECT COUNT(*) FROM items')"
 
-    # Two tagged through the item menu's Add tag and Type a tag... (G17).
-    # The first through the tag field, the second through the tag Add tag then lists.
+    # Two tagged through the item menu (G17): the first through the tag field, the second through the tag Add tag then lists.
+    # While a stash holds no tag, 0.5.0's menu opens the field from Add tags..., having no Add tag; older ones from Add tag's Type a tag...
     foreach ($name in 'earlier-red', 'earlier-green') {
         $null = SelectNamed $name
         $null = [PasteDesk]::Press([uint16[]]@(0x5D))
-        $null = WaitFor { (Elements $desktop 'Add tag' $menuItem).Count -eq 1 } 3000
-        ClickOn (One (Elements $desktop 'Add tag' $menuItem) "the item menu's Add tag")
-        $entry = if ($name -eq 'earlier-red') { "Type a tag$ellipsis" } else { $tag }
-        $null = WaitFor { (Elements $desktop $entry $menuItem).Count -eq 1 } 3000
-        ClickOn (One (Elements $desktop $entry $menuItem) "Add tag's $entry")
+        $null = WaitFor { (Elements $desktop 'Add tag' $menuItem).Count + (Elements $desktop "Add tags$ellipsis" $menuItem).Count -ge 1 } 3000
+        if (($name -eq 'earlier-red') -and (Elements $desktop "Add tags$ellipsis" $menuItem).Count -eq 1) {
+            ClickOn (One (Elements $desktop "Add tags$ellipsis" $menuItem) "the item menu's Add tags$ellipsis")
+        }
+        else {
+            ClickOn (One (Elements $desktop 'Add tag' $menuItem) "the item menu's Add tag")
+            $entry = if ($name -eq 'earlier-red') { "Type a tag$ellipsis" } else { $tag }
+            $null = WaitFor { (Elements $desktop $entry $menuItem).Count -eq 1 } 3000
+            ClickOn (One (Elements $desktop $entry $menuItem) "Add tag's $entry")
+        }
         if ($name -eq 'earlier-red') {
-            Need (WaitFor { [Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq 'Type a tag' } 3000) 'the tag field is focused'
+            Need (WaitFor { [Windows.Automation.AutomationElement]::FocusedElement.Current.Name -match '^(Type a tag|Add tags)' } 3000) 'the tag field is focused'
             $null = [OpenWithDesk]::Type($tag)
             $null = [PasteDesk]::Press([uint16[]]@(0x0D))
         }
@@ -417,7 +425,9 @@ try {
     $files = @{}
     foreach ($row in 'earlier-red', 'earlier-green', 'earlier-blue') { $files[$row] = Join-Path $stash (Query "SELECT finished_file FROM items WHERE name = '$row'") }
     Choose (One (Elements $root 'Recent' $button) 'the Recent chip')
-    Check (WaitFor { (Counted $root) -like '1 item*' } 3000) "Recent lists the one item the earlier build used and none it only added (G4): $(Counted $root)"
+    # A build that recorded what added an item marks a paste of three files for Recent, used or not; an older one marked nothing.
+    $recent = Count 'SELECT COUNT(*) FROM items WHERE added_by_capture = 1 OR EXISTS (SELECT 1 FROM uses WHERE uses.item_id = items.id)'
+    Check (($recent -ge 1) -and (WaitFor { (Counted $root) -match "^$recent items?\b" } 3000)) "Recent lists the item the earlier build used and those it recorded as added for it, $recent in all (G4): $(Counted $root)"
     Set-Clipboard -Value 'words of the earlier-build phase'
     $null = [PasteDesk]::Press([uint16[]]@(0x11, 0x43))
     Check (WaitFor { [CopyReadBack]::Clipboard() -like "files=$($files['earlier-green']) *" } 3000) "Recent lists the one the earlier build used, first, and Ctrl+C copies it (G4, G10): $(Counted $root); $([CopyReadBack]::Clipboard())"
@@ -426,7 +436,8 @@ try {
     Set-Clipboard -Value 'words of the earlier-build phase'
     $null = [PasteDesk]::Press([uint16[]]@(0x11, 0x43))
     Check (WaitFor { [CopyReadBack]::Clipboard() -like "files=$($files['earlier-blue']) *" } 3000) "Favorites lists the earlier build's favorite, and Ctrl+C copies it (G4, G17): $(Counted $root); $([CopyReadBack]::Clipboard())"
-    Flip (One (Elements $root 'Keep open' $button) 'the pin')
+    # A build that saved the pin left its window pinned, which the current one brings back; an older one is pinned here (G2).
+    if ($written.pinned) { $null = One (Elements $root 'Unpin' $button) 'the pin, still on' } else { Flip (One (Elements $root 'Keep open' $button) 'the pin') }
     $back = WaitFor { $rect = [PasteDesk]::WindowRect((StashWindow)); ($rect[0] -eq $placed[0]) -and ($rect[1] -eq $placed[1]) -and ($rect[2] -eq $placed[2]) -and ($rect[3] -eq $placed[3]) } 3000
     Check $back "pinned, the window takes the place and size the earlier build saved (G2, G31): $(([PasteDesk]::WindowRect((StashWindow))) -join ', ') against $($placed -join ', ')"
     # The grid draws its tiles itself, with nothing UI Automation can measure: their size on screen is the person's.

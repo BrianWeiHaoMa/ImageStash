@@ -487,7 +487,10 @@ public sealed class OpenWithTests
             await OpenedWith.Eventually(listed, () => Said(listed).Count == 1);
             await Task.Delay(300);
 
-            Assert.AreEqual(new Failure(OpenWithCopies.ClassifyAction, "cat", HeldFileRetry.HeldReason).Sentence, Said(listed).Single(), "named, and nothing says it was replaced (G35, R9)");
+            // A later event of the watcher's may ask again, which names the same hold through the adoption it stops.
+            string[] named = [.. new[] { HeldFileRetry.HeldReason, $"its earlier adoption cannot finish yet: {HeldFileRetry.HeldReason}" }
+                .Select(reason => new Failure(OpenWithCopies.ClassifyAction, "cat", reason).Sentence)];
+            CollectionAssert.Contains(named, Said(listed).Single(), "named, and nothing says it was replaced (G35, R9)");
             Assert.IsFalse(listed.Listing.Items.Any(item => item.Id == cat.Id), "the listing read again: unlisted while its step waits");
         }
         finally
