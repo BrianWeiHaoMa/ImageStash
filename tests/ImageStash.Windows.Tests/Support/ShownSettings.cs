@@ -130,7 +130,7 @@ public static class ShownSettings
             var notices = new Notices(TimeProvider.System);
             var handoff = new Handoff(listing, notices, new NotificationStacks(notices), null!, null!, TimeProvider.System, TimeSpan.Zero, TimeSpan.Zero);
             var editing = new Editing(listing, notices, handoff, ImageStash.Media.FinishedPicture.Render, new ImageStash.Editor.ColorChoices(), TimeSpan.Zero);
-            var openWith = new OpenWith(listing, notices, editing, Dialogs, TimeProvider.System, action => action());
+            var openWith = new OpenWith(listing, notices, editing, handoff, Dialogs, TimeProvider.System, action => action());
             return new Transferring(listing, notices, Keeper, Dialogs, null!, handoff, openWith, moving,
                 _ => throw new InvalidOperationException("No stash is imported here."), TimeProvider.System, TimeSpan.Zero);
         }

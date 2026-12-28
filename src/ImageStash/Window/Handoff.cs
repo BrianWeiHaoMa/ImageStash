@@ -17,7 +17,8 @@ namespace ImageStash.Window;
 /// too (<c>HandoffPaste.cs</c>). After a Save
 /// or a Rename, the clipboard's copy of the item is replaced when nothing has changed it since (G26), and after a Move
 /// every item's, at its new path; once an item of it is deleted for good or an import's Undo removed it, the others are
-/// left there (<c>HandoffFollowing.cs</c>); after a capture card's Undo, it is emptied when it still holds that capture (G16),
+/// left there; and once an Open with… adoption or its Undo has replaced one, as that is then
+/// (<c>HandoffFollowing.cs</c>); after a capture card's Undo, it is emptied when it still holds that capture (G16),
 /// and before an import replaces the stash, whichever items it holds (G26). While the listing holds no store, a handoff,
 /// a copy and a drag out are refused by name (G35).
 /// </summary>

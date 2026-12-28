@@ -85,7 +85,7 @@ public sealed class ListedStash : IDisposable
                     }
                 });
         };
-        OpenWith = new OpenWith(Listing, Notifications, Editing, Dialogs, OpenWithClock, action => action());
+        OpenWith = new OpenWith(Listing, Notifications, Editing, Handoff, Dialogs, OpenWithClock, action => action());
         ItemMenu = new ItemMenu(Listing, Notices, Handoff, Organising, Deletion, Editing, OpenWith, Dialogs, saveACopyRetry ?? TestStash.ShortRetry, Settings);
         PasteKey = new PasteKey(Paste, Editing);
         // The window's controls are not here: the preview and the "Tags of …" field are what a check says they are.

@@ -646,7 +646,7 @@ public sealed class ShownWindow : IDisposable
             var handoff = new Handoff(listing, notices, new NotificationStacks(notifications), seams.ClipboardAndDrops, seams.Target, TimeProvider.System, HeldFileRetry.Duration, HeldClipboard.Retry);
             var import = new Import(listing, notices, handoff, HeldFileRetry.Duration);
             var editing = new Editing(listing, notices, handoff, FinishedPicture.Render, new ColorChoices(), HeldFileRetry.Duration);
-            var openWith = new OpenWith(listing, notifications, editing, seams.DialogsAndExplorer, LocalClock.Instance, action => Dispatcher.UIThread.Post(action));
+            var openWith = new OpenWith(listing, notifications, editing, handoff, seams.DialogsAndExplorer, LocalClock.Instance, action => Dispatcher.UIThread.Post(action));
             var moving = new Moving(listing, notices, keeper, seams.DialogsAndExplorer, handoff, folder => OpenStore(settingsFolder, folder), NextTurn);
             var transferring = new Transferring(listing, notices, keeper, seams.DialogsAndExplorer, new WindowsRecycleBin(), handoff, openWith, moving, _ => Outcome.Done, LocalClock.Instance, HeldFileRetry.Duration);
             var window = new StashWindow(listing, notices, keeper, import, handoff, editing, openWith, moving, transferring, seams)

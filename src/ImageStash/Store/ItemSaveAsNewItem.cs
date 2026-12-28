@@ -6,8 +6,8 @@ namespace ImageStash.Store;
 
 /// <summary>
 /// Result of Save as new item: the copy outcome, plus the updated source item whenever <c>FinishBeforeChange</c>
-/// published a pending Save, Revert, or Rename on the source item so the caller can refresh its clipboard regardless
-/// of whether the copy succeeded or failed (G17, G26).
+/// published a pending Save, Revert, Rename, Open with… adoption or its Undo on the source item so the caller can refresh
+/// its clipboard regardless of whether the copy succeeded or failed (G17, G26).
 /// </summary>
 internal sealed record SaveAsNewItemResult(Outcome<StashItem> Copy, StashItem? PublishedSource);
 
@@ -39,7 +39,7 @@ internal static class ItemSaveAsNewItem
     public static Outcome<StashItem> SaveAsNewItem(StoreContext store, StashItem item, LayerList layers, RenderedPicture? render, ReadOnlyMemory<byte>? expectedOriginalSha256 = null) =>
         SaveAsNewItemWithSource(store, item, layers, render, expectedOriginalSha256).Copy;
 
-    /// <summary>As <see cref="SaveAsNewItem"/>, also reporting when <c>FinishBeforeChange</c> published a pending Save, Revert, or Rename on the source item.</summary>
+    /// <summary>As <see cref="SaveAsNewItem"/>, also reporting when <c>FinishBeforeChange</c> published a pending Save, Revert, Rename, Open with… adoption or its Undo on the source item (G26).</summary>
     public static SaveAsNewItemResult SaveAsNewItemWithSource(StoreContext store, StashItem item, LayerList layers, RenderedPicture? render, ReadOnlyMemory<byte>? expectedOriginalSha256 = null)
     {
         var listed = ItemSave.ListedRow(store, item, Action);
@@ -65,7 +65,7 @@ internal static class ItemSaveAsNewItem
                 return new SaveAsNewItemResult(unfinished, null);
             }
 
-            if (pendingKind is PendingStepKind.Save or PendingStepKind.Revert or PendingStepKind.Rename)
+            if (pendingKind is PendingStepKind.Save or PendingStepKind.Revert or PendingStepKind.Rename or PendingStepKind.Adoption or PendingStepKind.AdoptionUndo)
             {
                 publishedSource = ItemQueries.Item(store, item.Id).Value ?? item;
             }

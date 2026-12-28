@@ -491,7 +491,7 @@ public sealed class MovingTests
         await OpenedWith.AwaitingRewrite(listed.Stash, cat, MediaFixtures.DistinctPng(52, 6, 4));
         var adopted = await OpenedWith.Adopt(listed.Stash, cat.Id);
         await listed.Listing.ShowScope(Scope.All);
-        new AdoptionNotifications(listed.Listing, listed.Notifications, listed.Editing, () => listed.Listing.Refresh()).Raise(adopted, adopted.RenderedRevision);
+        new AdoptionNotifications(listed.Listing, listed.Notifications, listed.Editing, listed.Handoff, () => listed.Listing.Refresh()).Raise(adopted, adopted.RenderedRevision);
         await listed.Deletion.Delete([dog]);
         var chosen = Chose(listed);
 

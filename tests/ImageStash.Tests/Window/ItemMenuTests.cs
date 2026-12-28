@@ -531,7 +531,7 @@ public sealed class ItemMenuTests
             Clipboard = new RecordingClipboard(stash.Clock);
             Handoff = new Handoff(Listing, Notices, new NotificationStacks(new Notices(stash.Clock)), Clipboard, Target, stash.Clock, TestStash.ShortRetry, TestStash.ShortRetry);
             var editing = new Editing(Listing, Notices, Handoff, FinishedPicture.Render, new ColorChoices(), TestStash.ShortRetry);
-            OpenWith = new OpenWith(Listing, new Notices(stash.Clock), editing, Dialogs, new SteppedClock(), action => action());
+            OpenWith = new OpenWith(Listing, new Notices(stash.Clock), editing, Handoff, Dialogs, new SteppedClock(), action => action());
             ItemMenu = new ItemMenu(Listing, Notices, Handoff, new Organising(Listing, Notices), new Deletion(Listing, Notices, Handoff), editing, OpenWith, Dialogs, TestStash.ShortRetry);
         }
 

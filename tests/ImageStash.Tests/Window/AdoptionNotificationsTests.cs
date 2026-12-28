@@ -27,7 +27,7 @@ public sealed class AdoptionNotificationsTests
         await OpenedWith.AwaitingRewrite(listed.Stash, cat, MediaFixtures.DistinctPng(52, 6, 4));
         var adopted = await OpenedWith.Adopt(listed.Stash, cat.Id);
         await listed.Listing.Refresh();
-        var said = new AdoptionNotifications(listed.Listing, listed.Notifications, listed.Editing, () => listed.Listing.Refresh());
+        var said = new AdoptionNotifications(listed.Listing, listed.Notifications, listed.Editing, listed.Handoff, () => listed.Listing.Refresh());
         said.Raise(adopted, adopted.RenderedRevision);
         var shown = listed.Notifications.Shown.Single();
 
@@ -65,7 +65,7 @@ public sealed class AdoptionNotificationsTests
         await OpenedWith.AwaitingRewrite(listed.Stash, saved.Value!, rewrite);
         var adopted = await OpenedWith.Adopt(listed.Stash, cat.Id);
         await listed.Listing.Refresh();
-        var said = new AdoptionNotifications(listed.Listing, listed.Notifications, listed.Editing, () => listed.Listing.Refresh());
+        var said = new AdoptionNotifications(listed.Listing, listed.Notifications, listed.Editing, listed.Handoff, () => listed.Listing.Refresh());
         said.Raise(adopted, adopted.RenderedRevision);
         var shown = listed.Notifications.Shown.Single();
         // The edited previous picture cannot be made again, as when the write of its render is refused (E3).
@@ -91,7 +91,7 @@ public sealed class AdoptionNotificationsTests
         Assert.AreEqual(OpenWithCopy.AwaitingAdoption, await OpenedWith.Classify(listed.Stash, cat.Id));
         var later = await OpenedWith.Adopt(listed.Stash, cat.Id);
         await listed.Listing.Refresh();
-        var said = new AdoptionNotifications(listed.Listing, listed.Notifications, listed.Editing, () => listed.Listing.Refresh());
+        var said = new AdoptionNotifications(listed.Listing, listed.Notifications, listed.Editing, listed.Handoff, () => listed.Listing.Refresh());
 
         said.Raise(later, later.RenderedRevision);
         var shown = listed.Notifications.Shown.Single();
@@ -156,7 +156,7 @@ public sealed class AdoptionNotificationsTests
     {
         using var listed = await ListedStash.Open();
         var cat = await listed.Stash.ImportFixture("cat", "still.png");
-        var said = new AdoptionNotifications(listed.Listing, listed.Notifications, listed.Editing, () => listed.Listing.Refresh());
+        var said = new AdoptionNotifications(listed.Listing, listed.Notifications, listed.Editing, listed.Handoff, () => listed.Listing.Refresh());
         var rewrite = MediaFixtures.DistinctPng(92, 7, 5);
         await OpenedWith.AwaitingRewrite(listed.Stash, cat, rewrite);
         var adopted = await OpenedWith.Adopt(listed.Stash, cat.Id);

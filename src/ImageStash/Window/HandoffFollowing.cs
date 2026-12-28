@@ -12,6 +12,9 @@ namespace ImageStash.Window;
 /// </summary>
 public sealed partial class Handoff
 {
+    /// <summary>The subject of a change that names no item of its own.</summary>
+    private const string AnyWrite = "the clipboard";
+
     /// <summary>
     /// After Store has removed the items <paramref name="removed"/> (G26): at the end of a Delete whose notice left
     /// without Undo (G18), or at an import's Undo (G12); never at the Delete itself, whose Undo brings back what the
@@ -22,12 +25,25 @@ public sealed partial class Handoff
     public async Task<Outcome> RefreshAfterRemoval(IReadOnlyCollection<long> removed)
     {
         using var acting = UserAct.BeginNew(RefreshAction);
-        return await Follow(new WrittenChange(removed.ToHashSet(), "the clipboard", Removed: true));
+        return await Follow(new WrittenChange(removed.ToHashSet(), AnyWrite, Removed: true));
+    }
+
+    /// <summary>
+    /// After an Open with… adoption of <paramref name="item"/>, or its Undo, has been published (G26, G27), one a live
+    /// failure had stopped once it is finished; asking nothing while a step of it is still refused, as Store may have
+    /// placed its file and yet not recorded it (State: A live failure). A failure is named here, as an act of its own so
+    /// that a later adoption's notification does not take its place, and above the tray, since the person is in another
+    /// program as a rule; the adoption or its Undo stands (G35).
+    /// </summary>
+    public async Task<Outcome> RefreshAfterAdoption(long item)
+    {
+        using var acting = UserAct.BeginNew(RefreshAction);
+        return await Follow(new WrittenChange([item], AnyWrite, Adoption: true));
     }
 
     /// <summary>The refresh after a Save or a Rename of <paramref name="saved"/>, or after a Move when it is null: every item of the latest write.</summary>
     private Task<Outcome> RefreshWritten(StashItem? saved) =>
-        Follow(saved is null ? new WrittenChange(null, "the clipboard") : new WrittenChange([saved.Id], Subject([saved])));
+        Follow(saved is null ? new WrittenChange(null, AnyWrite) : new WrittenChange([saved.Id], Subject([saved])));
 
     private async Task<Outcome> Follow(WrittenChange change)
     {
@@ -85,13 +101,13 @@ public sealed partial class Handoff
             TrackRefreshIds(extraIds);
             trackedIds.AddRange(extraIds);
 
-            SetBusy(change.Replaced ? $"Updating {change.Subject} on the clipboard…" : "Updating the clipboard…");
+            SetBusy(change.Subject != AnyWrite ? $"Updating {change.Subject} on the clipboard…" : "Updating the clipboard…");
             // Single Store call after RunningAdoptions clears, holding NamesInHand across Content and WriteAgain.
             using var confirmed = await store.ConfirmByIds(written, RefreshAction, change.Subject);
             var stale = Claims.StaleOf(change.Items is null ? null : changed[0]);
             if (confirmed.Items.FirstOrDefault(answer => !answer.Succeeded && answer.Failure.Reason != ItemFactChange.NotInStash) is { } unconfirmed)
             {
-                return (NamedWhileHeld(unconfirmed.Failure!), stale);
+                return (NamedWhileHeld(change, unconfirmed.Failure!), stale);
             }
 
             var current = confirmed.Items.Where(answer => answer.Succeeded).Select(answer => answer.Value!).ToList();
@@ -101,22 +117,27 @@ public sealed partial class Handoff
                 return (Outcome.Done, stale);
             }
 
+            if (change.Adoption && current.Any(item => item.Id == changed[0] && item.StepsPendingWhenRead))
+            {
+                return (Outcome.Done, Claims.Unchanged);
+            }
+
             if (current.Count == 0)
             {
                 var emptied = Emptied(await clipboard.Empty(changed[0], heldClipboardRetry));
-                return emptied.Succeeded ? (Outcome.Done, Claims.Judged) : (Named(emptied.Failure), stale);
+                return emptied.Succeeded ? (Outcome.Done, Claims.Judged) : (Named(change, emptied.Failure), stale);
             }
 
             var content = await Content(current);
             if (!content.Succeeded)
             {
-                return (NamedWhileHeld(content.Failure), stale);
+                return (NamedWhileHeld(change, content.Failure), stale);
             }
 
             var again = await clipboard.WriteAgain(changed[0], content.Value!, heldClipboardRetry);
             return again.Succeeded
                 ? (Outcome.Done, Claims.Judged)
-                : (Named(again.Failure with { Action = RefreshAction, Subject = Subject(current) }), stale);
+                : (Named(change, again.Failure with { Action = RefreshAction, Subject = Subject(current) }), stale);
         }
         finally
         {
@@ -127,7 +148,13 @@ public sealed partial class Handoff
     }
 
     /// <summary>A failure to prepare the refresh, named only while the clipboard still holds the write it was for (G26, G35).</summary>
-    private Outcome NamedWhileHeld(Failure failure) => clipboard.StillHolds() ? Named(failure) : Outcome.Done;
+    private Outcome NamedWhileHeld(WrittenChange change, Failure failure) => clipboard.StillHolds() ? Named(change, failure) : Outcome.Done;
+
+    private Outcome Named(WrittenChange change, Failure failure)
+    {
+        (change.Adoption ? notifications.Tray : notices).Raise(failure);
+        return failure;
+    }
 
     /// <summary>An emptying's outcome, a refusal named as the clipboard's own rather than the removal's (G16, G26, G35).</summary>
     private static Outcome Emptied(Outcome emptied) =>
@@ -136,9 +163,10 @@ public sealed partial class Handoff
     /// <summary>
     /// What happened to files the clipboard may hold: the items whose files were replaced or, when
     /// <paramref name="Removed"/>, removed; every item's file moved when <paramref name="Items"/> is null.
-    /// <paramref name="Subject"/> names it in the busy state and in a stash that cannot be read.
+    /// <paramref name="Adoption"/> says an Open with… adoption or its Undo replaced them. <paramref name="Subject"/> names
+    /// it in the busy state and in a stash that cannot be read.
     /// </summary>
-    private sealed record WrittenChange(HashSet<long>? Items, string Subject, bool Removed = false)
+    private sealed record WrittenChange(HashSet<long>? Items, string Subject, bool Removed = false, bool Adoption = false)
     {
         public bool Replaced => Items is not null && !Removed;
     }

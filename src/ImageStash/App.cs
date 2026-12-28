@@ -170,7 +170,7 @@ public sealed class App : Application
         var editing = new Editing(listing, notices, handoff, FinishedPicture.Render, new ColorChoices(), HeldFileRetry.Duration);
         var captured = new CaptureNotification(stacks, listing, handoff, seams.QuietWindows, HeldFileRetry.Duration, editing.CloseRemovedItem, editing.TrackItemChange, seams.Target);
         stashClipboardImage = new StashClipboardImage(listing, notifications, captured, seams.ClipboardAndDrops, LocalClock.Instance, HeldClipboard.Retry, HeldFileRetry.Duration);
-        var openWith = new OpenWith(listing, notifications, editing, seams.DialogsAndExplorer, LocalClock.Instance, action => Dispatcher.UIThread.Post(action));
+        var openWith = new OpenWith(listing, notifications, editing, handoff, seams.DialogsAndExplorer, LocalClock.Instance, action => Dispatcher.UIThread.Post(action));
         storeLifetime.DisposeBeforeStore(openWith);
         var moving = this.moving = new Moving(listing, notices, keeper, seams.DialogsAndExplorer, handoff, OpenStore, NextTurn);
         moving.Moved += storeLifetime.Keep;

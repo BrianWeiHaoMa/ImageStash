@@ -44,7 +44,7 @@ public static class MovingStash
         var notices = new Notices(TimeProvider.System);
         var handoff = new Handoff(listing, notices, new NotificationStacks(notices), new RecordingClipboard(TimeProvider.System), new RecordingTarget(), TimeProvider.System, TestStash.ShortRetry, TestStash.ShortRetry);
         var editing = new Editing(listing, notices, handoff, ImageStash.Media.FinishedPicture.Render, new ImageStash.Editor.ColorChoices(), TestStash.ShortRetry);
-        var openWith = new OpenWith(listing, notices, editing, dialogs, TimeProvider.System, action => action());
+        var openWith = new OpenWith(listing, notices, editing, handoff, dialogs, TimeProvider.System, action => action());
         return new Transferring(listing, notices, keeper, dialogs, new TestRecycleBin(Path.GetTempPath()), handoff, openWith, moving,
             _ => throw new InvalidOperationException("No stash is imported here."), TimeProvider.System, TestStash.ShortRetry);
     }

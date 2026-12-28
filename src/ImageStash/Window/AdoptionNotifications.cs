@@ -31,16 +31,19 @@ public sealed class AdoptionNotifications
     private readonly Listing listing;
     private readonly Notices notifications;
     private readonly Editing editing;
+    private readonly Handoff handoff;
     private readonly Func<Task> refresh;
     private int running;
 
     /// <param name="editing">The window's edits, whose Save of an item ends its adoption's Undo and whose open edit an Undo leaves first.</param>
+    /// <param name="handoff">What the clipboard holds after an Undo (G26).</param>
     /// <param name="refresh">Reads the listing again after an Undo (as after every change of the stash).</param>
-    public AdoptionNotifications(Listing listing, Notices notifications, Editing editing, Func<Task> refresh)
+    public AdoptionNotifications(Listing listing, Notices notifications, Editing editing, Handoff handoff, Func<Task> refresh)
     {
         this.listing = listing;
         this.notifications = notifications;
         this.editing = editing;
+        this.handoff = handoff;
         this.refresh = refresh;
         editing.ItemSaved += Saved;
     }
@@ -235,7 +238,14 @@ public sealed class AdoptionNotifications
                 await refresh();
             }
 
-            return undone.Succeeded ? Outcome.Done : undone.Failure;
+            if (!undone.Succeeded)
+            {
+                return undone.Failure;
+            }
+
+            // Its failure is named there, and the Undo stands (G26, G35).
+            await handoff.RefreshAfterAdoption(adopted.Id);
+            return Outcome.Done;
         }
         finally
         {

@@ -139,7 +139,7 @@ public sealed class WindowsStartWithWindowsTests
             var handoff = new Handoff(listing, notices, new NotificationStacks(notices), null!, null!, TimeProvider.System, TimeSpan.Zero, TimeSpan.Zero);
             var moving = new Moving(listing, notices, keeper, dialogs, handoff, _ => throw new InvalidOperationException(), () => Task.CompletedTask);
             var editing = new Editing(listing, notices, handoff, FinishedPicture.Render, new ColorChoices(), TimeSpan.Zero);
-            var openWith = new OpenWith(listing, notices, editing, dialogs, TimeProvider.System, action => action());
+            var openWith = new OpenWith(listing, notices, editing, handoff, dialogs, TimeProvider.System, action => action());
             var transferring = new Transferring(listing, notices, keeper, dialogs, null!, handoff, openWith, moving, _ => Outcome.Done, TimeProvider.System, TimeSpan.Zero);
             var shortcuts = new GlobalShortcuts(keeper, GlobalShortcuts.Bindings(() => { }, () => { }, () => { }, () => { }), new WindowsShortcuts(), _ => { }, action => action());
             var page = new SettingsPage(keeper, load, shortcuts, new TestLocationsAt(folder), seam, dialogs, moving, transferring,

@@ -440,7 +440,7 @@ public sealed class OpenWithTests
         Assert.IsEmpty(listed.Dialogs.OpenedWith, "no dialog");
         Assert.IsEmpty(listed.OpenWith.Watching);
 
-        using var opening = new OpenWith(new Listing(_ => { }), listed.Notifications, listed.Editing, listed.Dialogs, listed.OpenWithClock, action => action());
+        using var opening = new OpenWith(new Listing(_ => { }), listed.Notifications, listed.Editing, listed.Handoff, listed.Dialogs, listed.OpenWithClock, action => action());
         var notOpen = await opening.Begin(null!, cat, _ => Assert.Fail("no dialog while the stash is not open"));
         Assert.AreEqual(Failure.Refusal(OpenWith.Action, "cat", "your stash is still opening"), notOpen.Failure);
     }

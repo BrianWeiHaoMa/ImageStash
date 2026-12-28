@@ -39,6 +39,7 @@ public sealed class OpenWith : IDisposable
     private readonly Listing listing;
     private readonly Notices notifications;
     private readonly Editing editing;
+    private readonly Handoff handoff;
     private readonly IDialogsAndExplorer dialogs;
     private readonly TimeProvider clock;
     private readonly Action<Action> onUiThread;
@@ -60,17 +61,19 @@ public sealed class OpenWith : IDisposable
     private long stashGeneration;
 
     /// <param name="notifications">The notices above the tray, where the adoption and every later failure are said.</param>
+    /// <param name="handoff">What the clipboard holds after an adoption or its Undo (G26).</param>
     /// <param name="clock">The once-a-second asking's timers.</param>
     /// <param name="onUiThread">Runs an action on the UI thread: every watcher's, timer's and edit's call comes back through it.</param>
-    public OpenWith(Listing listing, Notices notifications, Editing editing, IDialogsAndExplorer dialogs, TimeProvider clock, Action<Action> onUiThread)
+    public OpenWith(Listing listing, Notices notifications, Editing editing, Handoff handoff, IDialogsAndExplorer dialogs, TimeProvider clock, Action<Action> onUiThread)
     {
         this.listing = listing;
         this.notifications = notifications;
         this.editing = editing;
+        this.handoff = handoff;
         this.dialogs = dialogs;
         this.clock = clock;
         this.onUiThread = onUiThread;
-        replaced = new AdoptionNotifications(listing, notifications, editing, OwnRefresh);
+        replaced = new AdoptionNotifications(listing, notifications, editing, handoff, OwnRefresh);
         replaced.Changed += () => Changed?.Invoke();
         editing.Changed += EditingChanged;
         listing.Changed += ListingChanged;
@@ -609,10 +612,12 @@ public sealed class OpenWith : IDisposable
         }
 
         // If classification repaired a stopped unlisted adoption or adoption Undo (or placed its file on disk), refresh
-        // the listing once so the first settled summon shows the item without raising a duplicate notification (G1, G27, R9).
-        if (result.Recovered && classified is not { Succeeded: true, Value: OpenWithCopy.AwaitingAdoption })
+        // the listing so the first settled summon shows the item without raising a duplicate notification (G1, G27, R9),
+        // and have the clipboard follow (G26), whatever becomes of a rewrite awaiting adoption after it.
+        if (result.Recovered)
         {
             await OwnRefresh();
+            await handoff.RefreshAfterAdoption(session.Id);
         }
 
         if (!classified.Succeeded)
@@ -633,7 +638,7 @@ public sealed class OpenWith : IDisposable
                 return Then.AskEverySecond;
             case OpenWithCopy.AwaitingAdoption:
                 Answered(session);
-                return await AdoptOnceNoEdit(store, session, result.Recovered);
+                return await AdoptOnceNoEdit(store, session);
             default:
                 Answered(session);
                 return Then.Rest;
@@ -644,7 +649,7 @@ public sealed class OpenWith : IDisposable
     /// The rewrite adopted unless an edit of the item is open or still opening: then it waits for that edit to end
     /// (State: "once no edit is open on the item"; G20), when <see cref="EditingChanged"/> asks again.
     /// </summary>
-    private async Task<Then> AdoptOnceNoEdit(StashStore store, Session session, bool recovered = false)
+    private async Task<Then> AdoptOnceNoEdit(StashStore store, Session session)
     {
         lock (gate)
         {
@@ -653,11 +658,6 @@ public sealed class OpenWith : IDisposable
 
         if (editing.Occupies(session.Id))
         {
-            if (recovered)
-            {
-                await OwnRefresh();
-            }
-
             return Then.Rest;
         }
 
@@ -676,6 +676,7 @@ public sealed class OpenWith : IDisposable
         if (adopted.Succeeded)
         {
             replaced.Raise(adopted.Value!, adopted.Value!.RenderedRevision);
+            await handoff.RefreshAfterAdoption(session.Id);
             return Then.Rest;
         }
 
