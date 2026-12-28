@@ -433,6 +433,8 @@ public sealed class EditorSessionEndingTests
         using var session = await Open(stash, cat);
         var originalName = session.Edit.Item.Name;
 
+        // The size estimate asked at the opening rereads the item too, and would rightly take the new name while the session is open.
+        await session.Idle().WaitAsync(TimeSpan.FromSeconds(10));
         Assert.IsTrue((await store.Rename(cat, "renamed")).Succeeded);
 
         var (staleReread, deferred) = await StartHeldReread(stash, session);

@@ -433,7 +433,7 @@ public sealed class MovingTransferGateTests
 
         var opened = await listed.OpenWith.Begin(null!, item, _ => { });
         Assert.IsTrue(opened.Succeeded, opened.Failure?.Sentence);
-        await Handing.Eventually(() => listed.Turns.Act(() => listed.Notifications.Shown.Any(listed.Notifications.OffersUndo)));
+        await OpenedWith.Eventually(listed, () => listed.Turns.Act(() => listed.Notifications.Shown.Any(listed.Notifications.OffersUndo)));
         var updated = (await listed.Stash.Store!.Item(item.Id)).Value!;
         return updated;
     }
