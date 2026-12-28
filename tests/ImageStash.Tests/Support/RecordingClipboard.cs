@@ -185,16 +185,19 @@ public sealed class RecordingClipboard(TimeProvider clock) : IClipboardAndDrops
         changedSince = true;
     }
 
-    /// <summary>Every emptying asked for, by the item given, in order.</summary>
-    public List<long> EmptiesAsked { get; } = [];
+    /// <summary>Every emptying asked for, by the item given, or null when none was, in order.</summary>
+    public List<long?> EmptiesAsked { get; } = [];
 
     /// <summary>A task the next emptyings wait on once asked for, before judging, as a clipboard another program holds keeps them waiting; null for none.</summary>
     public Task? HoldEmpty { get; set; }
 
-    /// <summary>A failure for the next emptying, which then empties nothing, as a clipboard held past its retries fails it.</summary>
+    /// <summary>
+    /// A failure for the next emptying that has something to empty, which then empties nothing, as a clipboard held past
+    /// its retries fails it; one with nothing to empty never opens the clipboard, as the real seam's, and leaves it set.
+    /// </summary>
     public Failure? FailNextEmpty { get; set; }
 
-    public async Task<Outcome<bool>> Empty(long removedItem, TimeSpan heldClipboardRetry)
+    public async Task<Outcome<bool>> Empty(long? removedItem, TimeSpan heldClipboardRetry)
     {
         EmptiesAsked.Add(removedItem);
         if (HoldEmpty is { } hold)
@@ -202,15 +205,15 @@ public sealed class RecordingClipboard(TimeProvider clock) : IClipboardAndDrops
             await hold;
         }
 
+        if (!StillHolds() || (removedItem is { } item && !LastWritten.Contains(item)))
+        {
+            return Outcome<bool>.Of(false);
+        }
+
         if (FailNextEmpty is { } failure)
         {
             FailNextEmpty = null;
             return failure;
-        }
-
-        if (changedSince || !LastWritten.Contains(removedItem))
-        {
-            return Outcome<bool>.Of(false);
         }
 
         Holds = null;

@@ -17,8 +17,9 @@ namespace ImageStash.Window;
 /// too (<c>HandoffPaste.cs</c>). After a Save
 /// or a Rename, the clipboard's copy of the item is replaced when nothing has changed it since (G26), and after a Move
 /// every item's, at its new path; once an item of it is deleted for good or an import's Undo removed it, the others are
-/// left there (<c>HandoffFollowing.cs</c>); after a capture card's Undo, it is emptied when it still holds that capture (G16). While the listing holds no store, a handoff, a copy and a drag out are refused by name
-/// (G35).
+/// left there (<c>HandoffFollowing.cs</c>); after a capture card's Undo, it is emptied when it still holds that capture (G16),
+/// and before an import replaces the stash, whichever items it holds (G26). While the listing holds no store, a handoff,
+/// a copy and a drag out are refused by name (G35).
 /// </summary>
 public sealed partial class Handoff(Listing listing, Notices notices, NotificationStacks notifications, IClipboardAndDrops clipboard, ITarget targets, TimeProvider clock, TimeSpan heldFileRetry, TimeSpan heldClipboardRetry)
 {
@@ -190,9 +191,9 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
     public Task<Outcome> RefreshAfterMove() => RefreshWritten(null);
 
     /// <summary>
-    /// After an import has replaced the stash (G36, G26): the clipboard keeps what it holds, but its write is forgotten,
-    /// since the imported store gives that write's identities to other items, whose Save must not write the clipboard
-    /// with a picture ImageStash never put there.
+    /// After an import has replaced the stash (G36, G26): the clipboard, emptied before if it still held a write of
+    /// files, keeps what it holds, but that write is forgotten, since the imported store gives its identities to other
+    /// items, whose Save must not write the clipboard with a picture ImageStash never put there.
     /// </summary>
     public void ForgetClipboardWrite()
     {
@@ -207,12 +208,35 @@ public sealed partial class Handoff(Listing listing, Notices notices, Notificati
     /// inside a handoff's write. Anything else leaves the clipboard as it is, which is no failure. A clipboard still held
     /// after its retries is a failure of this act alone, the caller's to name (E3, G35); it records no use (G10).
     /// </summary>
-    public async Task<Outcome> EmptyClipboardOf(long removedItem)
+    public async Task<Outcome> EmptyClipboardOf(long removedItem) => Emptied(await EmptyInTurn(removedItem));
+
+    /// <summary>
+    /// Runs <paramref name="import"/>, Import stash…, which replaces the stash, and as its last step before its record
+    /// empties the clipboard while it still holds ImageStash's latest write of files, whichever items they are (G26), so no
+    /// path left there comes to name an imported picture; while it cannot be emptied, the import is refused (G36). The step
+    /// is taken here, on the caller's thread, and answered to Store, which never calls the window.
+    /// Store's thread is kept until the emptying has had its turn, so no write before it may wait for a change of the store:
+    /// the import waits out every write begun on it (<see cref="WritingOrRefreshing"/>), and a later one finds it withdrawn.
+    /// </summary>
+    internal async Task<Outcome<ImportAttempt>> EmptyClipboardAsLastStep(Func<ImportLastStep, Task<Outcome<ImportAttempt>>> import)
+    {
+        var lastStep = new ImportLastStep();
+        var importing = import(lastStep);
+        if (await Task.WhenAny(lastStep.Reached, importing) != importing)
+        {
+            lastStep.Answer(EmptyInTurn(null));
+        }
+
+        return await importing;
+    }
+
+    /// <summary>The seam's emptying of <paramref name="removedItem"/>'s write, or of any when null, in its turn among the writes.</summary>
+    private async Task<Outcome> EmptyInTurn(long? removedItem)
     {
         await oneWriteAtATime.WaitAsync();
         try
         {
-            return Emptied(await clipboard.Empty(removedItem, heldClipboardRetry));
+            return await clipboard.Empty(removedItem, heldClipboardRetry);
         }
         finally
         {

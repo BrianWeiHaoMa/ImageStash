@@ -9,7 +9,8 @@ namespace ImageStash.Windows.Tests.Seams;
 /// A capture card's Undo at the seam, on the signed-in user's real clipboard (G16, How G26 holds, S14, N9, R5, G35): the
 /// clipboard emptied while it still holds the seam's latest write, that item among its identities, and the write then
 /// forgotten, so no refresh writes it back; another program's write since, or an item the write did not carry, left
-/// as it is and failing nothing; a clipboard another program holds retried then named, nothing emptied.
+/// as it is and failing nothing; a clipboard another program holds retried then named, nothing emptied; and, given no
+/// item, as an import's last step gives none, the same for whichever items the write carried.
 /// </summary>
 [TestClass]
 public sealed class WindowsClipboardEmptyingTests
@@ -132,5 +133,60 @@ public sealed class WindowsClipboardEmptyingTests
         Assert.IsFalse(emptied.Value, "G16, S14: mid-retry replacement returns false instead of held-clipboard failure");
         Assert.IsLessThan(2000, clock.ElapsedMilliseconds, "stops retrying once another app replaces the clipboard");
         Assert.AreEqual("replaced mid-retry", TestClipboard.Text());
+    }
+
+    [TestMethod]
+    public async Task GivenNoItemWhicheverWriteOfFilesIsTheLatestIsEmptiedAndForgottenAndNothingElseIs()
+    {
+        using var files = new CopiedFiles();
+        using var seam = await OwnedSeam.Open();
+        TestClipboard.SetClipboard("before any write");
+        Assert.IsFalse((await seam.Real.Empty(null, ShortRetry)).Value, "no write of ImageStash's yet");
+        Assert.AreEqual("before any write", TestClipboard.Text());
+        var (one, two) = (files.Path("one.png"), files.Path("two.png"));
+        Assert.IsTrue((await seam.Write(new ClipboardContent([one, two], null, null, [1, 2]))).Succeeded);
+
+        var emptied = await seam.Real.Empty(null, ShortRetry);
+
+        Assert.IsTrue(emptied.Value, emptied.Failure?.Sentence);
+        Assert.IsEmpty(TestClipboard.Read().Files);
+        Assert.IsEmpty(seam.Real.LastWritten, "the write is forgotten");
+
+        Assert.IsTrue((await seam.Write(new ClipboardContent([one], null, null, [1]))).Succeeded);
+        TestClipboard.SetClipboard("elsewhere");
+        using (var holder = OtherProgramHoldingTheClipboard.Start())
+        {
+            var changed = await seam.Real.Empty(null, ShortRetry);
+            holder.Release();
+            Assert.IsTrue(changed.Succeeded, "a held clipboard that holds something else is no failure: " + changed.Failure?.Sentence);
+            Assert.IsFalse(changed.Value);
+        }
+
+        Assert.AreEqual("elsewhere", TestClipboard.Text(), "the other program's text stands");
+    }
+
+    [TestMethod]
+    public async Task GivenNoItemAClipboardAnotherProgramHoldsIsRetriedThenNamedAndTheWriteStaysRemembered()
+    {
+        using var files = new CopiedFiles();
+        using var seam = await OwnedSeam.Open();
+        var one = files.Path("one.png");
+        Assert.IsTrue((await seam.Write(new ClipboardContent([one], null, null, [1]))).Succeeded);
+
+        Outcome<bool> held;
+        var clock = Stopwatch.StartNew();
+        using (var holder = OtherProgramHoldingTheClipboard.Start())
+        {
+            clock.Restart();
+            held = await seam.Real.Empty(null, ShortRetry);
+            clock.Stop();
+            holder.Release();
+        }
+
+        Assert.AreEqual(HeldClipboard.Reason, held.Failure?.Reason, "E3, G35");
+        Assert.IsGreaterThanOrEqualTo(ShortRetry, clock.Elapsed, "retried first");
+        CollectionAssert.AreEqual(new[] { one }, TestClipboard.Read().Files.ToList());
+        CollectionAssert.AreEqual(new long[] { 1 }, seam.Real.LastWritten.ToList());
+        Assert.IsTrue((await seam.Real.Empty(null, ShortRetry)).Value, "and empties once let go");
     }
 }

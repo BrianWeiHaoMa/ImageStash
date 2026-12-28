@@ -130,7 +130,7 @@ public sealed partial class Handoff
     private Outcome NamedWhileHeld(Failure failure) => clipboard.StillHolds() ? Named(failure) : Outcome.Done;
 
     /// <summary>An emptying's outcome, a refusal named as the clipboard's own rather than the removal's (G16, G26, G35).</summary>
-    private static Outcome Emptied(Outcome<bool> emptied) =>
+    private static Outcome Emptied(Outcome emptied) =>
         emptied.Succeeded ? Outcome.Done : emptied.Failure with { Action = EmptyAction, Subject = "" };
 
     /// <summary>

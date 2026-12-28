@@ -99,11 +99,11 @@ public static class StashImport
     /// <summary>
     /// Runs the whole import on the store's thread (State: Import stash…): checks archive containment first, opens and
     /// fingerprints the archive on one stream, verifies <paramref name="expected"/> when given, validates and stages the
-    /// candidate sibling before touching Move cleanup or <c>settings.json</c>, and clears completed Move fields atomically
-    /// with <see cref="Settings.ImportPending"/>.
+    /// candidate sibling before touching Move cleanup or <c>settings.json</c>, has <paramref name="lastStep"/> answered, and
+    /// clears completed Move fields atomically with <see cref="Settings.ImportPending"/>.
     /// </summary>
     internal static Outcome<ImportAttempt> Import(
-        StoreContext store, SettingsKeeper keeper, string archivePath, ImportExpectation? expected, IProgress<TransferProgress>? progress, CancellationToken cancel = default)
+        StoreContext store, SettingsKeeper keeper, string archivePath, ImportExpectation? expected, IProgress<TransferProgress>? progress, ImportLastStep? lastStep = null, CancellationToken cancel = default)
     {
         var subject = StashArchive.Subject(archivePath);
         if (cancel.IsCancellationRequested)
@@ -208,6 +208,13 @@ public static class StashImport
         {
             Discard(store, record.ExtractedFolder, quitting: true);
             return Failure.Refusal(Action, subject, HeldFileRetry.CancelledReason);
+        }
+
+        // Last, so an import refused for anything above has not emptied the clipboard (G26).
+        if (lastStep?.Take(store, subject, cancel) is { } notTaken)
+        {
+            Discard(store, record.ExtractedFolder, quitting: cancel.IsCancellationRequested);
+            return notTaken;
         }
 
         // The point of no return, landed before the stash is touched: from here the next start finishes the import.

@@ -191,7 +191,7 @@ public sealed class HandoffRefreshTests
     }
 
     [TestMethod]
-    public async Task AfterAnImportTheClipboardKeepsItsContentAndNoSaveRewritesItFromTheReplacedStashsWriteUntilTheImportedItemIsCopied()
+    public async Task AfterAnImportTheClipboardHoldsNothingOfTheReplacedStashAndNoSaveWritesItAgainUntilTheImportedItemIsCopied()
     {
         using var listed = await ListedStash.Open();
         var cat = await Listed(listed, "cat", "still.png");
@@ -203,7 +203,8 @@ public sealed class HandoffRefreshTests
         await listed.Listing.ShowScope(Scope.All);
         var one = listed.Listing.Items.Single();
         Assert.AreEqual(cat.Id, one.Id, "the imported store gives the replaced item's identity to another");
-        Assert.HasCount(written, listed.Clipboard.Written, "the clipboard's content left as it is");
+        Assert.IsNull(listed.Clipboard.Holds, "\"Import stash… empties it before replacing the stash\" (G26)");
+        Assert.HasCount(written, listed.Clipboard.Written, "and nothing is put there in its place");
 
         Assert.IsTrue((await SaveABlackBox(listed, one)).Succeeded);
         Assert.IsEmpty(listed.Clipboard.WrittenAgain, "its Save writes no picture ImageStash never put there (G26)");

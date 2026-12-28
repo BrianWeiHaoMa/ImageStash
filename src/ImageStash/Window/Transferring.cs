@@ -17,11 +17,12 @@ namespace ImageStash.Window;
 /// confirmation turned away, or made under a count the stash no longer holds, leaving it standing. From the confirmation
 /// nothing else starts;
 /// the wait; the listing withdrawn, so nothing of the stash is listed and no file of it is held open (a held file would
-/// stop the folder's rename); Store's import; then, once its record has been written, what the window remembered of the
-/// replaced items by identity forgotten, the imported settings put in effect at once, and the stash at the same folder
-/// opened again and listed before "Imported" is said (G36, G6, G19, G26, G27, R9). An import that changed nothing lists
-/// the same stash again; one whose step after the record failed runs the start's finishing once, and opens the stash only
-/// once that has finished it, else names it unfinished and opens nothing until a start finishes it (G28, G35).
+/// stop the folder's rename); Store's import, the clipboard emptied of the stash's files as its last step before its
+/// record (G26); then, once its record has been written, what the window remembered of the replaced items by identity
+/// forgotten, the imported settings put in effect at once, and the stash at the same folder opened again and listed
+/// before "Imported" is said (G36, G6, G19, G26, G27, R9). An import that changed nothing lists the same stash again;
+/// one whose step after the record failed runs the start's finishing once, and opens the stash only once that has
+/// finished it, else names it unfinished and opens nothing until a start finishes it (G28, G35).
 /// </summary>
 public sealed class Transferring
 {
@@ -369,7 +370,9 @@ public sealed class Transferring
                 return Failure.Refusal(StashImport.Action, subject, QuitGuard.QuittingReason);
             }
 
-            var replaced = await Reporting(progress => store.ImportConfirmed(keeper, offer.Path, new ImportExpectation(offer.Fingerprint, offer.CurrentItems), progress, cancel), told => ImportProgress(subject, told));
+            var replaced = await Reporting(
+                progress => handoff.EmptyClipboardAsLastStep(lastStep => store.ImportConfirmed(keeper, offer.Path, new ImportExpectation(offer.Fingerprint, offer.CurrentItems), progress, lastStep, cancel)),
+                told => ImportProgress(subject, told));
             if (quitGate.Quitting || cancel.IsCancellationRequested)
             {
                 return replaced.Succeeded ? Outcome.Done : replaced.Failure!;

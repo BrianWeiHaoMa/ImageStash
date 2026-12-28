@@ -157,7 +157,7 @@ public sealed class CaptionHandoffTests
     }
 
     [TestMethod]
-    public async Task EnterQueuedForACaptionMatchCannotUseTheSameIdentityAfterAnImport()
+    public async Task EnterQueuedForACaptionMatchIsRefusedBeforeAnImportGivesItsIdentityToAnother()
     {
         using var listed = await ListedStash.Open();
         var saved = await SaveCaption(listed);
@@ -177,6 +177,7 @@ public sealed class CaptionHandoffTests
         listed.Handoff.Changed += HoldCopyBeforeItReleasesTheGate;
         var copying = listed.Handoff.CopyCapture(null!, other);
         Task<KeyAction>? enter = null;
+        Task<Outcome>? importing = null;
         try
         {
             await Handing.Eventually(() => listed.Clipboard.Begun == 1);
@@ -185,18 +186,29 @@ public sealed class CaptionHandoffTests
             releaseClipboard.SetResult();
             await copyClearedBusy.Task.WaitAsync(Bound);
 
-            var imported = await page.ConfirmImport().WaitAsync(Bound);
+            importing = page.ConfirmImport();
+            await Handing.Eventually(() => ExportedStash.Beside(listed.Stash).Any());
+            for (var i = 0; i < 10; i++)
+            {
+                Assert.IsTrue((await listed.Stash.Store!.Count().WaitAsync(Bound)).Succeeded);
+                Assert.IsNull(listed.Settings.Current.ImportPending, "the stash is not replaced before the clipboard is emptied, which waits its turn behind Enter (G26, G8)");
+                Assert.IsEmpty(listed.Clipboard.EmptiesAsked);
+                Assert.IsFalse(enter.IsCompleted);
+                await Task.Delay(10);
+            }
+
+            releaseQueuedHandoff.SetResult();
+            var imported = await importing.WaitAsync(Bound);
             Assert.IsTrue(imported.Succeeded, imported.Failure?.Sentence);
             Assert.AreEqual(1, listing.Replacements);
             var incoming = listing.SelectedItems.Single();
             Assert.AreEqual((saved.Id, incomingName), (incoming.Id, incoming.Name), "the archive reused the old match's ID");
-            Assert.IsFalse(enter.IsCompleted, "the replacement has opened before the old request can run");
         }
         finally
         {
             releaseClipboard.TrySetResult();
             releaseQueuedHandoff.TrySetResult();
-            await Task.WhenAll(copying, enter ?? Task.CompletedTask).WaitAsync(Bound);
+            await Task.WhenAll(copying, enter ?? Task.CompletedTask, importing ?? Task.CompletedTask).WaitAsync(Bound);
             listed.Handoff.Changed -= HoldCopyBeforeItReleasesTheGate;
         }
 
@@ -204,11 +216,13 @@ public sealed class CaptionHandoffTests
         Assert.IsTrue((await copying).Succeeded);
         Assert.AreEqual(1, listed.Clipboard.Begun, "only the earlier write reached the clipboard");
         CollectionAssert.AreEqual(new[] { other.Id }, listed.Clipboard.Written.Single().Content.Items.ToArray());
+        CollectionAssert.AreEqual(new long?[] { null }, listed.Clipboard.EmptiesAsked, "emptied once Enter's turn was over");
+        Assert.IsNull(listed.Clipboard.Holds);
         Assert.IsEmpty(listed.Target.Steps, "the queued Enter never confirmed or activated the target");
         Assert.AreEqual(new UseHistory(0, null), (await listing.Store!.UseHistory(saved.Id)).Value,
             "the incoming item received no use");
         Assert.AreEqual(0L, listed.Uses());
-        Assert.Contains(Failure.Refusal(Handoff.Action, saved.Name, Listing.ReplacedSinceReason).Sentence,
+        Assert.Contains(Failure.Refusal(Handoff.Action, saved.Name, StashImport.InProgress).Sentence,
             listed.Notices.Shown.Select(notice => notice.Text));
         await listing.SetQuery("cobalt");
         Assert.IsTrue(listing.NoMatch, "text from the displaced item does not follow its identity");
@@ -217,7 +231,7 @@ public sealed class CaptionHandoffTests
 
         void HoldCopyBeforeItReleasesTheGate()
         {
-            // Transfer can proceed once the copy clears Busy. Keep Enter behind the gate until the new store opens.
+            // Transfer can proceed once the copy clears Busy. Keep Enter behind the gate until the import waits for it too.
             if (listed.Handoff.Busy is null && copyClearedBusy.TrySetResult())
             {
                 releaseQueuedHandoff.Task.WaitAsync(Bound).GetAwaiter().GetResult();

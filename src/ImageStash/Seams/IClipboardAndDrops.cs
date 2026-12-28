@@ -88,15 +88,16 @@ public interface IClipboardAndDrops
     Task<Outcome<bool>> WriteAgain(long savedItem, ClipboardContent content, TimeSpan heldClipboardRetry);
 
     /// <summary>
-    /// A capture card's Undo (G16, How G26 holds): empties the clipboard, judged as <see cref="WriteAgain"/> judges, only
-    /// when, with the clipboard held open, nothing has changed it since this seam's latest write and that write's
-    /// identities include <paramref name="removedItem"/>: true when emptied, that write then forgotten as
-    /// <see cref="ForgetWritten"/> forgets it; false, leaving the clipboard as it is, when anything else has changed it
-    /// since or the item was not among those written, which is no failure. It reads no clipboard data (N9, R5). May be
-    /// called from any thread; a clipboard another program holds open is retried for <paramref name="heldClipboardRetry"/>
-    /// before it fails with <see cref="HeldClipboard.Reason"/> (E3).
+    /// Once files of the latest write are gone, or before the whole stash is replaced (G16, G26, How G26 holds): empties
+    /// the clipboard, judged as <see cref="WriteAgain"/> judges, only when, with the clipboard held open, nothing has changed
+    /// it since this seam's latest write and that write's identities include <paramref name="removedItem"/>, or whichever
+    /// they are when it is null: true when emptied, that write then forgotten as <see cref="ForgetWritten"/> forgets it;
+    /// false, leaving the clipboard as it is and never opening it for a write already known not to be there, when anything
+    /// else has changed it since or the item was not among those written, which is no failure. It reads no clipboard data
+    /// (N9, R5). May be called from any thread; a clipboard another program holds open is retried for
+    /// <paramref name="heldClipboardRetry"/> before it fails with <see cref="HeldClipboard.Reason"/> (E3).
     /// </summary>
-    Task<Outcome<bool>> Empty(long removedItem, TimeSpan heldClipboardRetry);
+    Task<Outcome<bool>> Empty(long? removedItem, TimeSpan heldClipboardRetry);
 
     /// <summary>
     /// The clipboard read once, for Paste image and Ctrl+V and nothing else (N9, R5): its files when it holds any,

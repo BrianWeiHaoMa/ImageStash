@@ -1,9 +1,9 @@
 using Avalonia.Input;
-using ImageStash.Media;
 using ImageStash.Store;
 using ImageStash.Window;
 using ImageStash.Windows.Tests.Support;
 using SkiaSharp;
+using static ImageStash.Windows.Tests.Support.ShownCopies;
 
 namespace ImageStash.Windows.Tests.Window;
 
@@ -71,27 +71,6 @@ public sealed class DeletedItemClipboardTests
         await DeleteAndLetTheNoticeEnd(desk, gone);
 
         Assert.AreEqual("elsewhere", TestClipboard.Text());
-    }
-
-    private static string Flat(ShownWindow shown, string name, SKColor colour) => shown.Picture(name, 8, 6, (_, _) => colour);
-
-    private static SKColor Colour(ClipboardRead read)
-    {
-        using var picture = SKBitmap.Decode(read.Png!);
-        return picture.GetPixel(4, 3);
-    }
-
-    /// <summary><c>Ctrl+C</c> in the grid with <paramref name="items"/> selected, its uses recorded.</summary>
-    private static async Task Copy(ShownWindow shown, params StashItem[] items)
-    {
-        var uses = shown.Uses();
-        TrayDesktop.Run(() =>
-        {
-            shown.Listing.Select(items.Select(item => item.Id).ToList(), items[0].Id);
-            shown.Grid.Focus();
-            ShownWindow.Tap(shown.Grid, Key.C, KeyModifiers.Control);
-        });
-        await ShownWindow.Eventually(() => shown.Uses() == uses + items.Length && TrayDesktop.Get(() => shown.Handoff.Busy is null));
     }
 
     /// <summary>Del in the grid on <paramref name="item"/>, then the notice's whole time run out, and what its end started answered.</summary>
