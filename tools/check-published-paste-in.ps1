@@ -55,6 +55,14 @@ function SearchText([IntPtr] $window) {
     $box.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
 }
 
+# The copy is in front with its search box focused: read again until it holds, since Windows shows the flyout a moment (some
+# 20 to 30 ms) before the summon gives it the front. UI Automation can fail a read while the focus moves.
+function FlyoutHasTheKeys([int] $process) {
+    if ([PasteDesk]::ProcessOf([PasteDesk]::Foreground()) -ne $process) { return $false }
+    try { $focused = [Windows.Automation.AutomationElement]::FocusedElement.Current } catch { return $false }
+    ($focused.ProcessId -eq $process) -and ($focused.ControlType -eq [Windows.Automation.ControlType]::Edit) -and ($focused.Name -eq 'Search your stash')
+}
+
 if (-not $Store) {
     Write-Host "skipped: the stash is the user's, so the paste into it, which adds an item there, does not run"
     exit 0
@@ -167,13 +175,13 @@ try {
     Check ([PasteInClipboard]::Put($png, [PasteInClipboard]::DibV5($width, $height, $pixels))) 'a picture on the clipboard as a browser''s Copy image places it: "PNG", then CF_DIBV5'
     Check ([CopyReadBack]::Clipboard() -eq 'files= png=True dibv5=True effect=-1') "the clipboard holds that picture and no file list (G13): $([CopyReadBack]::Clipboard())"
 
+    # Within G1's second of the press; UI Automation's first read of the focus, some 300 ms, is made before it.
+    $null = [Windows.Automation.AutomationElement]::FocusedElement
     $null = [PasteDesk]::Press($hotKey)
-    $shown = WaitFor { [PasteDesk]::Flyout($copy.Id, $copiedTitle) -ne [IntPtr]::Zero } 3000
+    $ready = WaitFor { ([PasteDesk]::Flyout($copy.Id, $copiedTitle) -ne [IntPtr]::Zero) -and (FlyoutHasTheKeys $copy.Id) } 1000
     $flyout = [PasteDesk]::Flyout($copy.Id, $copiedTitle)
     $focused = [Windows.Automation.AutomationElement]::FocusedElement
-    $ready = $shown -and ([PasteDesk]::ProcessOf([PasteDesk]::Foreground()) -eq $copy.Id) -and ($focused.Current.ProcessId -eq $copy.Id) -and
-        ($focused.Current.ControlType -eq [Windows.Automation.ControlType]::Edit)
-    Check $ready "the open shortcut showed the flyout in front with its search box focused (G1, G7): in front $([PasteDesk]::Foreground()), focused a $($focused.Current.ControlType.ProgrammaticName) of process $($focused.Current.ProcessId)"
+    Check $ready "within a second the open shortcut showed the flyout in front with its search box focused (G1, G7): in front $([PasteDesk]::Foreground()), focused a $($focused.Current.ControlType.ProgrammaticName) of process $($focused.Current.ProcessId)"
 
     if ($ready) {
         # G12, G13, F12, F3, G7: two letters typed, so the paste's import has a search to clear, then Ctrl+V.

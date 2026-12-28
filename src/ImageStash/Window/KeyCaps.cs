@@ -30,7 +30,7 @@ public static class KeyCaps
     /// <summary>An empty row for caps, which <see cref="Show"/> fills.</summary>
     public static StackPanel Row() => new() { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
 
-    /// <summary>The caps of <paramref name="text"/> in <paramref name="row"/>, in place of what it held.</summary>
+    /// <summary>The caps of <paramref name="text"/> in <paramref name="row"/>, in place of what it held; caps that already show it stay.</summary>
     public static void Show(StackPanel row, string text) => Fill(row, text, Size.Field);
 
     /// <summary>The caps of <paramref name="text"/>, at the footer's size, in <paramref name="row"/>, in place of what it held.</summary>
@@ -38,8 +38,16 @@ public static class KeyCaps
 
     private static void Fill(StackPanel row, string text, Size size)
     {
+        var keys = Keys(text);
+        // Settings draws its fields again several times a second while a Move, an export or an import waits: caps replaced
+        // each time change the page under a screen reader, whose every read of it then fails (G35).
+        if (row.Children.Select(cap => ((TextBlock)((Border)cap).Child!).Text).SequenceEqual(keys))
+        {
+            return;
+        }
+
         row.Children.Clear();
-        foreach (var key in Keys(text))
+        foreach (var key in keys)
         {
             row.Children.Add(Cap(key, size));
         }

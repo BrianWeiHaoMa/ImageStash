@@ -262,6 +262,13 @@ function AskMove([string] $folder) {
         }
         Need ([PasteDesk]::ControlText($addressBox) -eq $parent) "the picker's address bar reads $parent before Enter: '$([PasteDesk]::ControlText($addressBox))', focused $(FocusedWords)"
         $null = [PasteDesk]::Press([uint16[]]@(0x0D))
+        # An Enter the picker does not act on leaves the bar in its edit box, the path still in it and the old folder
+        # listed: pressed again, as a person would, only while that box still has the keys and reads the path whole.
+        for ($again = 0; ($again -lt 2) -and -not (WaitFor { (& $byId '1001').Current.Name -eq "Address: $parent" } 2000); $again++) {
+            if (([PasteDesk]::Foreground() -eq (Picker)) -and ((AddressBox) -eq $addressBox) -and ([PasteDesk]::ControlText($addressBox) -eq $parent)) {
+                $null = [PasteDesk]::Press([uint16[]]@(0x0D))
+            }
+        }
         Need (WaitFor { (& $byId '1001').Current.Name -eq "Address: $parent" } 5000) "the picker opened $parent from its address bar: '$((& $byId '1001').Current.Name)', having read '$was' before the path was typed$(if ((& $byId '1001').Current.Name -ne "Address: $parent") { "; the picker shows $(WordsOf (Picker))" })"
     }
     $box = [IntPtr](& $byId '1152').Current.NativeWindowHandle

@@ -133,7 +133,9 @@ public sealed class SettingsWindowShortcutFieldTests
             await ShownWindow.Eventually(() => TrayDesktop.Get(() => !window.Page.ShortcutField(SettingsPage.OpenTitle)!.IsRecording));
             await Record(window, SettingsPage.TakeScreenshotTitle);
             TestHotKeys.Press(free);
-            await ShownWindow.Eventually(() => TrayDesktop.Get(() => WarningUnder(window, SettingsPage.TakeScreenshotTitle)) is null);
+            // Recording already cleared the row's warning, so its absence alone does not say the press has been handled.
+            await ShownWindow.Eventually(() => TrayDesktop.Get(() =>
+                settings.Shortcuts.ShortcutOf(ShortcutAct.Screenshot) == free && WarningUnder(window, SettingsPage.TakeScreenshotTitle) is null));
             Assert.AreEqual(free, TrayDesktop.Get(() => settings.Shortcuts.ShortcutOf(ShortcutAct.Screenshot)), "taken (G32)");
             Assert.AreEqual("Ctrl+Shift+F8", settings.Keeper.Current.Shortcuts.Screenshot);
             CollectionAssert.AreEqual(new[] { "Ctrl", "Shift", "F8" }, TrayDesktop.Get(() => KeysShown(window, SettingsPage.TakeScreenshotTitle)), "the field shows it");

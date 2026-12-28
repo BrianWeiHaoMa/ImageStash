@@ -87,11 +87,14 @@ public static class OpenWithDesk
         return window != IntPtr.Zero && GetClassNameW(window, name, name.Capacity) > 0 ? name.ToString() : "";
     }
 
-    /// <summary>The dialog's window in front, or none.</summary>
+    /// <summary>
+    /// The dialog's window in front and showing, or none: it takes the front some tens of milliseconds before it shows,
+    /// and a close decided in that moment would find no dialog <see cref="Up"/>, send nothing and leave it open.
+    /// </summary>
     public static IntPtr InFront()
     {
         var front = GetForegroundWindow();
-        return ClassOf(front) == DialogClass ? front : IntPtr.Zero;
+        return ClassOf(front) == DialogClass && Up(front) ? front : IntPtr.Zero;
     }
 
     /// <summary>The dialog's window wherever it is: in front, by its class, or among the desktop window's children; or none.</summary>

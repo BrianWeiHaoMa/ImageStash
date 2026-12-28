@@ -78,6 +78,8 @@ public sealed class SettingsPageHardwareAccelerationTests
 
         Assert.IsFalse(page.HardwareAcceleration);
         Assert.IsNull(page.HardwareAccelerationLine, "matches startup mode again");
+        // The write this began is over before its folder goes.
+        await keeper.Flush();
     }
 
     [TestMethod]

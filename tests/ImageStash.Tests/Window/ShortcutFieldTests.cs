@@ -40,6 +40,32 @@ public sealed class ShortcutFieldTests
         RefusedStillRecording(started, recording, field);
     }
 
+    /// <summary>
+    /// The page draws itself again four times a second while a Move, an export or an import waits: a field that replaced
+    /// its caps each time failed every read a screen reader made of the page, the line naming what is waited for with it (G35).
+    /// </summary>
+    [TestMethod]
+    public void DrawnAgainWithTheSameKeysTheFieldKeepsItsCapsAndWithOthersShowsThose()
+    {
+        var (_, recording, field) = Recording(held: "Ctrl+F9");
+        Down(field, Key.Escape, KeyModifiers.None);
+        Up(field, Key.Escape, KeyModifiers.None);
+        var drawn = Caps(field);
+        CollectionAssert.AreEqual(new[] { "Ctrl", "PrtScn" }, Words(drawn));
+
+        field.Show();
+
+        CollectionAssert.AreEqual(drawn, Caps(field), "the same caps, not others that read alike");
+
+        Click(field);
+        Down(field, Key.LeftCtrl, Ctrl);
+        Down(field, Key.F8, Ctrl);
+        field.Show();
+
+        Assert.AreEqual("Ctrl+F8", recording.Text);
+        CollectionAssert.AreEqual(new[] { "Ctrl", "F8" }, Words(Caps(field)));
+    }
+
     [TestMethod]
     public void AModifierPressedUnderAHeldCombinationAfterItsOwnCameUpBindsNothing()
     {
@@ -449,6 +475,11 @@ public sealed class ShortcutFieldTests
             new[] { "Ctrl+Alt+Space", "Ctrl+PrtScn", "Ctrl+Shift+PrtScn", "Win+Alt+V" }.Select(text => Shortcut.Parse(text).Value!).ToList(),
             started.Seam.Registered.ToList(), "the four registered again, nothing else");
     }
+
+    private static List<Border> Caps(ShortcutField field) =>
+        field.GetLogicalDescendants().OfType<Border>().Where(cap => cap.Child is TextBlock && cap.Parent is StackPanel).ToList();
+
+    private static List<string?> Words(List<Border> caps) => caps.Select(cap => ((TextBlock)cap.Child!).Text).ToList();
 
     private static void Click(ShortcutField field) => field.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 

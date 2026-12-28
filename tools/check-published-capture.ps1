@@ -187,12 +187,16 @@ function FileOf([string] $name, [string] $extension, [string] $file) {
     ($file -eq "$name.$extension") -or ($file -match ('^' + [regex]::Escape($name) + ' \d+\.' + $extension + '$'))
 }
 
-# The tray menu, opened with a posted right-click: its entries' words, joined by ' | ', and the one named <name> chosen.
+# The tray menu, opened with a posted right-click: its entries' words, joined by ' | ', and the one named <name> chosen,
+# $chosenAt and $chosenTicks the moment before it was, by the local clock and by the stopwatch's: a recording starts and
+# ends at its choice, not while the menu opens and is read.
 function ChooseInTrayMenu([string] $name) {
     Check ([StashWindows]::RightClickTrayIcon($running)) 'a right-click posted to the tray icon'
     $null = WaitFor { (Elements $desktop 'Quit ImageStash' $menuItem).Count -gt 0 } 3000
     $entries = (Elements $desktop '' $menuItem | ForEach-Object { $_.Current.Name }) -join ' | '
     $entry = @(Elements $desktop $name $menuItem)
+    $script:chosenAt = Get-Date
+    $script:chosenTicks = [Diagnostics.Stopwatch]::GetTimestamp()
     if ($entry.Count -eq 1) { Choose $entry[0] }
     else { Check $false "the tray menu holds one $name to choose: $($entry.Count) in '$entries'" }
     $entries
@@ -396,9 +400,9 @@ try {
     Start-Sleep -Milliseconds 300
     $null = [CaptureDesk]::Drag($fromX, $fromY, $toX, $toY)
     CheckWaiting 'the first'
-    $before = Get-Date
-    $sampled = [Diagnostics.Stopwatch]::StartNew()
     $entries = ChooseInTrayMenu 'Start recording'
+    $before = $chosenAt
+    $sampledFrom = $chosenTicks
     $started = Get-Date
     Check ($entries -eq 'Open ImageStash | Take a screenshot | Start recording | Stash clipboard image | Pause shortcuts | Settings | Quit ImageStash') "while it waits, the tray menu's third entry reads Start recording (G15, G34): $entries"
     Check (WaitFor { (RecordingShown) -and (BarButtons $false) } 3000) "the tray's Start recording started it: the bar holds Stop and Cancel, no Record (G15, G34)"
@@ -407,11 +411,11 @@ try {
     Check (WaitFor { @([ScreenshotDesk]::Titled($running, 'ImageStash')).Count -eq 1 } 3000) 'while it records, the real Ctrl+Alt+Space shows the stash window (G3)'
     Start-Sleep -Seconds 2
     $entries = ChooseInTrayMenu 'Stop recording'
-    $sampled.Stop()
+    $sampledMs = [long](($chosenTicks - $sampledFrom) * 1000 / [Diagnostics.Stopwatch]::Frequency)
     Check ($entries -eq 'Open ImageStash | Take a screenshot | Stop recording | Stash clipboard image | Pause shortcuts | Settings | Quit ImageStash') "while it records, the tray menu's third entry reads Stop recording (G15, G34): $entries"
     $added = WaitFor { ((Count 'SELECT COUNT(*) FROM items') -eq $items + 1) -and (NothingOfTheRecordingLeft) } 15000
     Check $added "the tray's Stop recording ended it: one item added, the frame and the bar gone (G15, G34, F4): $(([CaptureDesk]::Shown($running)) -join ' | ')"
-    $clip = CheckClip 'the clip' $before $started $sampled.ElapsedMilliseconds
+    $clip = CheckClip 'the clip' $before $started $sampledMs
     Check (WaitFor { [CopyReadBack]::Clipboard() -eq "files=$($clip.Path) png=False dibv5=False effect=1" } 3000) "the clipboard holds the clip as a file only (G15, G8): $([CopyReadBack]::Clipboard())"
     $saved = "Recording stashed: $([char]0x201C)$($clip.Name)$([char]0x201D). "
     $announced = WaitFor { [CaptureDesk]::TitledFrom($running, $saved) -ne [IntPtr]::Zero } 3000
