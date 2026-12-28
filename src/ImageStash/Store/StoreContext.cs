@@ -27,6 +27,10 @@ internal sealed record StoreContext(
     PictureReader Reader,
     StoreThread Thread)
 {
+    // How many files or entries one call of the Recycle Bin seam is given: the shell takes them one at a time, tens of
+    // milliseconds each, and nothing answers a read inside a call, so this is what a read asked meanwhile can wait behind.
+    private const int FilesPerSeamCall = 5;
+
     // How many of Change's and Read's transactions are open on the store's thread, which alone runs them.
     private int transactions;
 
@@ -200,9 +204,23 @@ internal sealed record StoreContext(
     }
 
     /// <summary>
-    /// Recycles <paramref name="paths"/> through the Recycle Bin seam given no retry of its own, each file it answers held
-    /// asked again through <see cref="RetryWhileHeld{T}"/>, so the store's thread answers reads meanwhile (G1, G35): one
-    /// outcome per path, in order.
+    /// Between two files of a change that works through many: the reads queued so far are answered on the store's thread,
+    /// without waiting for more, so none is held behind the whole change (E4). A caller off it answers none.
+    /// </summary>
+    public void AnswerQueuedReads()
+    {
+        RefuseInsideTransaction();
+        if (Thread.IsCurrent)
+        {
+            Thread.AnswerQueuedReads();
+        }
+    }
+
+    /// <summary>
+    /// Recycles <paramref name="paths"/> through the Recycle Bin seam given no retry of its own, a few at a call with the
+    /// queued reads answered between calls (<see cref="AnswerQueuedReads"/>), each file it answers held asked again
+    /// through <see cref="RetryWhileHeld{T}"/>, so the store's thread answers reads meanwhile (G1, G35): one outcome per
+    /// path, in order.
     /// </summary>
     public IReadOnlyList<Outcome<RecycledFile>> Recycle(IReadOnlyList<string> paths, CancellationToken cancel = default)
     {
@@ -332,9 +350,20 @@ internal sealed record StoreContext(
         return RetryWhileHeld(
             () =>
             {
-                foreach (var (index, answer) in asking.Zip(call([.. asking.Select(i => inputs[i])])))
+                var asked = 0;
+                foreach (var group in asking.Chunk(FilesPerSeamCall))
                 {
-                    answers[index] = answer;
+                    if (asked > 0)
+                    {
+                        AnswerQueuedReads();
+                    }
+
+                    foreach (var (index, answer) in group.Zip(call([.. group.Select(i => inputs[i])])))
+                    {
+                        answers[index] = answer;
+                    }
+
+                    asked += group.Length;
                 }
 
                 asking = [.. asking.Where(i => IsHeld(answers[i]))];
@@ -373,7 +402,7 @@ internal sealed record StoreContext(
     {
         if (Thread.IsCurrent && transactions > 0)
         {
-            throw new InvalidOperationException("A wait on a held file was asked inside a store transaction.");
+            throw new InvalidOperationException("A wait on a held file, or an answer to the queued reads, was asked inside a store transaction.");
         }
     }
 

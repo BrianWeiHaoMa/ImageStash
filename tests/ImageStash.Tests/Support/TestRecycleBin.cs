@@ -33,6 +33,9 @@ public sealed class TestRecycleBin(string folder) : IRecycleBin
     /// <summary>Runs before each file is recycled, on the store's thread.</summary>
     public Action<string>? BeforeEach { get; set; }
 
+    /// <summary>Runs before each entry is removed for good, on the store's thread.</summary>
+    public Action<string>? BeforeEachRemoval { get; set; }
+
     public IReadOnlyList<Outcome<RecycledFile>> Recycle(IReadOnlyList<string> paths, TimeSpan heldFileRetry)
     {
         Directory.CreateDirectory(Folder);
@@ -87,6 +90,7 @@ public sealed class TestRecycleBin(string folder) : IRecycleBin
         recycledIdentities.Select(identity =>
         {
             Removed.Add(identity);
+            BeforeEachRemoval?.Invoke(identity);
             var name = Path.GetFileName(identity);
             if (!given.Contains(identity))
             {

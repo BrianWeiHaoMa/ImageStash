@@ -7,8 +7,9 @@ namespace ImageStash.Store;
 /// gets a task, so the UI thread never waits on a held file's retry. Changes and reads queue apart; while the thread is
 /// idle it runs the oldest of either, so nothing a caller queued after a change answers before that change has run. While
 /// a change waits between two attempts on a held file (<see cref="WaitAnsweringReads"/>), the thread answers the reads
-/// queued meanwhile instead of sleeping, so the summon's listing is not held behind it (G1); changes queued meanwhile wait
-/// for the waiting change's call to end, so a change never runs inside another (State: Every change).
+/// queued meanwhile instead of sleeping, so the summon's listing is not held behind it (G1); a change working through many
+/// files answers them between two of its steps (<see cref="AnswerQueuedReads"/>). Changes queued meanwhile wait for that
+/// change's call to end, so a change never runs inside another (State: Every change).
 /// </summary>
 internal sealed class StoreThread : IDisposable
 {
@@ -104,7 +105,7 @@ internal sealed class StoreThread : IDisposable
     }
 
     /// <summary>
-    /// Between two steps of a long change on the store's thread (a Move's copy, file by file): the reads queued so far
+    /// Between two steps of a long change on the store's thread (a Move's copy or a Delete's files): the reads queued so far
     /// run, each whole, and it returns without waiting for more, so the summon's listing is not held behind the change (G1).
     /// </summary>
     public void AnswerQueuedReads()

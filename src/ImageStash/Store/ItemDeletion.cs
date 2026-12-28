@@ -23,6 +23,8 @@ public sealed record RestoredItem(long Id, IReadOnlyList<Failure> Named);
 /// any point leaves each item fully present or fully in the Recycle Bin (G28); Finish deletes the copies, then
 /// removes the rows. The mark keeps the tags, the uses and the file names until the row is removed. A marked row with
 /// held copies is finished at the next start, or undone from its copies when a recycle is still refused.
+/// Between two items' files, and a few files at a time in the Recycle Bin, the reads queued meanwhile are answered (E4);
+/// the marks are set, and cleared, for the whole batch in one transaction, so such a read lists all of it or none.
 /// </summary>
 internal static class ItemDeletion
 {
@@ -54,6 +56,11 @@ internal static class ItemDeletion
         var held = new List<(Row Row, IReadOnlyList<HeldCopy> Copies)>();
         foreach (var (id, first) in distinct.Zip(read.Value!))
         {
+            if (held.Count + answers.Count > 0)
+            {
+                store.AnswerQueuedReads();
+            }
+
             var row = first;
             if (row is { Deleted: false } && !StashItem.IsListed(store.Folder, row.Files.Steps))
             {
@@ -141,6 +148,7 @@ internal static class ItemDeletion
         var markedIds = marked.Succeeded ? marked.Value!.Select(m => m.Row.Files.Id).ToHashSet() : [];
         foreach (var (row, copies) in held.Where(h => !markedIds.Contains(h.Row.Files.Id)))
         {
+            store.AnswerQueuedReads();
             Discard(store, copies);
             answers[row.Files.Id] = marked.Succeeded ? Failure.Refusal(Action, row.Name, NotInStash) : marked.Failure;
         }
@@ -158,6 +166,8 @@ internal static class ItemDeletion
                 var refused = outcomes.FirstOrDefault(o => !o.Succeeded);
                 if (refused is not null)
                 {
+                    store.AnswerQueuedReads();
+
                     // A refused file gone from its place all the same is back from its copy, so nothing later takes the
                     // copy for the last of it; the row stays marked as for any refused recycle.
                     PutBackUnrecycled(store, row.Files, copies, row.Files.Paths(store.Folder).Zip(outcomes));
@@ -189,6 +199,11 @@ internal static class ItemDeletion
         var whole = new List<(DeletedItem Item, List<Failure> Named)>();
         foreach (var (item, row) in items.DistinctBy(i => i.Id).Zip(read.Value!))
         {
+            if (whole.Count + answers.Count > 0)
+            {
+                store.AnswerQueuedReads();
+            }
+
             if (row is not { Deleted: true, Copies: not null })
             {
                 answers[item.Id] = Failure.Refusal(UndoAction, item.Name, row is { Deleted: false } ? "it is not deleted" : NotInStash);
